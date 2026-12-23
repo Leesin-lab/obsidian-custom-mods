@@ -1,0 +1,9 @@
+{
+  "id": "hover-editor-mobile",
+  "name": "Hover Editor Mobile",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Tap or long-press links on iPad and iPhone to open them in Hover Editor instead of jumping directly.",
+  "author": "Local Setup",
+  "isDesktopOnly": false
+}

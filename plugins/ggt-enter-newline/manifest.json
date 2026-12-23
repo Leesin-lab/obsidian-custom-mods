@@ -1,0 +1,9 @@
+{
+  "id": "ggt-enter-newline",
+  "name": "Table Enter Newline",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Swaps Enter and Shift+Enter inside gogoga-table cells so Enter inserts a newline (survives plugin updates).",
+  "author": "Local",
+  "isDesktopOnly": false
+}

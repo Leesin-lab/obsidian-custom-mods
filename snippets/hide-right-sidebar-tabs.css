@@ -1,0 +1,9 @@
+/* 隐藏右侧边栏不需要的标签页图标（含已弃用的自带大纲，保留原文批注、Claudian、Gemini、OmniChat、Quiet Outline） */
+.workspace-split.mod-right-split .workspace-tab-header[data-type="backlink"],
+.workspace-split.mod-right-split .workspace-tab-header[data-type="outgoing-link"],
+.workspace-split.mod-right-split .workspace-tab-header[data-type="tag"],
+.workspace-split.mod-right-split .workspace-tab-header[data-type="all-properties"],
+.workspace-split.mod-right-split .workspace-tab-header[data-type="file-properties"],
+.workspace-split.mod-right-split .workspace-tab-header[data-type="outline"] {
+  display: none !important;
+}

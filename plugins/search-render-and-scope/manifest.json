@@ -1,0 +1,9 @@
+{
+  "id": "search-render-and-scope",
+  "name": "Search Render & Current-File Scope",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Live-renders Markdown (including partial tables, highlights, and wikilinks) inside Obsidian global search & Floating Search results, and adds a 1-click Current-Document scope toggle.",
+  "author": "Local",
+  "isDesktopOnly": false
+}

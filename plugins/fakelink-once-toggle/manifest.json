@@ -1,0 +1,9 @@
+{
+  "id": "fakelink-once-toggle",
+  "name": "FakeLink Once Toggle",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Adds a ribbon icon (repeat-1) and command to toggle FakeLink's onlyLinkOnce setting without modifying fakelink's source code.",
+  "author": "Local Companion",
+  "isDesktopOnly": false
+}

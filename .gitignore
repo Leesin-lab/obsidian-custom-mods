@@ -1,0 +1,8 @@
+.DS_Store
+*.bak
+*.bak.*
+data.json
+sync.log
+__pycache__/
+*.pyc
+node_modules/

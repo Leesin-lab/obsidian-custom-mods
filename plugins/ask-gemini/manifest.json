@@ -1,0 +1,9 @@
+{
+  "id": "ask-gemini",
+  "name": "Ask Gemini",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "选中笔记文本一键附带章节上下文发送到当前 Gemini 对话窗口",
+  "author": "local",
+  "isDesktopOnly": true
+}

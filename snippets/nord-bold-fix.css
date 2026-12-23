@@ -1,0 +1,11 @@
+/* 取消 Obsidian Nord 主题将加粗字体染成黄色/绿色的默认设定，恢复继承正文原色 */
+body.theme-dark,
+body.theme-light {
+  --bold-color: inherit;
+}
+
+.cm-line .cm-strong,
+.markdown-rendered strong,
+.markdown-rendered b {
+  color: inherit !important;
+}

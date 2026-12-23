@@ -1,0 +1,526 @@
+/* ============================================================
+ * OmniChat 窄侧边栏重构 v2.7：
+ * 1. 清除 Obsidian 视图容器四周留白，顶部常驻 30px Chrome 风格多标签栏（.ag-oc-tabbar）
+ * 2. 彻底隐藏无用的 .vc-context-bar 行，原有服务切换行（.vc-service-row）由标签栏右侧 ▾ 按钮单击展开/收起
+ * 3. 多标签页 <webview> 绝对定位叠放，非激活标签采用 visibility/opacity 隐藏，保持后台流式输出与滚动位置不中断
+ * 4. 隐藏右下角 Obsidian 状态栏
+ * ============================================================ */
+
+/* 1. 清除 OmniChat 侧边栏容器四周留白，贴边铺满 */
+.workspace-leaf-content[data-type="aibrowser-chat-view"] > .view-content,
+.workspace-leaf-content[data-type="aibrowser-chat-split-view"] > .view-content,
+.view-content.ai-chat-view {
+	padding: 0 !important;
+	margin: 0 !important;
+	overflow: hidden !important;
+}
+
+/* 2. 完整 100% 高度链（app 改为纵向 flex，顶部放多标签栏，下方铺满浏览器容器） */
+.ai-chat-view,
+.ai-chat-view .ai-chat-root,
+.ai-chat-view .ai-chat-app {
+	width: 100% !important;
+	height: 100% !important;
+	min-height: 0 !important;
+	margin: 0 !important;
+	padding: 0 !important;
+}
+
+.ai-chat-view .ai-chat-app {
+	display: flex !important;
+	flex-direction: column !important;
+	position: relative !important;
+	overflow: hidden !important;
+}
+
+.ai-chat-view .ai-chat-browser-shell {
+	flex: 1 1 auto !important;
+	width: 100% !important;
+	height: auto !important;
+	min-height: 0 !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	position: relative !important;
+}
+
+.ai-chat-view .ai-chat-browser-frame,
+.ai-chat-view .ai-chat-browser-host {
+	width: 100% !important;
+	height: 100% !important;
+	min-height: 0 !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	position: relative !important;
+}
+
+/* 多标签页 webview 绝对定位叠放：0ms 秒切且后台保持渲染与流式生成 */
+.ai-chat-view .ai-chat-browser-webview {
+	position: absolute !important;
+	inset: 0 !important;
+	display: inline-flex !important;
+	width: 100% !important;
+	height: 100% !important;
+	min-height: 0 !important;
+	z-index: 2 !important;
+	visibility: visible !important;
+	opacity: 1 !important;
+	pointer-events: auto !important;
+}
+
+.ai-chat-view .ai-chat-browser-webview.is-oc-tab-hidden {
+	z-index: 0 !important;
+	visibility: hidden !important;
+	opacity: 0 !important;
+	pointer-events: none !important;
+}
+
+/* 2.5 Chrome 风格多标签栏（由 ask-gemini 挂载在 .ai-chat-app 顶部） */
+.ai-chat-view .ag-oc-tabbar {
+	flex: 0 0 30px !important;
+	height: 30px !important;
+	width: 100% !important;
+	display: flex !important;
+	align-items: stretch !important;
+	background: var(--background-secondary, #242933) !important;
+	border-bottom: 1px solid var(--background-modifier-border) !important;
+	position: relative !important;
+	z-index: 48 !important;
+	user-select: none !important;
+	box-sizing: border-box !important;
+}
+
+.ai-chat-view .ag-oc-tabs-scroll {
+	flex: 1 1 auto !important;
+	min-width: 0 !important;
+	display: flex !important;
+	align-items: flex-end !important;
+	gap: 2px !important;
+	padding: 3px 4px 0 5px !important;
+	overflow-x: auto !important;
+	overflow-y: hidden !important;
+	scrollbar-width: none !important;
+}
+
+.ai-chat-view .ag-oc-tabs-scroll::-webkit-scrollbar {
+	display: none !important;
+	height: 0 !important;
+}
+
+.ai-chat-view .ag-oc-tab {
+	position: relative !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	gap: 4px !important;
+	height: 26px !important;
+	min-width: 56px !important;
+	max-width: 148px !important;
+	flex: 1 1 88px !important;
+	padding: 0 4px 0 8px !important;
+	border: 1px solid transparent !important;
+	border-bottom: none !important;
+	border-radius: 7px 7px 0 0 !important;
+	background: transparent !important;
+	color: var(--text-muted) !important;
+	font-size: 11.5px !important;
+	line-height: 1 !important;
+	cursor: pointer !important;
+	transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease !important;
+	box-sizing: border-box !important;
+}
+
+.ai-chat-view .ag-oc-tab:hover {
+	background: var(--background-modifier-hover) !important;
+	color: var(--text-normal) !important;
+}
+
+.ai-chat-view .ag-oc-tab.is-active {
+	background: var(--background-primary, #1e222a) !important;
+	color: var(--text-normal) !important;
+	border-color: var(--background-modifier-border) !important;
+	box-shadow: inset 0 2px 0 var(--interactive-accent, #88c0d0) !important;
+	z-index: 2 !important;
+}
+
+.ai-chat-view .ag-oc-tab-dot {
+	flex: 0 0 auto !important;
+	width: 6px !important;
+	height: 6px !important;
+	border-radius: 50% !important;
+	background: var(--interactive-accent, #88c0d0) !important;
+	display: none !important;
+}
+
+.ai-chat-view .ag-oc-tab.is-streaming .ag-oc-tab-dot {
+	display: inline-block !important;
+	animation: ag-oc-pulse 1.15s ease-in-out infinite !important;
+}
+
+@keyframes ag-oc-pulse {
+	0%, 100% {
+		opacity: 0.35;
+		transform: scale(0.85);
+	}
+	50% {
+		opacity: 1;
+		transform: scale(1.15);
+	}
+}
+
+.ai-chat-view .ag-oc-tab-title {
+	flex: 1 1 auto !important;
+	min-width: 0 !important;
+	overflow: hidden !important;
+	text-overflow: ellipsis !important;
+	white-space: nowrap !important;
+	font-size: 11.5px !important;
+	text-align: left !important;
+}
+
+.ai-chat-view .ag-oc-tab-close {
+	flex: 0 0 auto !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	width: 16px !important;
+	height: 16px !important;
+	padding: 0 !important;
+	margin: 0 !important;
+	border: none !important;
+	border-radius: 4px !important;
+	background: transparent !important;
+	color: var(--text-muted) !important;
+	font-size: 12px !important;
+	line-height: 1 !important;
+	cursor: pointer !important;
+	opacity: 0.45 !important;
+	box-shadow: none !important;
+	transition: opacity 100ms ease, background-color 100ms ease, color 100ms ease !important;
+}
+
+.ai-chat-view .ag-oc-tab:hover .ag-oc-tab-close,
+.ai-chat-view .ag-oc-tab.is-active .ag-oc-tab-close {
+	opacity: 0.8 !important;
+}
+
+.ai-chat-view .ag-oc-tab-close:hover {
+	opacity: 1 !important;
+	background: var(--background-modifier-hover) !important;
+	color: var(--text-normal) !important;
+}
+
+.ai-chat-view .ag-oc-tab-add {
+	flex: 0 0 auto !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	width: 22px !important;
+	height: 22px !important;
+	margin: 0 2px 2px 2px !important;
+	padding: 0 !important;
+	border: none !important;
+	border-radius: 6px !important;
+	background: transparent !important;
+	color: var(--text-muted) !important;
+	font-size: 15px !important;
+	line-height: 1 !important;
+	cursor: pointer !important;
+	box-shadow: none !important;
+	transition: background-color 120ms ease, color 120ms ease !important;
+}
+
+.ai-chat-view .ag-oc-tab-add:hover {
+	background: var(--background-modifier-hover) !important;
+	color: var(--text-normal) !important;
+}
+
+.ai-chat-view .ag-oc-tabbar-actions {
+	flex: 0 0 auto !important;
+	display: flex !important;
+	align-items: center !important;
+	gap: 2px !important;
+	padding: 0 5px 0 4px !important;
+	border-left: 1px solid color-mix(in srgb, var(--background-modifier-border) 65%, transparent) !important;
+}
+
+.ai-chat-view .ag-oc-tab-action-btn {
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	height: 22px !important;
+	min-width: 22px !important;
+	padding: 0 5px !important;
+	border: none !important;
+	border-radius: 5px !important;
+	background: transparent !important;
+	color: var(--text-muted) !important;
+	font-size: 11px !important;
+	font-weight: 600 !important;
+	line-height: 1 !important;
+	cursor: pointer !important;
+	box-shadow: none !important;
+	transition: background-color 120ms ease, color 120ms ease !important;
+}
+
+.ai-chat-view .ag-oc-tab-action-btn:hover,
+.ai-chat-view .ag-oc-tab-action-btn.is-active {
+	background: var(--background-modifier-hover) !important;
+	color: var(--interactive-accent, #88c0d0) !important;
+}
+
+/* 3. OmniChat 顶部服务工具栏：点击标签栏右侧 ▾ 切换展开/收起，隐藏无用的 .vc-context-bar */
+.ai-chat-view .vc-header {
+	position: absolute !important;
+	top: 30px !important;
+	left: 0 !important;
+	right: 0 !important;
+	z-index: 40 !important;
+	transform: translateY(calc(-100% - 34px));
+	opacity: 0;
+	pointer-events: none !important;
+	background: var(--background-secondary, #242933) !important;
+	background-color: var(--background-secondary, #242933) !important;
+	backdrop-filter: none !important;
+	-webkit-backdrop-filter: none !important;
+	border-bottom: 1px solid var(--background-modifier-border) !important;
+	box-shadow: none;
+	transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, box-shadow 170ms ease;
+}
+
+.ai-chat-view .vc-header.is-oc-open {
+	transform: translateY(0);
+	opacity: 1;
+	pointer-events: auto !important;
+	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+/* 隐藏无用的「添加上下文 | 模板… | Add | 复制 | 保存」一整行 */
+.ai-chat-view .vc-context-bar {
+	display: none !important;
+}
+
+/* 隐藏旧版悬浮在顶部的独立 ▾ / Aa 按钮（已整合到多标签栏右侧） */
+.ai-chat-view .ag-oc-header-toggle,
+.ai-chat-view .oc-typo-quick-btn {
+	display: none !important;
+}
+
+/* 展开态内部控件紧凑化 + 实色底 */
+.ai-chat-view .vc-service-row {
+	padding: 5px 8px !important;
+	gap: 5px !important;
+	background: var(--background-secondary, #242933) !important;
+	border-bottom: none !important;
+}
+
+.ai-chat-view .vc-service-select,
+.ai-chat-view .vc-templates-select,
+.ai-chat-view .vc-ctx-count,
+.ai-chat-view .vc-add-btn,
+.ai-chat-view .vc-copy-ctx-btn,
+.ai-chat-view .vc-save-btn {
+	background-color: var(--background-primary, #1e222a) !important;
+	border-color: var(--background-modifier-border) !important;
+	min-height: 24px !important;
+	font-size: 11.5px !important;
+}
+
+.ai-chat-view .vc-add-btn.is-ready {
+	background-color: var(--interactive-accent) !important;
+	border-color: var(--interactive-accent) !important;
+}
+
+.ai-chat-view .vc-ctx-btn {
+	min-height: 24px !important;
+	padding: 2px 7px !important;
+	font-size: 11.5px !important;
+}
+
+.ai-chat-view .vc-reload-btn {
+	width: 24px !important;
+	min-width: 24px !important;
+	height: 24px !important;
+}
+
+/* 3.5 OmniChat 显示与字体调节按钮 & 浮层面板 (v2.7) */
+.ai-chat-view .oc-typo-btn {
+	width: auto !important;
+	min-width: 28px !important;
+	padding: 0 6px !important;
+	font-size: 11.5px !important;
+	font-weight: 600 !important;
+	letter-spacing: -0.02em !important;
+	color: var(--text-muted) !important;
+}
+
+.ai-chat-view .oc-typo-btn:hover,
+.ai-chat-view .oc-typo-btn.is-active {
+	color: var(--interactive-accent, #88c0d0) !important;
+	border-color: var(--interactive-accent, #88c0d0) !important;
+}
+
+.ai-chat-view .oc-typo-panel {
+	position: absolute !important;
+	top: 34px;
+	right: 8px;
+	z-index: 60;
+	width: min(268px, calc(100% - 16px));
+	max-height: calc(100% - 42px);
+	overflow-y: auto;
+	background: var(--background-secondary, #242933) !important;
+	border: 1px solid var(--background-modifier-border) !important;
+	border-radius: 10px;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+	color: var(--text-normal);
+	font-size: 12px;
+	user-select: none;
+}
+
+.ai-chat-view .oc-typo-hdr {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.ai-chat-view .oc-typo-title {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+.ai-chat-view .oc-typo-close {
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 15px;
+	line-height: 1;
+	cursor: pointer;
+	box-shadow: none;
+}
+
+.ai-chat-view .oc-typo-close:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+.ai-chat-view .oc-typo-body {
+	display: flex;
+	flex-direction: column;
+	gap: 9px;
+	padding: 10px;
+}
+
+.ai-chat-view .oc-typo-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.ai-chat-view .oc-typo-row-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+
+.ai-chat-view .oc-typo-lbl {
+	font-size: 11.5px;
+	color: var(--text-muted);
+}
+
+.ai-chat-view .oc-typo-val {
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--interactive-accent, #88c0d0);
+}
+
+.ai-chat-view .oc-typo-select,
+.ai-chat-view .oc-typo-input {
+	width: 100%;
+	height: 26px;
+	padding: 2px 7px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary, #1e222a);
+	color: var(--text-normal);
+	font-size: 12px;
+}
+
+.ai-chat-view .oc-typo-range {
+	width: 100%;
+	height: 4px;
+	margin: 2px 0;
+	accent-color: var(--interactive-accent, #88c0d0);
+	cursor: pointer;
+}
+
+.ai-chat-view .oc-typo-seg {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: 1fr;
+	gap: 4px;
+}
+
+.ai-chat-view .oc-typo-seg-btn {
+	height: 24px;
+	padding: 0 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary, #1e222a);
+	color: var(--text-muted);
+	font-size: 11.5px;
+	cursor: pointer;
+	box-shadow: none;
+}
+
+.ai-chat-view .oc-typo-seg-btn.is-active {
+	background: var(--interactive-accent, #4757a9);
+	border-color: var(--interactive-accent, #4757a9);
+	color: var(--text-on-accent, #fff);
+}
+
+.ai-chat-view .oc-typo-check-row {
+	flex-direction: row !important;
+	align-items: center;
+	gap: 6px;
+	padding-top: 2px;
+}
+
+.ai-chat-view .oc-typo-check-lbl {
+	font-size: 11.5px;
+	color: var(--text-normal);
+}
+
+.ai-chat-view .oc-typo-ftr {
+	display: flex;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 7px 10px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.ai-chat-view .oc-typo-reset {
+	height: 24px;
+	padding: 0 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary, #1e222a);
+	color: var(--text-muted);
+	font-size: 11.5px;
+	cursor: pointer;
+	box-shadow: none;
+}
+
+.ai-chat-view .oc-typo-reset:hover {
+	color: var(--text-normal);
+	border-color: var(--interactive-accent, #88c0d0);
+}
+
+/* 4. 隐藏右下角状态栏 */
+.status-bar {
+	display: none !important;
+}

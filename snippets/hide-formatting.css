@@ -1,0 +1,18 @@
+/* =======================================================
+   Obsidian 实时预览模式：隐藏点击/聚焦时展开的 Markdown 语法符号
+   ======================================================= */
+
+/* 1. 精确隐藏最常用的行内语法符号（加粗、高亮、斜体、删除线、行内代码、双链等） */
+.is-live-preview .cm-line .cm-formatting-strong,
+.is-live-preview .cm-line .cm-formatting-highlight,
+.is-live-preview .cm-line .cm-formatting-em,
+.is-live-preview .cm-line .cm-formatting-strikethrough,
+.is-live-preview .cm-line .cm-formatting-code,
+.is-live-preview .cm-line .cm-formatting-link {
+    display: none !important;
+}
+
+/* 2. 通用兜底：隐藏其他行内符号，但严格保留列表符号、引用符、待办清单与标题符号 */
+.is-live-preview .cm-line span.cm-formatting:not(.cm-formatting-quote):not(.cm-formatting-list):not(.cm-formatting-task):not(.cm-formatting-header) {
+    display: none !important;
+}

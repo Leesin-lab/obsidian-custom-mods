@@ -1,0 +1,394 @@
+/* @settings
+
+name: Nord 高亮与划线美化
+id: nord-highlight-underline
+settings:
+    -
+        id: nh-heading-hl
+        title: 一、高亮样式（==文字==）
+        type: heading
+        level: 2
+        collapsed: false
+    -
+        id: nh-hl-bg
+        title: 高亮底色（含透明度）
+        description: 暗色模式默认 Nord 暖金半透明，可自由拖选色相与透明度
+        type: variable-themed-color
+        format: hex
+        opacity: true
+        default-light: '#ebcb8b61'
+        default-dark: '#ebcb8b33'
+    -
+        id: nh-hl-fg
+        title: 高亮文字颜色
+        description: 保持与正文协调的浅色文字，避免暗色背景下反黑刺眼
+        type: variable-themed-color
+        format: hex
+        opacity: false
+        default-light: '#2e3440'
+        default-dark: '#f3ede0'
+    -
+        id: nh-hl-radius
+        title: 高亮圆角
+        type: variable-number-slider
+        default: 3
+        min: 0
+        max: 8
+        step: 1
+        format: px
+    -
+        id: nh-hl-pad-x
+        title: 高亮左右留白
+        type: variable-number-slider
+        default: 3
+        min: 0
+        max: 8
+        step: 1
+        format: px
+    -
+        id: nh-hl-border-style
+        title: 高亮底边线样式
+        type: variable-select
+        default: solid
+        options:
+            -
+                label: 无底边线（纯色块）
+                value: none
+            -
+                label: 细实线
+                value: solid
+            -
+                label: 虚线
+                value: dashed
+            -
+                label: 点线
+                value: dotted
+    -
+        id: nh-hl-border-color
+        title: 高亮底边线颜色
+        type: variable-themed-color
+        format: hex
+        opacity: true
+        default-light: '#d0877073'
+        default-dark: '#ebcb8b6b'
+    -
+        id: nh-hl-border-width
+        title: 高亮底边线粗细
+        type: variable-number-slider
+        default: 1.5
+        min: 1
+        max: 3
+        step: 0.5
+        format: px
+    -
+        id: nh-heading-ul
+        title: 二、单独划线样式（<u>文字</u>，支持右侧批注）
+        type: heading
+        level: 2
+        collapsed: false
+    -
+        id: nh-ul-color
+        title: 划线颜色
+        description: 暗色模式默认 Nord 柔和冰蓝，可改为暖金、浅绿、珊瑚红等
+        type: variable-themed-color
+        format: hex
+        opacity: true
+        default-light: '#5e81accc'
+        default-dark: '#88c0d0cc'
+    -
+        id: nh-ul-style
+        title: 划线样式
+        type: variable-select
+        default: solid
+        options:
+            -
+                label: 实线
+                value: solid
+            -
+                label: 波浪线
+                value: wavy
+            -
+                label: 虚线
+                value: dashed
+            -
+                label: 点线
+                value: dotted
+            -
+                label: 双线
+                value: double
+    -
+        id: nh-ul-thickness
+        title: 划线粗细
+        type: variable-number-slider
+        default: 1.5
+        min: 1
+        max: 3
+        step: 0.5
+        format: px
+    -
+        id: nh-ul-offset
+        title: 划线与文字间距
+        type: variable-number-slider
+        default: 4
+        min: 1
+        max: 7
+        step: 0.5
+        format: px
+    -
+        id: nh-heading-fn
+        title: 三、文档底部批注（脚注）收起
+        type: heading
+        level: 2
+        collapsed: false
+    -
+        id: nh-fold-footnotes
+        title: 自动收起文档底部的批注内容（悬停/点击展开）
+        description: 仅收起正文底部的 [^1] 脚注批注，右侧 Sidebar Highlights 批注栏不受影响；关闭此开关可恢复全展开
+        type: class-toggle
+        default: true
+
+*/
+
+/* ===== 默认变量（Style Settings 可实时覆盖） ===== */
+body.theme-dark {
+  --nh-hl-bg: #ebcb8b33;
+  --nh-hl-fg: #f3ede0;
+  --nh-hl-radius: 3px;
+  --nh-hl-pad-x: 3px;
+  --nh-hl-border-style: solid;
+  --nh-hl-border-color: #ebcb8b6b;
+  --nh-hl-border-width: 1.5px;
+
+  --nh-ul-color: #88c0d0cc;
+  --nh-ul-style: solid;
+  --nh-ul-thickness: 1.5px;
+  --nh-ul-offset: 4px;
+
+  --text-highlight-bg: var(--nh-hl-bg);
+  --text-highlight-fg: var(--nh-hl-fg);
+}
+
+body.theme-light {
+  --nh-hl-bg: #ebcb8b61;
+  --nh-hl-fg: #2e3440;
+  --nh-hl-radius: 3px;
+  --nh-hl-pad-x: 3px;
+  --nh-hl-border-style: none;
+  --nh-hl-border-color: #d0877073;
+  --nh-hl-border-width: 1.5px;
+
+  --nh-ul-color: #5e81accc;
+  --nh-ul-style: solid;
+  --nh-ul-thickness: 1.5px;
+  --nh-ul-offset: 4px;
+
+  --text-highlight-bg: var(--nh-hl-bg);
+  --text-highlight-fg: var(--nh-hl-fg);
+}
+
+/* ===== 一、高亮（==文字==）：阅读视图 / 表格 / 实时预览 ===== */
+.markdown-rendered mark,
+.ggt-content mark {
+  background-color: var(--nh-hl-bg) !important;
+  color: var(--nh-hl-fg) !important;
+  border-radius: var(--nh-hl-radius);
+  padding: 0.04em var(--nh-hl-pad-x);
+  border-bottom-style: var(--nh-hl-border-style);
+  border-bottom-color: var(--nh-hl-border-color);
+  border-bottom-width: var(--nh-hl-border-width);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.cm-s-obsidian span.cm-highlight:not(.virtual-link):not(.virtual-link-span),
+.cm-highlight:not(.virtual-link):not(.virtual-link-span) {
+  background-color: var(--nh-hl-bg) !important;
+  color: var(--nh-hl-fg) !important;
+  border-radius: var(--nh-hl-radius);
+  padding: 0.04em var(--nh-hl-pad-x);
+  border-bottom-style: var(--nh-hl-border-style);
+  border-bottom-color: var(--nh-hl-border-color);
+  border-bottom-width: var(--nh-hl-border-width);
+}
+
+/* 防止 FakeLink 虚拟链接嵌套在高亮内部时双重叠底色、重画边框或被覆盖文字颜色 */
+.cm-highlight .virtual-link,
+.cm-highlight .virtual-link-span,
+mark .virtual-link,
+mark .virtual-link-span,
+.cm-highlight .virtual-link.cm-highlight,
+.cm-highlight .virtual-link-span.virtual-link-in-highlight {
+  background-color: transparent !important;
+  border-bottom: none !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+}
+
+/* 虚拟链接位于独立高亮片段（未嵌套在外层 .cm-highlight 内）时，单层铺底色 */
+.virtual-link.cm-highlight:not(.cm-highlight *),
+.virtual-link-span.virtual-link-in-highlight:not(.cm-highlight *):not(mark *) {
+  background-color: var(--nh-hl-bg) !important;
+  border-bottom-style: var(--nh-hl-border-style);
+  border-bottom-color: var(--nh-hl-border-color);
+  border-bottom-width: var(--nh-hl-border-width);
+}
+
+/* 保留高亮内真实双链与 FakeLink 虚拟链接的清晰冰蓝色 */
+.markdown-rendered mark a,
+.cm-highlight a.cm-underline,
+.cm-highlight .cm-hmd-internal-link {
+  color: var(--frost1, #88c0d0) !important;
+}
+
+body.virtual-link-color-only .cm-highlight .virtual-link:not(.virtual-link-type-header) .virtual-link-a,
+body.virtual-link-color-only .cm-highlight .virtual-link:not(.virtual-link-type-header) a,
+body.virtual-link-color-only mark .virtual-link:not(.virtual-link-type-header) .virtual-link-a,
+body.virtual-link-color-only mark .virtual-link:not(.virtual-link-type-header) a,
+body.virtual-link-color-only .virtual-link.cm-highlight:not(.virtual-link-type-header) .virtual-link-a {
+  color: var(--virtual-link-note-color, #88c0d0) !important;
+}
+
+body.virtual-link-color-only .cm-highlight .virtual-link-type-header .virtual-link-a,
+body.virtual-link-color-only mark .virtual-link-type-header .virtual-link-a,
+body.virtual-link-color-only .virtual-link.cm-highlight.virtual-link-type-header .virtual-link-a {
+  color: var(--virtual-link-header-color, #81a1c1) !important;
+}
+
+/* 兼容 Cloze 插件一键遮挡：隐藏态时覆盖所有高亮文字与高亮内真实双链/虚拟链接颜色 */
+body .markdown-source-view.cloze-all-hide .cm-s-obsidian span.cm-highlight,
+body .markdown-source-view.cloze-all-hide .cm-highlight,
+body .markdown-source-view.cloze-all-hide .cm-highlight *,
+body .markdown-source-view.cloze-all-hide mark,
+body .markdown-source-view.cloze-all-hide mark *,
+body .markdown-source-view.cloze-all-hide .aih-highlight,
+body .markdown-source-view.cloze-all-hide .aih-highlight *,
+body .markdown-source-view.cloze-all-hide .virtual-link-in-highlight,
+body .markdown-source-view.cloze-all-hide .virtual-link-in-highlight *,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide .cm-highlight .virtual-link .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide .cm-highlight .virtual-link a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide .virtual-link.cm-highlight .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide mark .virtual-link .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide mark .virtual-link a,
+body .cm-s-obsidian span.cm-highlight.cloze-hide:not(.cloze-hint),
+body .cm-highlight.cloze-hide:not(.cloze-hint),
+body .markdown-rendered mark.cloze-hide:not(.cloze-hint),
+body .ggt-content mark.cloze-hide:not(.cloze-hint),
+body .cloze-hide:not(.cloze-hint) *:not(.cloze-hint),
+body.virtual-link-color-only mark.cloze-hide .virtual-link .virtual-link-a,
+body.virtual-link-color-only mark.cloze-hide .virtual-link a,
+body.virtual-link-color-only .cm-highlight.cloze-hide .virtual-link .virtual-link-a,
+body.virtual-link-color-only .cm-highlight.cloze-hide .virtual-link a,
+body.virtual-link-color-only .virtual-link.cm-highlight.cloze-hide .virtual-link-a {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  text-shadow: none !important;
+  text-decoration-color: transparent !important;
+}
+
+.search-result-file-matched-text {
+  background-color: var(--nh-hl-bg) !important;
+  color: var(--nh-hl-fg) !important;
+  border-radius: 2px;
+}
+
+/* Omnisearch 弹窗匹配高亮柔和化（替代 Nord 默认刺眼红字） */
+.omnisearch-highlight,
+.omnisearch-default-highlight {
+  background-color: var(--nh-hl-bg) !important;
+  color: var(--nh-hl-fg) !important;
+  border-radius: 2px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+/* ===== 二、单独划线（<u>文字</u>）：阅读视图 / 表格 / 实时预览 ===== */
+.markdown-rendered u,
+.markdown-preview-view u,
+.ggt-content u,
+.cm-s-obsidian u,
+.cm-line u {
+  text-decoration-line: underline !important;
+  text-decoration-style: var(--nh-ul-style) !important;
+  text-decoration-color: var(--nh-ul-color) !important;
+  text-decoration-thickness: var(--nh-ul-thickness) !important;
+  text-underline-offset: var(--nh-ul-offset) !important;
+  text-decoration-skip-ink: auto;
+  background-color: transparent !important;
+}
+
+/* ===== 三、文档底部批注（脚注）自动收起（悬停或光标移入展开，右侧 Sidebar 不受影响） ===== */
+/* 1. 阅读视图：底部 footnotes 区块收起为紧凑条，鼠标悬停展开 */
+body.nh-fold-footnotes .markdown-preview-view section.footnotes,
+body.nh-fold-footnotes .markdown-rendered section.footnotes {
+  position: relative;
+  max-height: 2.4em;
+  overflow: hidden;
+  opacity: 0.55;
+  padding: 0.3em 0.6em;
+  margin-top: 1.2em;
+  border-radius: 6px;
+  border: 1px dashed var(--background-modifier-border);
+  transition: max-height 0.25s ease, opacity 0.2s ease, background-color 0.2s ease;
+}
+
+body.nh-fold-footnotes .markdown-preview-view section.footnotes:hover,
+body.nh-fold-footnotes .markdown-rendered section.footnotes:hover {
+  max-height: 2000px;
+  opacity: 1;
+  background-color: var(--background-secondary);
+}
+
+/* ===== 四、5 色字体 Nord 昼夜自适应重映射（无红无橙，库内统一存亮色高对比值，暗色自动提亮） ===== */
+/* 1. 玫粉：Light #C2185B → Dark #F472B6 */
+body.theme-dark font[color="#C2185B" i],
+body.theme-dark span[style*="color: #C2185B" i]:not([style*="background"]),
+body.theme-dark span[style*="color:#C2185B" i]:not([style*="background"]),
+body.theme-dark span[style*="color: rgb(194, 24, 91)" i]:not([style*="background"]),
+body.theme-dark span[style*="color:rgb(194, 24, 91)" i]:not([style*="background"]) {
+  color: #F472B6 !important;
+}
+
+/* 2. 亮紫：Light #7C3AED → Dark #C084FC */
+body.theme-dark font[color="#7C3AED" i],
+body.theme-dark span[style*="color: #7C3AED" i]:not([style*="background"]),
+body.theme-dark span[style*="color:#7C3AED" i]:not([style*="background"]),
+body.theme-dark span[style*="color: rgb(124, 58, 237)" i]:not([style*="background"]),
+body.theme-dark span[style*="color:rgb(124, 58, 237)" i]:not([style*="background"]) {
+  color: #C084FC !important;
+}
+
+/* 3. 钴蓝：Light #1D63DC → Dark #60A5FA */
+body.theme-dark font[color="#1D63DC" i],
+body.theme-dark span[style*="color: #1D63DC" i]:not([style*="background"]),
+body.theme-dark span[style*="color:#1D63DC" i]:not([style*="background"]),
+body.theme-dark span[style*="color: rgb(29, 99, 220)" i]:not([style*="background"]),
+body.theme-dark span[style*="color:rgb(29, 99, 220)" i]:not([style*="background"]) {
+  color: #60A5FA !important;
+}
+
+/* 4. 冰青：Light #0E7490 → Dark #38BDF8 */
+body.theme-dark font[color="#0E7490" i],
+body.theme-dark span[style*="color: #0E7490" i]:not([style*="background"]),
+body.theme-dark span[style*="color:#0E7490" i]:not([style*="background"]),
+body.theme-dark span[style*="color: rgb(14, 116, 144)" i]:not([style*="background"]),
+body.theme-dark span[style*="color:rgb(14, 116, 144)" i]:not([style*="background"]) {
+  color: #38BDF8 !important;
+}
+
+/* 5. 翠绿：Light #0F766E → Dark #34D399 */
+body.theme-dark font[color="#0F766E" i],
+body.theme-dark span[style*="color: #0F766E" i]:not([style*="background"]),
+body.theme-dark span[style*="color:#0F766E" i]:not([style*="background"]),
+body.theme-dark span[style*="color: rgb(15, 118, 110)" i]:not([style*="background"]),
+body.theme-dark span[style*="color:rgb(15, 118, 110)" i]:not([style*="background"]) {
+  color: #34D399 !important;
+}
+
+/* 兜底保护：Cloze 挖空隐藏态优先级高于暗色自适应字体色，防止挖空透字 */
+body.theme-dark .markdown-source-view.cloze-all-hide font[color],
+body.theme-dark .markdown-source-view.cloze-all-hide span[style*="color"]:not([style*="background"]),
+body.theme-dark .cloze-hide:not(.cloze-hint) font[color],
+body.theme-dark .cloze-hide:not(.cloze-hint) span[style*="color"]:not([style*="background"]) {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}

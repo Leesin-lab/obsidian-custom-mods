@@ -1,0 +1,3363 @@
+'use strict';
+
+const obsidian = require('obsidian');
+
+function parseFontStyleAttr(attrText) {
+  const parts = [];
+  const raw = String(attrText || '');
+  const colorMatch = raw.match(/\bcolor\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))/i);
+  const colorVal = colorMatch ? (colorMatch[1] || colorMatch[2] || colorMatch[3] || '').trim() : '';
+  if (colorVal && /^[#a-zA-Z0-9(),.%\s-]+$/.test(colorVal)) {
+    parts.push('color: ' + colorVal);
+  }
+  const styleMatch = raw.match(/\bstyle\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  const styleVal = styleMatch ? (styleMatch[1] || styleMatch[2] || '').trim() : '';
+  if (styleVal) {
+    parts.push(styleVal.replace(/;+\s*$/, ''));
+  }
+  return parts.join('; ');
+}
+
+function buildLivePreviewHideStyleTagsExtension() {
+  let cmView;
+  try {
+    cmView = require('@codemirror/view');
+  } catch (_e) {
+    return null;
+  }
+  const { ViewPlugin, Decoration, EditorView } = cmView || {};
+  if (!ViewPlugin || !Decoration || !EditorView) return null;
+
+  const isLivePreview = (state) => {
+    try {
+      if (obsidian.editorLivePreviewField) {
+        return !!state.field(obsidian.editorLivePreviewField, false);
+      }
+    } catch (_e) {}
+    return false;
+  };
+
+  const buildDecorations = (view) => {
+    if (!isLivePreview(view.state)) {
+      return { decorations: Decoration.none, atomic: Decoration.none };
+    }
+    const doc = view.state.doc;
+    const decos = [];
+    const atomics = [];
+    const visitedLines = new Set();
+    const tagRe = /(`+)|<font\b([^>\n]*)>|<\/font>|<u(?:\s[^>\n]*)?>|<\/u>/gi;
+
+    for (const { from, to } of view.visibleRanges) {
+      const startLine = doc.lineAt(from).number;
+      const endLine = doc.lineAt(to).number;
+      let inFence = false;
+      // Check fence parity above startLine (lightweight scan within 200 lines)
+      const scanFrom = Math.max(1, startLine - 200);
+      for (let ln = scanFrom; ln < startLine; ln++) {
+        if (/^\s*(?:```|~~~)/.test(doc.line(ln).text)) inFence = !inFence;
+      }
+      for (let ln = startLine; ln <= endLine; ln++) {
+        if (visitedLines.has(ln)) continue;
+        visitedLines.add(ln);
+        const line = doc.line(ln);
+        const text = line.text;
+        if (/^\s*(?:```|~~~)/.test(text)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        if (text.indexOf('<') === -1) continue;
+        if (!/<\/?(?:font|u)\b/i.test(text)) continue;
+
+        const stack = [];
+        let inCodeTicks = '';
+        tagRe.lastIndex = 0;
+        let m;
+        while ((m = tagRe.exec(text)) !== null) {
+          const full = m[0];
+          if (m[1]) {
+            if (!inCodeTicks) inCodeTicks = m[1];
+            else if (m[1] === inCodeTicks) inCodeTicks = '';
+            continue;
+          }
+          if (inCodeTicks) continue;
+
+          const absFrom = line.from + m.index;
+          const absTo = absFrom + full.length;
+          const lower = full.toLowerCase();
+
+          if (lower.startsWith('<font')) {
+            stack.push({ type: 'font', from: absFrom, to: absTo, style: parseFontStyleAttr(m[2]) });
+          } else if (lower === '</font>') {
+            for (let k = stack.length - 1; k >= 0; k--) {
+              if (stack[k].type === 'font') {
+                const open = stack.splice(k, 1)[0];
+                const repOpen = Decoration.replace({}).range(open.from, open.to);
+                const repClose = Decoration.replace({}).range(absFrom, absTo);
+                decos.push(repOpen, repClose);
+                atomics.push(repOpen, repClose);
+                if (open.to < absFrom && open.style) {
+                  decos.push(Decoration.mark({ attributes: { style: open.style } }).range(open.to, absFrom));
+                }
+                break;
+              }
+            }
+          } else if (lower.startsWith('<u')) {
+            stack.push({ type: 'u', from: absFrom, to: absTo });
+          } else if (lower === '</u>') {
+            for (let k = stack.length - 1; k >= 0; k--) {
+              if (stack[k].type === 'u') {
+                const open = stack.splice(k, 1)[0];
+                const repOpen = Decoration.replace({}).range(open.from, open.to);
+                const repClose = Decoration.replace({}).range(absFrom, absTo);
+                decos.push(repOpen, repClose);
+                atomics.push(repOpen, repClose);
+                if (open.to < absFrom) {
+                  decos.push(Decoration.mark({ attributes: { style: 'text-decoration: underline;' } }).range(open.to, absFrom));
+                }
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      decorations: decos.length ? Decoration.set(decos, true) : Decoration.none,
+      atomic: atomics.length ? Decoration.set(atomics, true) : Decoration.none
+    };
+  };
+
+  const plugin = ViewPlugin.fromClass(
+    class {
+      constructor(view) {
+        const built = buildDecorations(view);
+        this.decorations = built.decorations;
+        this.atomic = built.atomic;
+      }
+      update(update) {
+        const modeChanged = isLivePreview(update.startState) !== isLivePreview(update.state);
+        if (update.docChanged || update.viewportChanged || modeChanged) {
+          const built = buildDecorations(update.view);
+          this.decorations = built.decorations;
+          this.atomic = built.atomic;
+        }
+      }
+    },
+    {
+      decorations: (v) => v.decorations
+    }
+  );
+
+  return [
+    plugin,
+    EditorView.atomicRanges.of((view) => {
+      const inst = view.plugin(plugin);
+      return inst ? inst.atomic : Decoration.none;
+    })
+  ];
+}
+
+const MOBILE_INK_PLUGIN_ID = 'mobile-ink-annotation-pro';
+const EDITING_TOOLBAR_PLUGIN_ID = 'editing-toolbar';
+const ASK_GEMINI_PLUGIN_ID = 'ask-gemini';
+const FALLBACK_FONT_COLORS = ['#C2185B', '#7C3AED', '#1D63DC', '#0E7490', '#0F766E', '#F472B6', '#C084FC', '#60A5FA', '#34D399'];
+const PRESET_COLORS = ['#8b5cf6', '#f472b6', '#60a5fa', '#34d399', '#facc15'];
+const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/;
+const WS_RE = /[\s\u00A0]/;
+const INLINE_HTML_TAG_RE = /^<\/?(?:span|mark|b|u|i|em|strong|sup|sub|font|small|del|ins|s|kbd|code|a)(?:\s+[^>]*)?>/i;
+const BR_TAG_RE = /^<br\s*\/?>/i;
+
+function computeLineStarts(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function offsetToLineChar(lineStarts, offset) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lineStarts[mid] <= offset) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  const line = Math.max(0, hi);
+  return { line, ch: Math.max(0, offset - lineStarts[line]) };
+}
+
+function lineCharToOffset(lineStarts, textLen, line, ch) {
+  if (line <= 0) return Math.min(textLen, Math.max(0, ch));
+  if (line >= lineStarts.length) return textLen;
+  return Math.min(textLen, Math.max(0, lineStarts[line] + ch));
+}
+
+function normalizeText(str) {
+  let out = '';
+  let inWs = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ZERO_WIDTH_RE.test(ch)) continue;
+    if (WS_RE.test(ch)) {
+      if (out.length > 0 && !inWs) {
+        out += ' ';
+        inWs = true;
+      }
+      continue;
+    }
+    inWs = false;
+    out += ch;
+  }
+  if (out.endsWith(' ')) out = out.slice(0, -1);
+  return out;
+}
+
+function isEscapedAt(str, idx) {
+  let backslashes = 0;
+  for (let i = idx - 1; i >= 0 && str[i] === '\\'; i--) {
+    backslashes++;
+  }
+  return (backslashes % 2) === 1;
+}
+
+function parseMarkdownTableRow(line) {
+  const leadMatch = line.match(/^(\s*(?:>\s*)*)/);
+  const prefixLen = leadMatch ? leadMatch[1].length : 0;
+  const pipes = [];
+  for (let i = prefixLen; i < line.length; i++) {
+    if (line[i] === '|' && !isEscapedAt(line, i)) {
+      pipes.push(i);
+    }
+  }
+  if (pipes.length === 0) return [];
+
+  const restTrimStart = line.slice(prefixLen).trimStart();
+  const hasLeadingPipe = restTrimStart.startsWith('|');
+  const trimmedEnd = line.trimEnd();
+  const hasTrailingPipe = trimmedEnd.endsWith('|') && pipes.includes(trimmedEnd.length - 1);
+
+  const bounds = [];
+  let segStart = hasLeadingPipe ? pipes[0] + 1 : prefixLen;
+  const startPipeIdx = hasLeadingPipe ? 1 : 0;
+
+  for (let p = startPipeIdx; p < pipes.length; p++) {
+    bounds.push([segStart, pipes[p]]);
+    segStart = pipes[p] + 1;
+  }
+  if (!hasTrailingPipe) {
+    bounds.push([segStart, line.length]);
+  }
+
+  return bounds.map(([s, e]) => {
+    const raw = line.slice(s, e);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { raw, trimmed: '', contentStart: s, contentEnd: e };
+    }
+    const leadWs = raw.length - raw.trimStart().length;
+    const trailWs = raw.length - raw.trimEnd().length;
+    return {
+      raw,
+      trimmed,
+      contentStart: s + leadWs,
+      contentEnd: e - trailWs,
+    };
+  });
+}
+
+function isMarkdownTableDelimiter(line) {
+  const stripped = line.replace(/^\s*(?:>\s*)*/, '').trim();
+  if (!stripped.includes('|')) return false;
+  const cells = parseMarkdownTableRow(line);
+  if (cells.length === 0) return false;
+  return cells.every((c) => /^:?-{3,}:?$/.test(c.trimmed));
+}
+
+function getTableQuotePrefix(line) {
+  const m = line.match(/^\s*((?:>\s*)*)/);
+  if (!m) return '';
+  return m[1].replace(/\s+/g, '');
+}
+
+function parseMarkdownTableBlocks(fileText) {
+  const lines = fileText.split(/\r?\n/);
+  const lineStarts = computeLineStarts(fileText);
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length - 1) {
+    const qPrefix = getTableQuotePrefix(lines[i]);
+    if (
+      lines[i].includes('|') &&
+      getTableQuotePrefix(lines[i + 1]) === qPrefix &&
+      isMarkdownTableDelimiter(lines[i + 1])
+    ) {
+      const startLine = i;
+      const rows = [
+        {
+          r: 0,
+          lineNum: i,
+          lineStartOffset: lineStarts[i],
+          cells: parseMarkdownTableRow(lines[i]),
+        },
+      ];
+      let j = i + 2;
+      let rIdx = 1;
+      while (j < lines.length) {
+        const ln = lines[j];
+        if (getTableQuotePrefix(ln) !== qPrefix) break;
+        const stripped = ln.replace(/^\s*(?:>\s*)*/, '').trim();
+        if (!stripped || !stripped.includes('|')) break;
+        if (/^<!--\s*gogoga-table:/i.test(stripped)) break;
+        rows.push({
+          r: rIdx++,
+          lineNum: j,
+          lineStartOffset: lineStarts[j],
+          cells: parseMarkdownTableRow(ln),
+        });
+        j++;
+      }
+      blocks.push({
+        startLine,
+        endLine: j - 1,
+        rows,
+      });
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return { lines, lineStarts, blocks };
+}
+
+function isWordChar(ch) {
+  return !!ch && /[A-Za-z0-9\u4e00-\u9fff]/.test(ch);
+}
+
+/**
+ * Build a visible-character projection of raw Markdown along with exact raw [start, end)
+ * offsets for every visible and normalized character.
+ */
+function buildVisibleMap(raw) {
+  const visChars = [];
+  const visRawStart = [];
+  const visRawEnd = [];
+
+  const pushChar = (ch, rs, re) => {
+    visChars.push(ch);
+    visRawStart.push(rs);
+    visRawEnd.push(re);
+  };
+
+  let i = 0;
+  while (i < raw.length) {
+    // Line-start nested block markers (> blockquotes, > [!callout], # headings, bullet/ordered lists)
+    if (i === 0 || raw[i - 1] === '\n') {
+      let advanced = false;
+      let sawBlockquote = false;
+      while (i < raw.length) {
+        const rest = raw.slice(i);
+        const m = rest.match(/^(?:[ \t]*(?:>[ \t]*)+|#{1,6}[ \t]+|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d+[.)][ \t]+|[ \t]+)/);
+        if (m) {
+          if (/^[ \t]+$/.test(m[0])) {
+            const afterWs = raw.slice(i + m[0].length);
+            if (!/^(?:>|#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t])/.test(afterWs)) {
+              break;
+            }
+          }
+          if (m[0].includes('>')) sawBlockquote = true;
+          i += m[0].length;
+          advanced = true;
+          continue;
+        }
+        if (sawBlockquote) {
+          const calloutMatch = rest.match(/^\[![^\]]+\][+-]?[ \t]*/);
+          if (calloutMatch) {
+            i += calloutMatch[0].length;
+            advanced = true;
+            continue;
+          }
+        }
+        break;
+      }
+      if (advanced) continue;
+    }
+
+    const ch = raw[i];
+
+    // Newline becomes space separator in normalized text
+    if (ch === '\r') {
+      i++;
+      continue;
+    }
+    if (ch === '\n') {
+      pushChar(' ', i, i + 1);
+      i++;
+      continue;
+    }
+
+    // Backslash escape
+    if (ch === '\\' && i + 1 < raw.length && /[\\`*_{}\[\]()#+\-.!|>~]/.test(raw[i + 1])) {
+      pushChar(raw[i + 1], i + 1, i + 2);
+      i += 2;
+      continue;
+    }
+
+    // Embedded image wikilink ![[...]]
+    if (ch === '!' && raw[i + 1] === '[' && raw[i + 2] === '[') {
+      const close = raw.indexOf(']]', i + 3);
+      const nl = raw.indexOf('\n', i + 3);
+      if (close !== -1 && (nl === -1 || close < nl)) {
+        i = close + 2;
+        continue;
+      }
+    }
+
+    // Standard markdown image ![alt](url)
+    if (ch === '!' && raw[i + 1] === '[') {
+      const mid = raw.indexOf('](', i + 2);
+      const nl = raw.indexOf('\n', i + 2);
+      if (mid !== -1 && (nl === -1 || mid < nl)) {
+        const close = raw.indexOf(')', mid + 2);
+        if (close !== -1 && (nl === -1 || close < nl)) {
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    // Wikilink [[target|alias]] or [[target]]
+    if (ch === '[' && raw[i + 1] === '[') {
+      const close = raw.indexOf(']]', i + 2);
+      const nl = raw.indexOf('\n', i + 2);
+      if (close !== -1 && (nl === -1 || close < nl)) {
+        const inner = raw.slice(i + 2, close);
+        const pipe = inner.indexOf('|');
+        const startOff = pipe !== -1 ? i + 2 + pipe + 1 : i + 2;
+        for (let k = startOff; k < close; k++) {
+          pushChar(raw[k], k, k + 1);
+        }
+        i = close + 2;
+        continue;
+      }
+    }
+
+    // Markdown link [label](url)
+    if (ch === '[') {
+      const closeBracket = raw.indexOf(']', i + 1);
+      const nl = raw.indexOf('\n', i + 1);
+      if (closeBracket !== -1 && (nl === -1 || closeBracket < nl) && raw[closeBracket + 1] === '(') {
+        const noNestedBracket = raw.indexOf('[', i + 1);
+        if (noNestedBracket === -1 || noNestedBracket > closeBracket) {
+          const closeParen = raw.indexOf(')', closeBracket + 2);
+          if (closeParen !== -1 && (nl === -1 || closeParen < nl)) {
+            for (let k = i + 1; k < closeBracket; k++) {
+              pushChar(raw[k], k, k + 1);
+            }
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // HTML <br> and inline HTML tags
+    if (ch === '<') {
+      const rest = raw.slice(i);
+      const brMatch = rest.match(BR_TAG_RE);
+      if (brMatch) {
+        pushChar(' ', i, i + brMatch[0].length);
+        i += brMatch[0].length;
+        continue;
+      }
+      const tagMatch = rest.match(INLINE_HTML_TAG_RE);
+      if (tagMatch) {
+        i += tagMatch[0].length;
+        continue;
+      }
+    }
+
+    // Multi-char formatting markers: ***, **, ~~, ==, __
+    const two = raw.slice(i, i + 2);
+    const three = raw.slice(i, i + 3);
+    if (three === '***' || three === '___') {
+      i += 3;
+      continue;
+    }
+    if (two === '**' || two === '~~' || two === '==' || two === '__') {
+      i += 2;
+      continue;
+    }
+
+    // Inline code backticks
+    if (ch === '`') {
+      i++;
+      continue;
+    }
+
+    // Single * emphasis (keep literal ' * ' surrounded by spaces)
+    if (ch === '*') {
+      const prevWs = i === 0 || WS_RE.test(raw[i - 1]);
+      const nextWs = i + 1 >= raw.length || WS_RE.test(raw[i + 1]);
+      if (!(prevWs && nextWs)) {
+        i++;
+        continue;
+      }
+    }
+
+    // Single _ emphasis (only strip if not inside alphanumeric word)
+    if (ch === '_') {
+      const prevWord = i > 0 && isWordChar(raw[i - 1]);
+      const nextWord = i + 1 < raw.length && isWordChar(raw[i + 1]);
+      if (!(prevWord && nextWord)) {
+        i++;
+        continue;
+      }
+    }
+
+    pushChar(ch, i, i + 1);
+    i++;
+  }
+
+  // Collapse whitespace and strip zero-width characters
+  let normVis = '';
+  const normRawStart = [];
+  const normRawEnd = [];
+  let inWs = false;
+
+  for (let k = 0; k < visChars.length; k++) {
+    const ch = visChars[k];
+    if (ZERO_WIDTH_RE.test(ch)) continue;
+    if (WS_RE.test(ch)) {
+      if (normVis.length === 0) continue;
+      if (!inWs) {
+        normVis += ' ';
+        normRawStart.push(visRawStart[k]);
+        normRawEnd.push(visRawEnd[k]);
+        inWs = true;
+      } else {
+        normRawEnd[normRawEnd.length - 1] = visRawEnd[k];
+      }
+      continue;
+    }
+    inWs = false;
+    normVis += ch;
+    normRawStart.push(visRawStart[k]);
+    normRawEnd.push(visRawEnd[k]);
+  }
+
+  if (normVis.endsWith(' ')) {
+    normVis = normVis.slice(0, -1);
+    normRawStart.pop();
+    normRawEnd.pop();
+  }
+
+  return {
+    vis: visChars.join(''),
+    normVis,
+    normRawStart,
+    normRawEnd,
+  };
+}
+
+function findAllOccurrences(haystack, needle) {
+  const hits = [];
+  if (!needle) return hits;
+  let pos = 0;
+  while (pos <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    hits.push(idx);
+    pos = idx + 1;
+  }
+  return hits;
+}
+
+function scoreContextMatch(haystack, idx, needleLen, beforeCtx, afterCtx, hintRatio) {
+  let score = 0;
+  if (beforeCtx) {
+    const maxB = Math.min(40, beforeCtx.length, idx);
+    for (let k = 1; k <= maxB; k++) {
+      if (haystack[idx - k] === beforeCtx[beforeCtx.length - k]) {
+        score += 2;
+      } else {
+        break;
+      }
+    }
+  }
+  if (afterCtx) {
+    const afterStart = idx + needleLen;
+    const maxA = Math.min(40, afterCtx.length, haystack.length - afterStart);
+    for (let k = 0; k < maxA; k++) {
+      if (haystack[afterStart + k] === afterCtx[k]) {
+        score += 2;
+      } else {
+        break;
+      }
+    }
+  }
+  if (typeof hintRatio === 'number' && Number.isFinite(hintRatio)) {
+    const actualRatio = idx / Math.max(1, haystack.length);
+    score += 2 * (1 - Math.min(1, Math.abs(actualRatio - hintRatio)));
+  }
+  return score;
+}
+
+function findBestMatchInNormalized(haystack, needle, beforeCtx, afterCtx, hintRatio = null, occupiedRanges = null) {
+  const normNeedle = normalizeText(needle || '');
+  if (!normNeedle) return null;
+  const normBefore = normalizeText(beforeCtx || '');
+  const normAfter = normalizeText(afterCtx || '');
+
+  let hits = findAllOccurrences(haystack, normNeedle);
+  if (hits.length === 0 && normNeedle.length >= 4) {
+    hits = findAllOccurrences(haystack.toLowerCase(), normNeedle.toLowerCase());
+  }
+  if (hits.length === 0) return null;
+
+  if (occupiedRanges && occupiedRanges.length > 0) {
+    const free = hits.filter((idx) => {
+      const end = idx + normNeedle.length;
+      return !occupiedRanges.some((r) => idx < r.end && end > r.start);
+    });
+    if (free.length > 0) hits = free;
+  }
+
+  if (hits.length === 1) {
+    return { start: hits[0], end: hits[0] + normNeedle.length, score: scoreContextMatch(haystack, hits[0], normNeedle.length, normBefore, normAfter, hintRatio) };
+  }
+
+  let bestIdx = hits[0];
+  let bestScore = -Infinity;
+  for (const idx of hits) {
+    const sc = scoreContextMatch(haystack, idx, normNeedle.length, normBefore, normAfter, hintRatio);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestIdx = idx;
+    }
+  }
+  return { start: bestIdx, end: bestIdx + normNeedle.length, score: bestScore };
+}
+
+function mapRenderedSelectionToRaw(rawSlice, sliceStartOffset, fullText, lineStarts, selectedText, beforeCtx, afterCtx, hintRatio = null) {
+  const visMap = buildVisibleMap(rawSlice);
+  const match = findBestMatchInNormalized(visMap.normVis, selectedText, beforeCtx, afterCtx, hintRatio);
+  if (!match) return null;
+  if (match.start < 0 || match.end - 1 >= visMap.normRawEnd.length) return null;
+
+  const localRawStart = visMap.normRawStart[match.start];
+  const localRawEnd = visMap.normRawEnd[match.end - 1];
+  const globalStart = sliceStartOffset + localRawStart;
+  const globalEnd = sliceStartOffset + localRawEnd;
+  if (globalEnd <= globalStart) return null;
+
+  const startPos = offsetToLineChar(lineStarts, globalStart);
+  const endPos = offsetToLineChar(lineStarts, globalEnd);
+  return {
+    startLine: startPos.line,
+    startChar: startPos.ch,
+    endLine: endPos.line,
+    endChar: endPos.ch,
+    selectedText: fullText.slice(globalStart, globalEnd),
+    contextBefore: fullText.slice(Math.max(0, globalStart - 140), globalStart),
+    contextAfter: fullText.slice(globalEnd, Math.min(fullText.length, globalEnd + 140)),
+  };
+}
+
+function extractGogogaTableDomSignature(tableEl) {
+  const rows = [];
+  const trs = Array.from(tableEl.querySelectorAll('tr'));
+  for (const tr of trs) {
+    const cells = Array.from(tr.querySelectorAll('.ggt-cell'));
+    if (cells.length === 0) continue;
+    const rAttr = cells[0].dataset.r;
+    const r = rAttr !== undefined ? Number(rAttr) : rows.length;
+    const cellTexts = cells.map((cell) => {
+      const content = cell.querySelector('.ggt-content') || cell;
+      return normalizeText(content.textContent || '');
+    });
+    rows.push({ r, cellTexts });
+  }
+  return rows;
+}
+
+function matchGogogaTableToBlock(tableEl, blocks, viewContainerEl) {
+  if (!blocks || blocks.length === 0) return null;
+  const domRows = extractGogogaTableDomSignature(tableEl);
+  const domHeader = domRows.find((row) => row.r === 0) || domRows[0];
+  const domRow1 = domRows.find((row) => row.r === 1) || domRows[1];
+
+  const sectionEl = tableEl.closest('[data-mirb-line-start]');
+  let candidates = blocks;
+  if (sectionEl) {
+    const ls = Number(sectionEl.dataset.mirbLineStart);
+    const le = Number(sectionEl.dataset.mirbLineEnd);
+    if (Number.isFinite(ls) && Number.isFinite(le)) {
+      const inRange = blocks.filter((b) => b.startLine >= ls - 2 && b.startLine <= le + 2);
+      if (inRange.length > 0) candidates = inRange;
+    }
+  }
+
+  let domOrdinal = -1;
+  if (viewContainerEl) {
+    const allTables = Array.from(viewContainerEl.querySelectorAll('.ggt-table'));
+    domOrdinal = allTables.indexOf(tableEl);
+  }
+
+  let bestBlock = candidates[0];
+  let bestScore = -Infinity;
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const block = candidates[idx];
+    let score = 0;
+    const blockHeader = block.rows[0];
+    if (domHeader && blockHeader) {
+      const cols = Math.min(domHeader.cellTexts.length, blockHeader.cells.length);
+      for (let c = 0; c < cols; c++) {
+        const bv = buildVisibleMap(blockHeader.cells[c].trimmed).normVis;
+        if (bv && bv === domHeader.cellTexts[c]) score += 4;
+        else if (bv && domHeader.cellTexts[c] && (bv.includes(domHeader.cellTexts[c]) || domHeader.cellTexts[c].includes(bv))) score += 1;
+      }
+    }
+    const blockRow1 = block.rows[1];
+    if (domRow1 && blockRow1) {
+      const cols = Math.min(domRow1.cellTexts.length, blockRow1.cells.length);
+      for (let c = 0; c < cols; c++) {
+        const bv = buildVisibleMap(blockRow1.cells[c].trimmed).normVis;
+        if (bv && bv === domRow1.cellTexts[c]) score += 3;
+      }
+    }
+    if (domRows.length > 0 && Math.abs(block.rows.length - domRows.length) <= 1) {
+      score += 2;
+    }
+    const globalIdx = blocks.indexOf(block);
+    if (domOrdinal >= 0 && globalIdx === domOrdinal) {
+      score += 1.5;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestBlock = block;
+    }
+  }
+  return bestBlock;
+}
+
+function trimCellContext(ctx, side) {
+  if (!ctx) return '';
+  let str = String(ctx);
+  if (side === 'before') {
+    const nl = str.lastIndexOf('\n');
+    if (nl !== -1) str = str.slice(nl + 1);
+    for (let i = str.length - 1; i >= 0; i--) {
+      if (str[i] === '|' && !isEscapedAt(str, i)) {
+        str = str.slice(i + 1);
+        break;
+      }
+    }
+    return str;
+  }
+  if (side === 'after') {
+    const nl = str.indexOf('\n');
+    if (nl !== -1) str = str.slice(0, nl);
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === '|' && !isEscapedAt(str, i)) {
+        str = str.slice(0, i);
+        break;
+      }
+    }
+    return str;
+  }
+  return str;
+}
+
+function assignTableBlockAnnotationsToCells(block, blockAnns, domCells, editingKeys = null) {
+  const cellAssignments = new Map();
+  if (!block || !blockAnns || blockAnns.length === 0 || !domCells || domCells.length === 0) {
+    return cellAssignments;
+  }
+
+  const pushAssign = (r, c, item) => {
+    const key = `${r}:${c}`;
+    let list = cellAssignments.get(key);
+    if (!list) {
+      list = [];
+      cellAssignments.set(key, list);
+    }
+    list.push(item);
+  };
+
+  const domByKey = new Map();
+  for (const dc of domCells) {
+    domByKey.set(`${dc.r}:${dc.c}`, dc);
+  }
+
+  const claimed = new Set();
+
+  // Pass 1: Strict coordinate match to exact row & column
+  for (const ann of blockAnns) {
+    const rowObj = block.rows.find((row) => row.lineNum === ann.startLine);
+    if (!rowObj) continue;
+
+    let matchedCol = -1;
+    let matchedCellInfo = null;
+    for (let c = 0; c < rowObj.cells.length; c++) {
+      const cellInfo = rowObj.cells[c];
+      if (ann.endChar > cellInfo.contentStart && ann.startChar < cellInfo.contentEnd) {
+        matchedCol = c;
+        matchedCellInfo = cellInfo;
+        break;
+      }
+    }
+    if (matchedCol === -1 || !matchedCellInfo) continue;
+
+    const key = `${rowObj.r}:${matchedCol}`;
+    if (editingKeys && editingKeys.has(key)) {
+      // Cell is currently being edited: claim it so Pass 2 never steals it into another cell
+      claimed.add(ann);
+      continue;
+    }
+
+    const needleVis = buildVisibleMap(ann.selectedText || '').normVis;
+    if (!needleVis) continue;
+
+    const dc = domByKey.get(key);
+    if (!dc || !dc.cellNormText) {
+      const cellRawVis = buildVisibleMap(matchedCellInfo.trimmed || '').normVis;
+      if (cellRawVis && (findBestMatchInNormalized(cellRawVis, needleVis, '', '') || (/^[.\s)\]]+/.test(needleVis) && findBestMatchInNormalized(cellRawVis, needleVis.replace(/^[.\s)\]]+/, ''), '', '')))) {
+        claimed.add(ann);
+      }
+      continue;
+    }
+
+    let hasDomMatch = !!findBestMatchInNormalized(dc.cellNormText, needleVis, '', '');
+    if (!hasDomMatch && /^[.\s)\]]+/.test(needleVis)) {
+      const stripped = needleVis.replace(/^[.\s)\]]+/, '');
+      if (stripped.length >= 2) {
+        hasDomMatch = !!findBestMatchInNormalized(dc.cellNormText, stripped, '', '');
+      }
+    }
+    if (!hasDomMatch) continue;
+
+    const spanLen = Math.max(1, matchedCellInfo.contentEnd - matchedCellInfo.contentStart);
+    const hintRatio = Math.max(0, Math.min(1, (ann.startChar - matchedCellInfo.contentStart) / spanLen));
+    pushAssign(rowObj.r, matchedCol, { ann, hintRatio });
+    claimed.add(ann);
+  }
+
+  // Pass 2: Unclaimed fallback only (e.g. sorted/filtered table), verified by cell-local context
+  for (const ann of blockAnns) {
+    if (claimed.has(ann)) continue;
+    const needleVis = buildVisibleMap(ann.selectedText || '').normVis;
+    if (!needleVis) continue;
+
+    const beforeVis = buildVisibleMap(trimCellContext(ann.contextBefore || '', 'before')).normVis.slice(-30);
+    const afterVis = buildVisibleMap(trimCellContext(ann.contextAfter || '', 'after')).normVis.slice(0, 30);
+
+    const matchingCells = [];
+    for (const dc of domCells) {
+      if (!dc.cellNormText) continue;
+      const m = findBestMatchInNormalized(dc.cellNormText, needleVis, beforeVis, afterVis);
+      if (m) {
+        matchingCells.push({ dc, score: m.score });
+      }
+    }
+    if (matchingCells.length === 0) continue;
+    matchingCells.sort((a, b) => b.score - a.score);
+    const best = matchingCells[0];
+    if (beforeVis || afterVis) {
+      if (best.score >= 2) {
+        pushAssign(best.dc.r, best.dc.c, { ann, hintRatio: null });
+      }
+    } else if (matchingCells.length === 1 && best.dc.cellNormText === needleVis) {
+      pushAssign(best.dc.r, best.dc.c, { ann, hintRatio: null });
+    }
+  }
+
+  return cellAssignments;
+}
+
+function getTextContextAroundRange(rootEl, range, radius = 50) {
+  try {
+    const beforeRange = document.createRange();
+    beforeRange.selectNodeContents(rootEl);
+    beforeRange.setEnd(range.startContainer, range.startOffset);
+    const beforeStr = beforeRange.toString();
+
+    const afterRange = document.createRange();
+    afterRange.selectNodeContents(rootEl);
+    afterRange.setStart(range.endContainer, range.endOffset);
+    const afterStr = afterRange.toString();
+
+    return {
+      beforeCtx: beforeStr.slice(Math.max(0, beforeStr.length - radius)),
+      afterCtx: afterStr.slice(0, radius),
+    };
+  } catch {
+    return { beforeCtx: '', afterCtx: '' };
+  }
+}
+
+class MirbNoteModal extends obsidian.Modal {
+  constructor(app, options) {
+    super(app);
+    this.options = options;
+    this.selectedColor = options.color || PRESET_COLORS[0];
+  }
+
+  onOpen() {
+    const { contentEl, modalEl } = this;
+    modalEl.addClass('mobile-ink-md-source-modal-frame', 'mirb-note-modal-frame');
+    contentEl.empty();
+    contentEl.addClass('mobile-ink-md-source-modal');
+
+    const header = contentEl.createDiv({ cls: 'mobile-ink-md-source-modal-header' });
+    const titleWrap = header.createDiv({ cls: 'mobile-ink-md-source-title-wrap' });
+    titleWrap.createDiv({ cls: 'mobile-ink-md-source-modal-title', text: '添加原文批注' });
+    titleWrap.createDiv({ cls: 'mobile-ink-md-source-modal-subtitle', text: '选区将写入 Mobile Ink 原文批注' });
+
+    const selectedEl = contentEl.createDiv({ cls: 'mobile-ink-md-source-selected mirb-note-selected' });
+    selectedEl.setText(normalizeText(this.options.selectedText || ''));
+
+    const textarea = contentEl.createEl('textarea', {
+      cls: 'mobile-ink-md-source-note-input mirb-note-textarea',
+      attr: { placeholder: '输入批注内容（支持 Markdown）...' },
+    });
+
+    const colorRow = contentEl.createDiv({ cls: 'mobile-ink-md-source-color-row mirb-note-color-row' });
+    const swatchBtns = [];
+
+    const syncSwatches = () => {
+      const lower = (this.selectedColor || '').toLowerCase();
+      for (const { btn, color } of swatchBtns) {
+        btn.toggleClass('is-active', !!color && color.toLowerCase() === lower);
+      }
+      paletteBtn.toggleClass('is-active', !PRESET_COLORS.some((c) => c.toLowerCase() === lower));
+    };
+
+    for (const color of PRESET_COLORS) {
+      const btn = colorRow.createEl('button', {
+        cls: 'mobile-ink-md-source-color mirb-note-color-swatch',
+        attr: { type: 'button', 'aria-label': color, title: color },
+      });
+      btn.style.setProperty('--mobile-ink-md-source-color', color);
+      btn.style.background = color;
+      btn.addEventListener('click', () => {
+        this.selectedColor = color;
+        syncSwatches();
+      });
+      swatchBtns.push({ btn, color });
+    }
+
+    const paletteBtn = colorRow.createEl('button', {
+      cls: 'mobile-ink-md-source-color mobile-ink-md-source-color-palette mirb-note-color-swatch mirb-note-color-palette',
+      attr: { type: 'button', 'aria-label': '自定义颜色', title: '自定义颜色' },
+    });
+    const colorInput = paletteBtn.createEl('input', {
+      cls: 'mirb-selection-color-input',
+      attr: { type: 'color', 'aria-label': '自定义颜色' },
+    });
+    colorInput.value = /^#[0-9a-f]{6}$/i.test(this.selectedColor) ? this.selectedColor : PRESET_COLORS[0];
+    colorInput.addEventListener('input', () => {
+      this.selectedColor = colorInput.value;
+      syncSwatches();
+    });
+    syncSwatches();
+
+    const actions = contentEl.createDiv({ cls: 'mirb-note-actions' });
+    const cancelBtn = actions.createEl('button', { text: '取消', attr: { type: 'button' } });
+    cancelBtn.addEventListener('click', () => this.close());
+
+    const saveBtn = actions.createEl('button', {
+      cls: 'mod-cta mobile-ink-md-source-save',
+      text: '保存',
+      attr: { type: 'button' },
+    });
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        await this.options.onSave({
+          note: textarea.value.trim(),
+          color: this.selectedColor,
+        });
+        this.close();
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    window.setTimeout(() => textarea.focus(), 30);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+class MobileInkReadingBridgePlugin extends obsidian.Plugin {
+  constructor(app, manifest) {
+    super(app, manifest);
+    this.isMutatingDom = false;
+    this.activeColor = PRESET_COLORS[0];
+    this.pendingSelection = null;
+    this.toolbarEl = null;
+    this.colorButtons = [];
+    this.paletteBtn = null;
+    this.colorInput = null;
+    this.refreshTimer = null;
+    this.tableRefreshTimer = null;
+    this.selectionTimer = null;
+    this.workspaceObserver = null;
+    this.wrappedRefreshRef = null;
+    this.origRefreshFn = null;
+    this.hoveredAnnotationId = null;
+    this.liveToolbarObserver = null;
+    this.observedLiveToolbar = null;
+    this.fusedPopoverEl = null;
+    this.fusedPopoverAnchor = null;
+    this.fusedHideTimer = null;
+    this.fusedGemPopoverEl = null;
+    this.fusedGemPopoverAnchor = null;
+    this.fusedGemHideTimer = null;
+    this.mirbScrollOrigins = null;
+    this.liveScrollOrigins = null;
+    this.liveToolbarWasVisible = false;
+    this.liveToolbarDismissed = false;
+    this.liveToolbarGuardForced = false;
+    this.isRestoringLiveToolbar = false;
+    this.lastLiveToolbarDisplay = 'flex';
+  }
+
+  async onload() {
+    const hideStyleTagsExt = buildLivePreviewHideStyleTagsExtension();
+    if (hideStyleTagsExt) {
+      this.registerEditorExtension(hideStyleTagsExt);
+    }
+    this.createToolbar();
+    this.installGlobalListeners();
+    this.installWorkspaceObserver();
+
+    // Run after gogoga-table readingProcessor (default sortOrder 0)
+    this.registerMarkdownPostProcessor((el, ctx) => {
+      const info = ctx.getSectionInfo(el);
+      if (info) {
+        el.dataset.mirbLineStart = String(info.lineStart);
+        el.dataset.mirbLineEnd = String(info.lineEnd);
+      }
+      if (ctx.sourcePath) {
+        el.dataset.mirbSourcePath = ctx.sourcePath;
+      }
+
+      const run = () => this.refreshReadingSection(el, ctx.sourcePath, info);
+      window.setTimeout(run, 0);
+      if (el.querySelector('table, .ggt-reading') || (info && info.text && info.text.includes('|'))) {
+        window.setTimeout(run, 120);
+      }
+    }, 100);
+
+    this.registerEvent(
+      this.app.workspace.on('active-leaf-change', () => {
+        this.hideToolbar();
+        this.dismissLiveToolbar(true);
+        this.scheduleRefreshAllViews(40);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on('layout-change', () => {
+        this.hideToolbar();
+        this.dismissLiveToolbar(true);
+        this.scheduleRefreshAllViews(60);
+        window.setTimeout(() => this.scheduleRefreshAllViews(40), 240);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on('file-open', () => {
+        this.hideToolbar();
+        this.dismissLiveToolbar(true);
+        this.scheduleRefreshAllViews(80);
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on('modify', (file) => {
+        if (!(file instanceof obsidian.TFile) || file.extension !== 'md') return;
+        const active = this.app.workspace.getActiveFile();
+        if (active && active.path === file.path) {
+          this.scheduleRefreshAllViews(200, file.path);
+        }
+      })
+    );
+
+    this.addCommand({
+      id: 'add-mobile-ink-reading-source-annotation',
+      name: 'Add markdown source annotation (Reading View / gogoga-table)',
+      checkCallback: (checking) => {
+        const mi = this.getReadyMobileInk();
+        if (!mi) return false;
+        const sel = this.captureCurrentSelection(null);
+        if (!sel) return false;
+        if (!checking) {
+          this.pendingSelection = sel;
+          this.openNoteModalForPending();
+        }
+        return true;
+      },
+    });
+
+    this.app.workspace.onLayoutReady(() => {
+      this.ensureMobileInkHook();
+      this.syncAllLiveAnnotationToolbars();
+      this.scheduleRefreshAllViews(120);
+      window.setTimeout(() => this.scheduleRefreshAllViews(60), 600);
+    });
+  }
+
+  onunload() {
+    if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+    if (this.tableRefreshTimer !== null) window.clearTimeout(this.tableRefreshTimer);
+    if (this.selectionTimer !== null) window.clearTimeout(this.selectionTimer);
+    if (this.workspaceObserver) {
+      this.workspaceObserver.disconnect();
+      this.workspaceObserver = null;
+    }
+    this.restoreMobileInkHook();
+    this.unwrapAllHighlights(document);
+    document.querySelectorAll('.mirb-ggt-sep, .mirb-ggt-btn').forEach((el) => el.remove());
+    document.querySelectorAll('.ggt-format-bar[data-mirb-enhanced]').forEach((bar) => {
+      delete bar.dataset.mirbEnhanced;
+    });
+    this.cleanupLiveAnnotationFusion();
+    if (this.toolbarEl) {
+      this.toolbarEl.remove();
+      this.toolbarEl = null;
+    }
+  }
+
+  getMobileInkPlugin() {
+    return this.app?.plugins?.plugins?.[MOBILE_INK_PLUGIN_ID] ?? null;
+  }
+
+  getReadyMobileInk() {
+    const mi = this.getMobileInkPlugin();
+    if (!mi) return null;
+    if (typeof mi.getMdSourceAnnotationsForPath !== 'function') return null;
+    if (typeof mi.createMdSourceAnnotation !== 'function') return null;
+    if (typeof mi.hasFeature === 'function' && !mi.hasFeature('mdSourceAnnotation')) return null;
+    this.ensureMobileInkHook(mi);
+    return mi;
+  }
+
+  ensureMobileInkHook(mi = this.getMobileInkPlugin()) {
+    if (!mi || typeof mi.refreshMdSourceAnnotationViews !== 'function') return;
+    if (this.wrappedRefreshRef && this.wrappedRefreshRef.target === mi) return;
+    this.restoreMobileInkHook();
+    const orig = mi.refreshMdSourceAnnotationViews;
+    const self = this;
+    const wrapped = function (...args) {
+      const res = orig.apply(this, args);
+      self.scheduleRefreshAllViews(60, typeof args[0] === 'string' ? args[0] : null);
+      return res;
+    };
+    mi.refreshMdSourceAnnotationViews = wrapped;
+    this.origRefreshFn = orig;
+    this.wrappedRefreshRef = { target: mi, wrapped };
+  }
+
+  restoreMobileInkHook() {
+    if (this.wrappedRefreshRef && this.origRefreshFn) {
+      const { target, wrapped } = this.wrappedRefreshRef;
+      if (target && target.refreshMdSourceAnnotationViews === wrapped) {
+        target.refreshMdSourceAnnotationViews = this.origRefreshFn;
+      }
+    }
+    this.wrappedRefreshRef = null;
+    this.origRefreshFn = null;
+  }
+
+  scheduleRefreshAllViews(delay = 80, targetPath = null) {
+    if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => {
+      this.refreshTimer = null;
+      void this.refreshAllOpenViews(targetPath);
+    }, delay);
+  }
+
+  scheduleTableRefresh(delay = 120) {
+    if (this.tableRefreshTimer !== null) window.clearTimeout(this.tableRefreshTimer);
+    this.tableRefreshTimer = window.setTimeout(() => {
+      this.tableRefreshTimer = null;
+      void this.refreshAllGogogaTables();
+    }, delay);
+  }
+
+  installWorkspaceObserver() {
+    const root = document.body;
+    if (!root) return;
+    this.workspaceObserver = new MutationObserver((mutations) => {
+      if (this.isMutatingDom) return;
+      let shouldRefreshTables = false;
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.classList.contains('ggt-format-bar')) {
+            this.enhanceGogogaFormatBar(node);
+            continue;
+          }
+          const nestedBar = node.querySelector?.('.ggt-format-bar');
+          if (nestedBar) {
+            this.enhanceGogogaFormatBar(nestedBar);
+          }
+          if (node.classList.contains('mobile-ink-md-source-selection-toolbar')) {
+            this.enhanceLiveAnnotationToolbar(node);
+            continue;
+          }
+          const nestedLiveBar = node.querySelector?.('.mobile-ink-md-source-selection-toolbar');
+          if (nestedLiveBar) {
+            this.enhanceLiveAnnotationToolbar(nestedLiveBar);
+          }
+          if (node.closest('.mirb-selection-toolbar, .mobile-ink-md-source-selection-toolbar, .mobile-ink-md-source-table-tooltip')) continue;
+          if (node.dataset?.mirbHighlight === '1') continue;
+          if (
+            node.classList.contains('ggt-lp') ||
+            node.classList.contains('ggt-reading') ||
+            node.classList.contains('ggt-content') ||
+            node.classList.contains('markdown-preview-section') ||
+            node.querySelector?.('.ggt-lp, .ggt-reading, .ggt-content')
+          ) {
+            shouldRefreshTables = true;
+          }
+        }
+      }
+      if (shouldRefreshTables) {
+        this.scheduleTableRefresh(120);
+      }
+    });
+    this.workspaceObserver.observe(root, { childList: true, subtree: true });
+  }
+
+  findMarkdownViewForElement(el) {
+    if (el instanceof Node) {
+      for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+        const view = leaf.view;
+        if (view instanceof obsidian.MarkdownView && view.containerEl?.contains(el)) {
+          return view;
+        }
+      }
+    }
+    return this.app.workspace.getActiveViewOfType(obsidian.MarkdownView) || null;
+  }
+
+  findReadingSectionRange(view, node) {
+    if (!(node instanceof Node)) return null;
+    const baseEl = node instanceof Element ? node : node.parentElement;
+    const stamped = baseEl?.closest?.('[data-mirb-line-start]');
+    if (stamped) {
+      const ls = Number(stamped.dataset.mirbLineStart);
+      const le = Number(stamped.dataset.mirbLineEnd);
+      if (Number.isFinite(ls) && Number.isFinite(le)) {
+        return { el: stamped, lineStart: ls, lineEnd: le };
+      }
+    }
+    const sections = view?.previewMode?.renderer?.sections;
+    if (Array.isArray(sections)) {
+      for (const sec of sections) {
+        if (sec?.el instanceof HTMLElement && sec.el.contains(node) && Number.isFinite(sec.lineStart) && Number.isFinite(sec.lineEnd)) {
+          return { el: sec.el, lineStart: sec.lineStart, lineEnd: sec.lineEnd };
+        }
+      }
+    }
+    return null;
+  }
+
+  async refreshAllOpenViews(targetPath = null) {
+    const mi = this.getReadyMobileInk();
+    if (!mi) return;
+
+    const normTarget = targetPath ? obsidian.normalizePath(targetPath) : '';
+    const leaves = this.app.workspace.getLeavesOfType('markdown');
+    for (const leaf of leaves) {
+      const view = leaf.view;
+      if (!(view instanceof obsidian.MarkdownView)) continue;
+      const file = view.file;
+      if (!file) continue;
+      if (normTarget && obsidian.normalizePath(file.path) !== normTarget) continue;
+
+      const mode = typeof view.getMode === 'function' ? view.getMode() : '';
+      if (mode === 'preview') {
+        await this.refreshReadingViewContainer(view, mi);
+      }
+      await this.refreshGogogaTablesInView(view, mi);
+    }
+  }
+
+  async refreshAllGogogaTables() {
+    const mi = this.getReadyMobileInk();
+    if (!mi) return;
+    for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+      const view = leaf.view;
+      if (!(view instanceof obsidian.MarkdownView) || !view.file) continue;
+      const mode = typeof view.getMode === 'function' ? view.getMode() : '';
+      if (mode === 'preview') {
+        await this.refreshReadingViewContainer(view, mi);
+      }
+      await this.refreshGogogaTablesInView(view, mi);
+    }
+  }
+
+  async refreshReadingViewContainer(view, mi) {
+    const previewEl = view.containerEl.querySelector('.markdown-preview-view, .markdown-reading-view');
+    if (!previewEl || !view.file) return;
+
+    const processedEls = new Set();
+    const rendererSections = view.previewMode?.renderer?.sections;
+    if (Array.isArray(rendererSections)) {
+      for (const sec of rendererSections) {
+        if (!(sec?.el instanceof HTMLElement) || !sec.el.isConnected) continue;
+        if (!Number.isFinite(sec.lineStart) || !Number.isFinite(sec.lineEnd)) continue;
+        sec.el.dataset.mirbLineStart = String(sec.lineStart);
+        sec.el.dataset.mirbLineEnd = String(sec.lineEnd);
+        sec.el.dataset.mirbSourcePath = view.file.path;
+        processedEls.add(sec.el);
+        await this.refreshReadingSection(sec.el, view.file.path, { lineStart: sec.lineStart, lineEnd: sec.lineEnd }, mi);
+      }
+    }
+
+    const stampedSections = Array.from(previewEl.querySelectorAll('[data-mirb-line-start]'));
+    for (const sec of stampedSections) {
+      if (processedEls.has(sec) || !sec.isConnected) continue;
+      const ls = Number(sec.dataset.mirbLineStart);
+      const le = Number(sec.dataset.mirbLineEnd);
+      if (Number.isFinite(ls) && Number.isFinite(le)) {
+        processedEls.add(sec);
+        await this.refreshReadingSection(sec, view.file.path, { lineStart: ls, lineEnd: le }, mi);
+      }
+    }
+
+    if (processedEls.size === 0) {
+      const targetRoot = previewEl.querySelector('.markdown-preview-sizer') || previewEl;
+      await this.refreshReadingSection(targetRoot, view.file.path, null, mi);
+    }
+  }
+
+  async refreshReadingSection(sectionEl, sourcePath, info, mi = this.getReadyMobileInk()) {
+    if (!mi || !sectionEl?.isConnected || !sourcePath) return;
+    const allAnns = (mi.getMdSourceAnnotationsForPath(sourcePath) || []).filter((a) => a && a.isOrphaned !== true);
+
+    let candidateAnns = allAnns;
+    if (info && Number.isFinite(info.lineStart) && Number.isFinite(info.lineEnd)) {
+      candidateAnns = allAnns.filter((ann) => {
+        const nearRange = ann.startLine <= info.lineEnd + 2 && ann.endLine >= info.lineStart - 2;
+        if (nearRange) return true;
+        // Fallback for drifted coordinates before Mobile Ink reanchors
+        return Math.abs(ann.startLine - info.lineStart) <= 45;
+      });
+    }
+
+    this.applyHighlightsToContainer(sectionEl, candidateAnns, mi, {
+      skipGogogaTables: true,
+      requireStrongContextForFarLine: info ? [info.lineStart, info.lineEnd] : null,
+    });
+  }
+
+  async getViewMarkdownText(view, file) {
+    const mode = typeof view?.getMode === 'function' ? view.getMode() : '';
+    if (mode === 'source' && typeof view?.editor?.getValue === 'function') {
+      const editorText = view.editor.getValue();
+      if (typeof editorText === 'string' && editorText.length > 0) {
+        return editorText;
+      }
+    }
+    if (typeof view?.data === 'string' && view.data.length > 0) {
+      return view.data;
+    }
+    if (file) {
+      return await this.app.vault.cachedRead(file);
+    }
+    return '';
+  }
+
+  async refreshGogogaTablesInView(view, mi = this.getReadyMobileInk()) {
+    if (!mi || !view?.file) return;
+    const file = view.file;
+    const allAnns = (mi.getMdSourceAnnotationsForPath(file.path) || []).filter((a) => a && a.isOrphaned !== true);
+    const tableWraps = Array.from(view.containerEl.querySelectorAll('.ggt-lp, .ggt-reading'));
+    if (tableWraps.length === 0) return;
+
+    const fileText = await this.getViewMarkdownText(view, file);
+    const { blocks } = parseMarkdownTableBlocks(fileText);
+
+    for (const wrap of tableWraps) {
+      const tableEl = wrap.querySelector('.ggt-table');
+      if (!tableEl) continue;
+
+      if (allAnns.length === 0 || blocks.length === 0) {
+        this.unwrapAllHighlights(tableEl);
+        continue;
+      }
+
+      const block = matchGogogaTableToBlock(tableEl, blocks, view.containerEl);
+      if (!block) continue;
+
+      const blockAnns = allAnns.filter((ann) => ann.startLine >= block.startLine - 3 && ann.endLine <= block.endLine + 3);
+      const cellEls = Array.from(tableEl.querySelectorAll('.ggt-cell'));
+
+      const domCells = [];
+      const cellContentByKey = new Map();
+      const editingKeys = new Set();
+      for (const cellEl of cellEls) {
+        const contentEl = cellEl.querySelector('.ggt-content');
+        if (!contentEl) continue;
+        const r = Number(cellEl.dataset.r);
+        const c = Number(cellEl.dataset.c);
+        const key = `${r}:${c}`;
+        if (cellEl.classList.contains('is-editing')) {
+          editingKeys.add(key);
+          this.unwrapAllHighlights(contentEl);
+          continue;
+        }
+        cellContentByKey.set(key, contentEl);
+        domCells.push({
+          r,
+          c,
+          cellNormText: normalizeText(contentEl.textContent || ''),
+        });
+      }
+
+      const assignments = assignTableBlockAnnotationsToCells(block, blockAnns, domCells, editingKeys);
+      for (const [key, contentEl] of cellContentByKey.entries()) {
+        const assigned = assignments.get(key) || [];
+        if (assigned.length === 0) {
+          this.unwrapAllHighlights(contentEl);
+          continue;
+        }
+        const cellAnns = assigned.map((item) => item.ann);
+        const hintRatioMap = new Map();
+        for (const item of assigned) {
+          if (typeof item.hintRatio === 'number') {
+            hintRatioMap.set(item.ann.id, item.hintRatio);
+          }
+        }
+        this.applyHighlightsToContainer(contentEl, cellAnns, mi, {
+          skipGogogaTables: false,
+          isTableCell: true,
+          hintRatioMap,
+        });
+      }
+    }
+  }
+
+  unwrapAllHighlights(rootEl) {
+    if (!rootEl) return;
+    const prevGuard = this.isMutatingDom;
+    this.isMutatingDom = true;
+    try {
+      const spans = Array.from(rootEl.querySelectorAll('span[data-mirb-highlight="1"]'));
+      for (const span of spans) {
+        const parent = span.parentNode;
+        if (!parent) continue;
+        while (span.firstChild) {
+          parent.insertBefore(span.firstChild, span);
+        }
+        parent.removeChild(span);
+        parent.normalize();
+      }
+    } finally {
+      this.isMutatingDom = prevGuard;
+    }
+  }
+
+  applyHighlightsToContainer(containerEl, annotations, mi, options = {}) {
+    const prevGuard = this.isMutatingDom;
+    this.isMutatingDom = true;
+    try {
+      this.unwrapAllHighlights(containerEl);
+      if (!annotations || annotations.length === 0) return;
+
+      const textNodes = [];
+      const walker = document.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+          const parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          if (parent.closest('svg, style, script, .katex-mathml, .ggt-input, .ggt-format-bar, .table-col-drag-handle, .table-row-drag-handle, .copy-code-button, .mirb-selection-toolbar, .mobile-ink-md-source-selection-toolbar')) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          if (options.skipGogogaTables && parent.closest('.ggt, .ggt-reading, .ggt-lp')) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      });
+
+      let cur;
+      while ((cur = walker.nextNode())) {
+        textNodes.push(cur);
+      }
+      if (textNodes.length === 0) return;
+
+      let domNormVis = '';
+      const charRefs = [];
+      let inWs = false;
+
+      for (const node of textNodes) {
+        const val = node.nodeValue || '';
+        for (let offset = 0; offset < val.length; offset++) {
+          const ch = val[offset];
+          if (ZERO_WIDTH_RE.test(ch)) continue;
+          if (WS_RE.test(ch)) {
+            if (domNormVis.length === 0) continue;
+            if (!inWs) {
+              domNormVis += ' ';
+              charRefs.push({ node, start: offset, end: offset + 1 });
+              inWs = true;
+            } else {
+              const last = charRefs[charRefs.length - 1];
+              if (last.node === node) last.end = offset + 1;
+            }
+            continue;
+          }
+          inWs = false;
+          domNormVis += ch;
+          charRefs.push({ node, start: offset, end: offset + 1 });
+        }
+      }
+      if (domNormVis.endsWith(' ')) {
+        domNormVis = domNormVis.slice(0, -1);
+        charRefs.pop();
+      }
+      if (!domNormVis) return;
+
+      const sorted = [...annotations].sort((a, b) => (a.startLine - b.startLine) || (a.startChar - b.startChar));
+      const occupiedRanges = [];
+      const toWrap = [];
+
+      for (const ann of sorted) {
+        let needleVis = buildVisibleMap(ann.selectedText || '').normVis;
+        if (!needleVis) continue;
+        const rawBefore = options.isTableCell ? trimCellContext(ann.contextBefore || '', 'before') : (ann.contextBefore || '');
+        const rawAfter = options.isTableCell ? trimCellContext(ann.contextAfter || '', 'after') : (ann.contextAfter || '');
+        const beforeVis = buildVisibleMap(rawBefore).normVis.slice(-40);
+        const afterVis = buildVisibleMap(rawAfter).normVis.slice(0, 40);
+        const hintRatio = options.hintRatioMap?.get(ann.id) ?? null;
+
+        let match = findBestMatchInNormalized(domNormVis, needleVis, beforeVis, afterVis, hintRatio, occupiedRanges);
+        if (!match && /^[.\s)\]]+/.test(needleVis)) {
+          const strippedNeedle = needleVis.replace(/^[.\s)\]]+/, '');
+          if (strippedNeedle.length >= 2) {
+            match = findBestMatchInNormalized(domNormVis, strippedNeedle, beforeVis, afterVis, hintRatio, occupiedRanges);
+          }
+        }
+        if (!match) continue;
+
+        if (options.requireStrongContextForFarLine) {
+          const [ls, le] = options.requireStrongContextForFarLine;
+          const inSection = ann.startLine <= le + 2 && ann.endLine >= ls - 2;
+          if (!inSection && match.score < 8) continue;
+        }
+
+        occupiedRanges.push({ start: match.start, end: match.end });
+        toWrap.push({ ann, start: match.start, end: match.end });
+      }
+
+      if (toWrap.length === 0) return;
+
+      // Collect per-node slices in reverse document order so node splitting doesn't shift earlier offsets
+      const nodeSegments = new Map();
+      for (const item of toWrap) {
+        for (let k = item.start; k < item.end; k++) {
+          const ref = charRefs[k];
+          if (!ref) continue;
+          let list = nodeSegments.get(ref.node);
+          if (!list) {
+            list = [];
+            nodeSegments.set(ref.node, list);
+          }
+          const last = list[list.length - 1];
+          if (last && last.ann === item.ann && last.end === ref.start) {
+            last.end = ref.end;
+          } else {
+            list.push({ ann: item.ann, start: ref.start, end: ref.end });
+          }
+        }
+      }
+
+      for (const [node, segs] of nodeSegments.entries()) {
+        if (!node.isConnected) continue;
+        segs.sort((a, b) => b.start - a.start);
+        let curNode = node;
+        for (const seg of segs) {
+          const textLen = curNode.nodeValue.length;
+          const s = Math.max(0, Math.min(textLen, seg.start));
+          const e = Math.max(s, Math.min(textLen, seg.end));
+          if (e <= s) continue;
+
+          if (e < curNode.nodeValue.length) {
+            curNode.splitText(e);
+          }
+          const targetNode = s > 0 ? curNode.splitText(s) : curNode;
+          const span = this.createHighlightSpan(seg.ann, mi);
+          targetNode.parentNode.insertBefore(span, targetNode);
+          span.appendChild(targetNode);
+        }
+      }
+    } finally {
+      this.isMutatingDom = prevGuard;
+    }
+  }
+
+  createHighlightSpan(ann, mi) {
+    const span = document.createElement('span');
+    const cls = typeof mi.getMdSourceAnnotationClassName === 'function'
+      ? mi.getMdSourceAnnotationClassName(ann, 'mirb-highlight')
+      : [
+          'mobile-ink-md-source-annotation',
+          `mobile-ink-md-source-annotation-${ann.kind || 'highlight'}`,
+          ann.mindMapLinkOnly ? 'is-mindmap-link-only' : '',
+          'mirb-highlight',
+        ].filter(Boolean).join(' ');
+    span.className = cls;
+    span.dataset.mirbHighlight = '1';
+    span.dataset.mobileInkMdSourceAnnotationId = ann.id;
+
+    const style = typeof mi.getMdSourceAnnotationStyle === 'function'
+      ? mi.getMdSourceAnnotationStyle(ann)
+      : `--mobile-ink-md-source-color:${ann.color || PRESET_COLORS[0]};`;
+    span.setAttribute('style', style);
+
+    const refs = typeof mi.getMindMapSourceReferences === 'function'
+      ? mi.getMindMapSourceReferences(ann.id)
+      : [];
+    if (refs && refs.length > 0) {
+      span.dataset.mobileInkMindmapRefCount = String(refs.length);
+      span.setAttribute('title', `${refs.length} 个思维导图引用此处`);
+    }
+    return span;
+  }
+
+  createToolbar() {
+    const bar = document.createElement('div');
+    bar.className = 'mirb-selection-toolbar';
+
+    const preventSteal = (ev) => {
+      ev.stopPropagation();
+      if (ev.target instanceof HTMLInputElement && ev.target.type === 'color') return;
+      ev.preventDefault();
+    };
+    bar.addEventListener('pointerdown', preventSteal);
+    bar.addEventListener('mousedown', preventSteal);
+
+    const addActionBtn = (iconName, label, kind) => {
+      const btn = bar.createEl('button', {
+        cls: 'mobile-ink-md-source-selection-button',
+        attr: { type: 'button', 'aria-label': label, title: label },
+      });
+      obsidian.setIcon(btn, iconName);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (kind === 'note') {
+          this.openNoteModalForPending();
+        } else {
+          void this.commitPendingAnnotation(kind, this.activeColor, '');
+        }
+      });
+    };
+
+    addActionBtn('highlighter', '高亮', 'highlight');
+    addActionBtn('underline', '下划线', 'underline');
+    addActionBtn('message-square-plus', '批注', 'note');
+
+    bar.createDiv({ cls: 'mobile-ink-md-source-selection-divider' });
+
+    const colorsWrap = bar.createDiv({ cls: 'mobile-ink-md-source-selection-colors' });
+    this.colorButtons = [];
+
+    for (const color of PRESET_COLORS) {
+      const btn = colorsWrap.createEl('button', {
+        cls: 'mobile-ink-md-source-selection-color',
+        attr: { type: 'button', 'aria-label': color, title: color },
+      });
+      btn.style.setProperty('--mobile-ink-md-source-color', color);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.activeColor = color;
+        this.syncToolbarColorState();
+      });
+      this.colorButtons.push({ btn, color });
+    }
+
+    const paletteBtn = colorsWrap.createEl('button', {
+      cls: 'mobile-ink-md-source-selection-color mobile-ink-md-source-selection-color-palette',
+      attr: { type: 'button', 'aria-label': '自定义颜色', title: '自定义颜色' },
+    });
+    const colorInput = paletteBtn.createEl('input', {
+      cls: 'mirb-selection-color-input',
+      attr: { type: 'color', 'aria-label': '自定义颜色' },
+    });
+    colorInput.value = this.activeColor;
+    colorInput.addEventListener('input', () => {
+      this.activeColor = colorInput.value;
+      this.syncToolbarColorState();
+    });
+    colorInput.addEventListener('change', () => {
+      this.activeColor = colorInput.value;
+      this.syncToolbarColorState();
+    });
+
+    this.paletteBtn = paletteBtn;
+    this.colorInput = colorInput;
+    this.syncToolbarColorState();
+
+    document.body.appendChild(bar);
+    this.toolbarEl = bar;
+  }
+
+  syncToolbarColorState() {
+    const lower = (this.activeColor || '').toLowerCase();
+    for (const { btn, color } of this.colorButtons) {
+      btn.toggleClass('is-active', color.toLowerCase() === lower);
+    }
+    if (this.paletteBtn) {
+      const isPreset = PRESET_COLORS.some((c) => c.toLowerCase() === lower);
+      this.paletteBtn.toggleClass('is-active', !isPreset);
+      if (!isPreset) {
+        this.paletteBtn.style.setProperty('--mobile-ink-md-source-color', this.activeColor);
+      }
+    }
+    if (this.colorInput && /^#[0-9a-f]{6}$/i.test(this.activeColor)) {
+      this.colorInput.value = this.activeColor;
+    }
+    document.querySelectorAll('.ggt-format-bar .mirb-ggt-color-dot').forEach((dot) => {
+      dot.style.setProperty('--mirb-accent-color', this.activeColor);
+    });
+  }
+
+  enhanceGogogaFormatBar(bar) {
+    if (!(bar instanceof HTMLElement) || !bar.isConnected) return;
+    const mi = this.getReadyMobileInk();
+    if (!mi) return;
+    if (typeof mi.isMdSourceSelectionToolbarEnabled === 'function' && !mi.isMdSourceSelectionToolbarEnabled()) {
+      return;
+    }
+    if (bar.dataset.mirbEnhanced === '1') {
+      bar.querySelectorAll('.mirb-ggt-color-dot').forEach((dot) => {
+        dot.style.setProperty('--mirb-accent-color', this.activeColor);
+      });
+      this.attachFusedGeminiControl(bar, true);
+      return;
+    }
+    bar.dataset.mirbEnhanced = '1';
+
+    const sep = document.createElement('span');
+    sep.className = 'ggt-format-sep mirb-ggt-sep';
+    bar.appendChild(sep);
+
+    const preventSteal = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+
+    const hlBtn = document.createElement('button');
+    hlBtn.type = 'button';
+    hlBtn.className = 'ggt-format-btn mirb-ggt-btn is-mirb-highlight';
+    hlBtn.setAttribute('aria-label', 'Mobile Ink 原文高亮（不改原文）');
+    hlBtn.title = 'Mobile Ink 原文高亮（不改原文）';
+    obsidian.setIcon(hlBtn, 'highlighter');
+    const dot = document.createElement('span');
+    dot.className = 'mirb-ggt-color-dot';
+    dot.style.setProperty('--mirb-accent-color', this.activeColor);
+    hlBtn.appendChild(dot);
+    hlBtn.addEventListener('pointerdown', preventSteal);
+    hlBtn.addEventListener('mousedown', preventSteal);
+    hlBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const captured = this.captureCurrentSelection(null) || this.pendingSelection;
+      if (!captured) return;
+      this.pendingSelection = captured;
+      void this.commitPendingAnnotation('highlight', this.activeColor, '');
+    });
+    bar.appendChild(hlBtn);
+
+    const noteBtn = document.createElement('button');
+    noteBtn.type = 'button';
+    noteBtn.className = 'ggt-format-btn mirb-ggt-btn is-mirb-note';
+    noteBtn.setAttribute('aria-label', 'Mobile Ink 原文批注（不改原文）');
+    noteBtn.title = 'Mobile Ink 原文批注（不改原文）';
+    obsidian.setIcon(noteBtn, 'message-square-plus');
+    noteBtn.addEventListener('pointerdown', preventSteal);
+    noteBtn.addEventListener('mousedown', preventSteal);
+    noteBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const captured = this.captureCurrentSelection(null) || this.pendingSelection;
+      if (!captured) return;
+      this.pendingSelection = captured;
+      this.openNoteModalForPending();
+    });
+    bar.appendChild(noteBtn);
+    this.attachFusedGeminiControl(bar, true);
+  }
+
+  getEditingToolbarPlugin() {
+    return this.app?.plugins?.plugins?.[EDITING_TOOLBAR_PLUGIN_ID] ?? null;
+  }
+
+  getEditingToolbarFontColor() {
+    const et = this.getEditingToolbarPlugin();
+    const color = et?.settings?.cMenuFontColor;
+    return typeof color === 'string' && color.trim() ? color.trim() : '#C95D63';
+  }
+
+  getEditingToolbarPalette() {
+    const et = this.getEditingToolbarPlugin();
+    const s = et?.settings || {};
+    const raw = [
+      s.custom_fc1,
+      s.custom_fc2,
+      s.custom_fc3,
+      s.custom_fc4,
+      s.custom_fc5,
+      ...FALLBACK_FONT_COLORS,
+    ];
+    const seen = new Set();
+    const out = [];
+    for (const c of raw) {
+      if (typeof c !== 'string') continue;
+      const trimmed = c.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+      if (out.length >= 9) break;
+    }
+    return out;
+  }
+
+  syncFusedFontColorBars(color = this.getEditingToolbarFontColor()) {
+    document.querySelectorAll('.mirb-fc-bar').forEach((el) => {
+      el.style.background = color;
+    });
+    document.querySelectorAll('#change-font-color-icon').forEach((el) => {
+      el.setAttribute('fill', color);
+      el.style.fill = color;
+    });
+  }
+
+  applyEditingToolbarFontColor(color) {
+    const targetColor = (typeof color === 'string' && color.trim()) ? color.trim() : this.getEditingToolbarFontColor();
+    const et = this.getEditingToolbarPlugin();
+    if (et?.settings) {
+      et.settings.cMenuFontColor = targetColor;
+    }
+    this.syncFusedFontColorBars(targetColor);
+    this.closeFusedFontColorPopover();
+
+    const executed = this.app?.commands?.executeCommandById?.('editing-toolbar:change-font-color');
+    if (!executed) {
+      const view = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+      const editor = view?.editor;
+      const sel = editor?.getSelection?.();
+      if (editor && sel) {
+        const replaced = sel.split('\n').map((line) => (
+          line.trim() ? `<font color="${targetColor}">${line}</font>` : line
+        )).join('\n');
+        editor.replaceSelection(replaced);
+      }
+    }
+    if (et && typeof et.saveSettings === 'function') {
+      Promise.resolve(et.saveSettings()).catch(() => {});
+    }
+  }
+
+  clearEditingToolbarFontColor() {
+    this.closeFusedFontColorPopover();
+    const view = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+    const editor = view?.editor;
+    if (!editor) return;
+    const sel = editor.getSelection();
+    if (!sel) return;
+
+    const stripFontTags = (text) => {
+      let cur = text;
+      let prev = null;
+      while (cur !== prev) {
+        prev = cur;
+        cur = cur.replace(/<font\b[^>]*>([\s\S]*?)<\/font>/gi, '$1');
+      }
+      return cur.replace(/<\/?font\b[^>]*>/gi, '');
+    };
+
+    if (/<\/?font\b/i.test(sel)) {
+      editor.replaceSelection(stripFontTags(sel));
+      return;
+    }
+
+    const from = editor.getCursor('from');
+    const to = editor.getCursor('to');
+    if (from.line === to.line) {
+      const lineText = editor.getLine(from.line);
+      const before = lineText.slice(0, from.ch);
+      const after = lineText.slice(to.ch);
+      const openMatch = before.match(/<font\b[^>]*>$/i);
+      const closeMatch = after.match(/^<\/font>/i);
+      if (openMatch && closeMatch) {
+        editor.replaceRange(
+          sel,
+          { line: from.line, ch: from.ch - openMatch[0].length },
+          { line: to.line, ch: to.ch + closeMatch[0].length }
+        );
+        return;
+      }
+    }
+    new obsidian.Notice('选区中未检测到字体颜色标签');
+  }
+
+  hideBoldButtonInLiveToolbar(bar) {
+    if (!(bar instanceof HTMLElement)) return;
+    const btns = bar.querySelectorAll('button.mobile-ink-md-source-selection-button');
+    for (const btn of btns) {
+      if (btn.classList.contains('mirb-fused-item') || btn.closest('.mirb-fused-item')) continue;
+      const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`;
+      const isBold = /加粗|bold/i.test(label) || !!btn.querySelector('svg.lucide-bold');
+      if (isBold) {
+        btn.classList.add('mirb-hidden-bold-btn');
+      }
+    }
+  }
+
+  clampLiveToolbarToViewport(bar) {
+    if (!(bar instanceof HTMLElement) || !bar.isConnected) return;
+    if (bar.style.display === 'none' || bar.offsetParent === null) return;
+    const rect = bar.getBoundingClientRect();
+    if (!rect || rect.width === 0) return;
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    if (rect.left > maxLeft) {
+      bar.style.left = `${Math.round(maxLeft)}px`;
+    } else if (rect.left < 8) {
+      bar.style.left = '8px';
+    }
+  }
+
+  syncAllLiveAnnotationToolbars() {
+    document.querySelectorAll('.mobile-ink-md-source-selection-toolbar').forEach((bar) => {
+      this.enhanceLiveAnnotationToolbar(bar);
+    });
+  }
+
+  attachFusedGeminiControl(bar, isReadingToolbar = false) {
+    if (!(bar instanceof HTMLElement) || !bar.isConnected) return;
+    if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
+    if (bar.querySelector('.mirb-fused-gem-wrap')) return;
+
+    const preventSteal = (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
+
+    const isGgtBar = bar.classList.contains('ggt-format-bar');
+    const div2 = document.createElement(isGgtBar ? 'span' : 'div');
+    div2.className = isGgtBar
+      ? 'ggt-format-sep mirb-ggt-sep mirb-fused-item'
+      : 'mobile-ink-md-source-selection-divider mirb-fused-item';
+    bar.appendChild(div2);
+
+    const gemWrap = document.createElement('div');
+    gemWrap.className = 'mirb-fused-gem-wrap mirb-fused-item';
+    gemWrap.addEventListener('pointerdown', preventSteal);
+    gemWrap.addEventListener('mousedown', preventSteal);
+    gemWrap.addEventListener('mouseenter', () => {
+      if (this.fusedGemHideTimer !== null) {
+        window.clearTimeout(this.fusedGemHideTimer);
+        this.fusedGemHideTimer = null;
+      }
+      void this.openFusedGeminiPopover(gemWrap, isReadingToolbar ? this.pendingSelection : null);
+    });
+    gemWrap.addEventListener('mouseleave', () => {
+      this.scheduleCloseFusedGeminiPopover(220);
+    });
+
+    const gemBtn = document.createElement('button');
+    gemBtn.type = 'button';
+    gemBtn.className = isGgtBar ? 'ggt-format-btn mirb-ggt-btn mirb-fused-gemini-btn' : 'mobile-ink-md-source-selection-button mirb-fused-gemini-btn';
+    gemBtn.setAttribute('aria-label', '问 Gemini（当前对话）');
+    gemBtn.title = '问 Gemini（点击直发当前对话，悬停或点▾选对话）';
+    obsidian.setIcon(gemBtn, 'sparkles');
+    gemBtn.addEventListener('pointerdown', preventSteal);
+    gemBtn.addEventListener('mousedown', preventSteal);
+    gemBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.closeFusedFontColorPopover();
+      this.closeFusedGeminiPopover();
+      const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
+      const captured = isReadingToolbar && this.pendingSelection?.selectedText
+        ? { text: this.pendingSelection.selectedText, line: this.pendingSelection.lineStart ?? null }
+        : null;
+      if (askPlugin && typeof askPlugin.sendSelection === 'function') {
+        void askPlugin.sendSelection({ mode: 'current', suffix: askPlugin.settings?.defaultSuffix || '', captured });
+      } else {
+        this.app?.commands?.executeCommandById?.('ask-gemini:send-selection');
+      }
+    });
+
+    const gemCaret = document.createElement('button');
+    gemCaret.type = 'button';
+    gemCaret.className = 'mirb-fused-fc-caret mirb-fused-gem-caret';
+    gemCaret.setAttribute('aria-label', '选择 Gemini 对话');
+    gemCaret.title = '选择发送到的 Gemini 对话或新建对话';
+    gemCaret.textContent = '▾';
+    gemCaret.addEventListener('pointerdown', preventSteal);
+    gemCaret.addEventListener('mousedown', preventSteal);
+    gemCaret.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.toggleFusedGeminiPopover(gemWrap, isReadingToolbar ? this.pendingSelection : null);
+    });
+
+    gemWrap.appendChild(gemBtn);
+    gemWrap.appendChild(gemCaret);
+    bar.appendChild(gemWrap);
+  }
+
+  enhanceLiveAnnotationToolbar(bar) {
+    if (!(bar instanceof HTMLElement) || !bar.isConnected) return;
+    this.hideBoldButtonInLiveToolbar(bar);
+
+    const preventSteal = (ev) => {
+      ev.stopPropagation();
+      if (ev.target instanceof HTMLInputElement && ev.target.type === 'color') return;
+      ev.preventDefault();
+    };
+
+    if (!bar.querySelector('.mirb-fused-fc-wrap')) {
+      bar.dataset.mirbFused = '1';
+      const div1 = document.createElement('div');
+      div1.className = 'mobile-ink-md-source-selection-divider mirb-fused-item';
+      bar.appendChild(div1);
+
+    const fcWrap = document.createElement('div');
+    fcWrap.className = 'mirb-fused-fc-wrap mirb-fused-item';
+    fcWrap.addEventListener('pointerdown', preventSteal);
+    fcWrap.addEventListener('mousedown', preventSteal);
+    fcWrap.addEventListener('mouseenter', () => {
+      if (this.fusedHideTimer !== null) {
+        window.clearTimeout(this.fusedHideTimer);
+        this.fusedHideTimer = null;
+      }
+      this.openFusedFontColorPopover(fcWrap);
+    });
+    fcWrap.addEventListener('mouseleave', () => {
+      this.scheduleCloseFusedPopover(180);
+    });
+
+    const fcBtn = document.createElement('button');
+    fcBtn.type = 'button';
+    fcBtn.className = 'mobile-ink-md-source-selection-button mirb-fused-fc-btn';
+    fcBtn.setAttribute('aria-label', '改变字体颜色');
+    fcBtn.title = '改变字体颜色（点击直接应用当前色）';
+    const letter = document.createElement('span');
+    letter.className = 'mirb-fc-letter';
+    letter.textContent = 'A';
+    const colorBar = document.createElement('span');
+    colorBar.className = 'mirb-fc-bar';
+    colorBar.style.background = this.getEditingToolbarFontColor();
+    fcBtn.appendChild(letter);
+    fcBtn.appendChild(colorBar);
+    fcBtn.addEventListener('pointerdown', preventSteal);
+    fcBtn.addEventListener('mousedown', preventSteal);
+    fcBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.applyEditingToolbarFontColor(this.getEditingToolbarFontColor());
+    });
+
+    const caretBtn = document.createElement('button');
+    caretBtn.type = 'button';
+    caretBtn.className = 'mirb-fused-fc-caret';
+    caretBtn.setAttribute('aria-label', '选择字体颜色');
+    caretBtn.title = '展开字体色板';
+    caretBtn.textContent = '▾';
+    caretBtn.addEventListener('pointerdown', preventSteal);
+    caretBtn.addEventListener('mousedown', preventSteal);
+    caretBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.toggleFusedFontColorPopover(fcWrap);
+    });
+
+    fcWrap.appendChild(fcBtn);
+    fcWrap.appendChild(caretBtn);
+    bar.appendChild(fcWrap);
+    }
+
+    this.attachFusedGeminiControl(bar, false);
+
+    if (bar.dataset.mirbClickGuard !== '1') {
+      bar.dataset.mirbClickGuard = '1';
+      bar.addEventListener('click', (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (!target) return;
+        if (target.closest('.mobile-ink-md-source-selection-color, .mirb-fused-fc-caret, input[type="color"]')) {
+          return;
+        }
+        if (target.closest('button')) {
+          this.liveToolbarDismissed = true;
+          this.liveToolbarGuardForced = false;
+        }
+      }, true);
+    }
+
+    if (this.observedLiveToolbar !== bar) {
+      if (this.liveToolbarObserver) {
+        this.liveToolbarObserver.disconnect();
+      }
+      this.observedLiveToolbar = bar;
+      this.liveToolbarObserver = new MutationObserver(() => {
+        if (this.isRestoringLiveToolbar) return;
+        this.hideBoldButtonInLiveToolbar(bar);
+        const isHidden = bar.style.display === 'none' || bar.offsetParent === null;
+        if (isHidden) {
+          const canRestore = this.liveToolbarWasVisible
+            && !this.liveToolbarDismissed
+            && !document.querySelector('.modal-container')
+            && this.hasActiveLiveEditorSelection();
+          if (canRestore) {
+            this.isRestoringLiveToolbar = true;
+            try {
+              bar.style.display = this.lastLiveToolbarDisplay || 'flex';
+              if (bar.style.visibility === 'hidden') {
+                bar.style.visibility = 'visible';
+              }
+              this.liveToolbarGuardForced = true;
+              this.liveToolbarObserver?.takeRecords();
+            } finally {
+              this.isRestoringLiveToolbar = false;
+            }
+            window.requestAnimationFrame(() => this.clampLiveToolbarToViewport(bar));
+            return;
+          }
+          this.liveToolbarWasVisible = false;
+          this.liveToolbarGuardForced = false;
+          this.closeFusedFontColorPopover();
+          this.closeFusedGeminiPopover();
+        } else {
+          this.liveToolbarWasVisible = true;
+          this.liveToolbarDismissed = false;
+          this.liveToolbarGuardForced = false;
+          if (bar.style.display && bar.style.display !== 'none') {
+            this.lastLiveToolbarDisplay = bar.style.display;
+          }
+          const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+          this.liveScrollOrigins = this.recordScrollOrigin(activeView?.containerEl);
+          this.attachFusedGeminiControl(bar, false);
+          this.syncFusedFontColorBars();
+          window.requestAnimationFrame(() => this.clampLiveToolbarToViewport(bar));
+        }
+      });
+      this.liveToolbarObserver.observe(bar, {
+        attributes: true,
+        attributeFilter: ['style', 'class'],
+        childList: true,
+      });
+    }
+
+    this.syncFusedFontColorBars();
+    window.requestAnimationFrame(() => this.clampLiveToolbarToViewport(bar));
+  }
+
+  recordScrollOrigin(viewEl) {
+    const origins = new Map();
+    origins.set(document, window.scrollY || document.documentElement?.scrollTop || 0);
+    if (viewEl instanceof HTMLElement) {
+      const scrollers = viewEl.querySelectorAll('.cm-scroller, .markdown-preview-view, .markdown-reading-view');
+      for (const sc of scrollers) {
+        origins.set(sc, sc.scrollTop);
+      }
+    }
+    return origins;
+  }
+
+  hasExceededScrollThreshold(origins, target, threshold = 30) {
+    if (!origins) return true;
+    const key = (target === document || target === window) ? document : target;
+    const curTop = key === document
+      ? (window.scrollY || document.documentElement?.scrollTop || 0)
+      : (key instanceof HTMLElement ? key.scrollTop : 0);
+    if (!origins.has(key)) {
+      origins.set(key, curTop);
+      return false;
+    }
+    return Math.abs(curTop - origins.get(key)) >= threshold;
+  }
+
+  hasActiveLiveEditorSelection() {
+    const view = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+    if (!view) return false;
+    const mode = typeof view.getMode === 'function' ? view.getMode() : '';
+    if (mode !== 'source') return false;
+    try {
+      const editor = view.editor;
+      if (editor && typeof editor.somethingSelected === 'function' && editor.somethingSelected()) {
+        const text = typeof editor.getSelection === 'function' ? editor.getSelection() : '';
+        if (text && text.trim().length > 0) return true;
+      }
+    } catch {}
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      const anchor = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+      if (anchor && view.containerEl?.contains(anchor) && anchor.closest('.cm-content')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  dismissLiveToolbar(forceHide = false) {
+    this.liveToolbarDismissed = true;
+    this.liveScrollOrigins = null;
+    if (forceHide && this.liveToolbarGuardForced && this.observedLiveToolbar?.isConnected) {
+      this.isRestoringLiveToolbar = true;
+      try {
+        this.observedLiveToolbar.style.display = 'none';
+        this.liveToolbarObserver?.takeRecords();
+      } finally {
+        this.isRestoringLiveToolbar = false;
+      }
+      this.liveToolbarWasVisible = false;
+      this.liveToolbarGuardForced = false;
+      this.closeFusedFontColorPopover();
+      this.closeFusedGeminiPopover();
+    }
+  }
+
+  ensureFusedPopoverEl() {
+    if (this.fusedPopoverEl && this.fusedPopoverEl.isConnected) {
+      return this.fusedPopoverEl;
+    }
+    const pop = document.createElement('div');
+    pop.className = 'mirb-fc-popover';
+    const preventSteal = (ev) => {
+      ev.stopPropagation();
+      if (ev.target instanceof HTMLInputElement && ev.target.type === 'color') return;
+      ev.preventDefault();
+    };
+    pop.addEventListener('pointerdown', preventSteal);
+    pop.addEventListener('mousedown', preventSteal);
+    pop.addEventListener('mouseenter', () => {
+      if (this.fusedHideTimer !== null) {
+        window.clearTimeout(this.fusedHideTimer);
+        this.fusedHideTimer = null;
+      }
+    });
+    pop.addEventListener('mouseleave', () => {
+      this.scheduleCloseFusedPopover(180);
+    });
+    document.body.appendChild(pop);
+    this.fusedPopoverEl = pop;
+    return pop;
+  }
+
+  openFusedFontColorPopover(anchorEl) {
+    if (!(anchorEl instanceof HTMLElement) || !anchorEl.isConnected) return;
+    this.closeFusedGeminiPopover();
+    if (this.fusedHideTimer !== null) {
+      window.clearTimeout(this.fusedHideTimer);
+      this.fusedHideTimer = null;
+    }
+    const pop = this.ensureFusedPopoverEl();
+    this.fusedPopoverAnchor = anchorEl;
+    pop.empty();
+
+    const activeLower = this.getEditingToolbarFontColor().toLowerCase();
+    const palette = this.getEditingToolbarPalette();
+
+    const grid = pop.createDiv({ cls: 'mirb-fc-popover-grid' });
+    for (const color of palette) {
+      const btn = grid.createEl('button', {
+        cls: 'mirb-fc-swatch',
+        attr: { type: 'button', 'aria-label': color, title: color },
+      });
+      btn.style.background = color;
+      if (color.toLowerCase() === activeLower) {
+        btn.addClass('is-active');
+      }
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyEditingToolbarFontColor(color);
+      });
+    }
+
+    const tools = pop.createDiv({ cls: 'mirb-fc-popover-tools' });
+
+    const wheelBtn = tools.createEl('button', {
+      cls: 'mirb-fc-swatch mirb-fc-wheel',
+      attr: { type: 'button', 'aria-label': '自定义字体颜色', title: '自定义字体颜色' },
+    });
+    const picker = wheelBtn.createEl('input', {
+      cls: 'mirb-selection-color-input',
+      attr: { type: 'color', 'aria-label': '自定义字体颜色' },
+    });
+    picker.value = /^#[0-9a-f]{6}$/i.test(activeLower) ? activeLower : '#c95d63';
+    picker.addEventListener('change', () => {
+      this.applyEditingToolbarFontColor(picker.value);
+    });
+
+    const clearBtn = tools.createEl('button', {
+      cls: 'mirb-fc-clear-btn',
+      attr: { type: 'button', 'aria-label': '清除字体颜色', title: '清除字体颜色' },
+    });
+    obsidian.setIcon(clearBtn, 'eraser');
+    const clearLabel = clearBtn.createSpan({ text: '清除' });
+    clearLabel.className = 'mirb-fc-clear-text';
+    clearBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.clearEditingToolbarFontColor();
+    });
+
+    pop.addClass('is-visible');
+    pop.style.visibility = 'hidden';
+
+    const aRect = anchorEl.getBoundingClientRect();
+    const pRect = pop.getBoundingClientRect();
+    const pw = pRect.width || 168;
+    const ph = pRect.height || 80;
+
+    let left = aRect.left + aRect.width / 2 - pw / 2;
+    left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
+
+    let top = aRect.bottom + 8;
+    if (top + ph > window.innerHeight - 8) {
+      top = Math.max(8, aRect.top - ph - 8);
+    }
+
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.visibility = 'visible';
+  }
+
+  toggleFusedFontColorPopover(anchorEl) {
+    if (this.fusedPopoverEl?.classList.contains('is-visible') && this.fusedPopoverAnchor === anchorEl) {
+      this.closeFusedFontColorPopover();
+    } else {
+      this.openFusedFontColorPopover(anchorEl);
+    }
+  }
+
+  scheduleCloseFusedPopover(delay = 180) {
+    if (this.fusedHideTimer !== null) window.clearTimeout(this.fusedHideTimer);
+    this.fusedHideTimer = window.setTimeout(() => {
+      this.fusedHideTimer = null;
+      this.closeFusedFontColorPopover();
+    }, delay);
+  }
+
+  closeFusedFontColorPopover() {
+    if (this.fusedHideTimer !== null) {
+      window.clearTimeout(this.fusedHideTimer);
+      this.fusedHideTimer = null;
+    }
+    if (this.fusedPopoverEl) {
+      this.fusedPopoverEl.removeClass('is-visible');
+    }
+    this.fusedPopoverAnchor = null;
+  }
+
+  ensureFusedGemPopoverEl() {
+    if (this.fusedGemPopoverEl && this.fusedGemPopoverEl.isConnected) {
+      return this.fusedGemPopoverEl;
+    }
+    const pop = document.createElement('div');
+    pop.className = 'mirb-gem-popover';
+    const preventSteal = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    pop.addEventListener('pointerdown', preventSteal);
+    pop.addEventListener('mousedown', preventSteal);
+    pop.addEventListener('mouseenter', () => {
+      if (this.fusedGemHideTimer !== null) {
+        window.clearTimeout(this.fusedGemHideTimer);
+        this.fusedGemHideTimer = null;
+      }
+    });
+    pop.addEventListener('mouseleave', () => {
+      this.scheduleCloseFusedGeminiPopover(200);
+    });
+    document.body.appendChild(pop);
+    this.fusedGemPopoverEl = pop;
+    return pop;
+  }
+
+  positionFusedPopover(pop, anchorEl, fallbackW = 240, fallbackH = 180) {
+    const aRect = anchorEl.getBoundingClientRect();
+    const pRect = pop.getBoundingClientRect();
+    const pw = pRect.width || fallbackW;
+    const ph = pRect.height || fallbackH;
+    let left = aRect.left + aRect.width / 2 - pw / 2;
+    left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
+    let top = aRect.bottom + 8;
+    if (top + ph > window.innerHeight - 8) {
+      top = Math.max(8, aRect.top - ph - 8);
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  renderFusedGeminiPopoverContent(pop, askPlugin, openTabs, loading, pendingSel = null) {
+    pop.empty();
+    const addItem = (iconName, label, subtitle, onClick) => {
+      const btn = pop.createEl('button', {
+        cls: 'mirb-gem-item',
+        attr: { type: 'button', title: subtitle ? `${label} — ${subtitle}` : label },
+      });
+      const iconWrap = btn.createSpan({ cls: 'mirb-gem-item-icon' });
+      obsidian.setIcon(iconWrap, iconName);
+      btn.createSpan({ cls: 'mirb-gem-item-label', text: label });
+      btn.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      btn.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeFusedGeminiPopover();
+        onClick();
+      });
+    };
+
+    const defaultSuffix = askPlugin?.settings?.defaultSuffix || '';
+    const captured = pendingSel?.selectedText ? { text: pendingSel.selectedText, line: pendingSel.lineStart ?? null } : null;
+    addItem('send', '发送到当前对话', '', () => {
+      void askPlugin.sendSelection({ mode: 'current', suffix: defaultSuffix, captured });
+    });
+    addItem('plus-circle', '新建对话并发送', '', () => {
+      void askPlugin.sendSelection({ mode: 'new', suffix: defaultSuffix, captured });
+    });
+
+    pop.createDiv({ cls: 'mirb-gem-sep' });
+    pop.createDiv({ cls: 'mirb-gem-section-title', text: 'Chrome 已打开的对话' });
+
+    if (loading && (!openTabs || openTabs.length === 0)) {
+      pop.createDiv({ cls: 'mirb-gem-empty', text: '正在读取 Chrome 标签页…' });
+    } else if (!openTabs || openTabs.length === 0) {
+      pop.createDiv({ cls: 'mirb-gem-empty', text: '未检测到打开的 Gemini 对话' });
+    } else {
+      const appendStatus = (btn, status) => {
+        const ind = btn.createSpan({ cls: `mirb-gem-status is-${status}` });
+        if (status === 'approval') {
+          const flagWrap = ind.createSpan({ cls: 'mirb-gem-flag' });
+          obsidian.setIcon(flagWrap, 'flag');
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '待审批' });
+        } else if (status === 'busy') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-busy' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '占用' });
+        } else if (status === 'idle') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-idle' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '空闲' });
+        } else if (status === 'offline') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-offline' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '未打开' });
+        } else if (status === 'js_disabled') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '需开JS' });
+        } else {
+          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
+        }
+      };
+
+      const list = pop.createDiv({ cls: 'mirb-gem-list' });
+      for (const tab of openTabs.slice(0, 12)) {
+        const st = tab.status || 'unknown';
+        const stHint = st === 'approval' ? '需要审批/允许' : (st === 'busy' ? '占用（生成中）' : (st === 'idle' ? '空闲' : '需在 Chrome 开启「允许 Apple 事件中的 JavaScript」以检测状态'));
+        const btn = list.createEl('button', {
+          cls: 'mirb-gem-item',
+          attr: { type: 'button', title: `${tab.title}（${stHint}）` },
+        });
+        const iconWrap = btn.createSpan({ cls: 'mirb-gem-item-icon' });
+        obsidian.setIcon(iconWrap, 'message-square');
+        btn.createSpan({ cls: 'mirb-gem-item-label', text: tab.title });
+        appendStatus(btn, st);
+        btn.addEventListener('pointerdown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
+        btn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeFusedGeminiPopover();
+          void askPlugin.sendSelection({
+            mode: 'tab',
+            windowId: tab.windowId,
+            tabIndex: tab.tabIndex,
+            url: tab.url,
+            suffix: defaultSuffix,
+            captured,
+          });
+        });
+      }
+    }
+
+    const saved = typeof askPlugin.getSavedChats === 'function' ? askPlugin.getSavedChats() : [];
+    if (saved.length > 0) {
+      pop.createDiv({ cls: 'mirb-gem-sep' });
+      pop.createDiv({ cls: 'mirb-gem-section-title', text: '收藏的常用对话' });
+      const savedList = pop.createDiv({ cls: 'mirb-gem-list' });
+      const extractFrag = (u) => {
+        const s = String(u || '');
+        const idx = s.indexOf('/app/');
+        return idx !== -1 ? s.slice(idx).split(/[?#\s]/)[0] : '';
+      };
+      const appendSavedStatus = (btn, status) => {
+        const ind = btn.createSpan({ cls: `mirb-gem-status is-${status}` });
+        if (status === 'approval') {
+          const flagWrap = ind.createSpan({ cls: 'mirb-gem-flag' });
+          obsidian.setIcon(flagWrap, 'flag');
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '待审批' });
+        } else if (status === 'busy') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-busy' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '占用' });
+        } else if (status === 'idle') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-idle' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '空闲' });
+        } else if (status === 'offline') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-offline' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '未打开' });
+        } else if (status === 'js_disabled') {
+          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
+          ind.createSpan({ cls: 'mirb-gem-status-text', text: '需开JS' });
+        } else {
+          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
+        }
+      };
+      for (const chat of saved) {
+        const frag = extractFrag(chat.url);
+        const matched = frag && Array.isArray(openTabs) ? openTabs.find((t) => t.url && t.url.includes(frag)) : null;
+        const st = matched ? (matched.status || 'unknown') : 'offline';
+        const btn = savedList.createEl('button', {
+          cls: 'mirb-gem-item',
+          attr: { type: 'button', title: `${chat.name}\n${chat.url}` },
+        });
+        const iconWrap = btn.createSpan({ cls: 'mirb-gem-item-icon' });
+        obsidian.setIcon(iconWrap, 'bookmark');
+        btn.createSpan({ cls: 'mirb-gem-item-label', text: chat.name });
+        appendSavedStatus(btn, st);
+        btn.addEventListener('pointerdown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
+        btn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeFusedGeminiPopover();
+          void askPlugin.sendSelection({
+            mode: 'url',
+            url: chat.url,
+            suffix: defaultSuffix,
+            captured,
+          });
+        });
+      }
+    }
+  }
+
+  async openFusedGeminiPopover(anchorEl, pendingSel = null) {
+    if (!(anchorEl instanceof HTMLElement) || !anchorEl.isConnected) return;
+    const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
+    if (!askPlugin) return;
+    this.closeFusedFontColorPopover();
+    if (this.fusedGemHideTimer !== null) {
+      window.clearTimeout(this.fusedGemHideTimer);
+      this.fusedGemHideTimer = null;
+    }
+
+    const pop = this.ensureFusedGemPopoverEl();
+    this.fusedGemPopoverAnchor = anchorEl;
+    const cached = Array.isArray(askPlugin.cachedChromeTabs) ? askPlugin.cachedChromeTabs : [];
+    this.renderFusedGeminiPopoverContent(pop, askPlugin, cached, true, pendingSel);
+
+    pop.addClass('is-visible');
+    pop.style.visibility = 'hidden';
+    this.positionFusedPopover(pop, anchorEl);
+    pop.style.visibility = 'visible';
+
+    if (typeof askPlugin.listChromeGeminiTabsFast === 'function') {
+      const fastTabs = await askPlugin.listChromeGeminiTabsFast();
+      if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
+        this.renderFusedGeminiPopoverContent(pop, askPlugin, fastTabs, false, pendingSel);
+        this.positionFusedPopover(pop, anchorEl);
+      }
+      if (fastTabs.length > 0 && typeof askPlugin.probeChromeGeminiStatuses === 'function') {
+        const probedTabs = await askPlugin.probeChromeGeminiStatuses(fastTabs);
+        if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
+          this.renderFusedGeminiPopoverContent(pop, askPlugin, probedTabs, false, pendingSel);
+          this.positionFusedPopover(pop, anchorEl);
+        }
+      }
+    } else if (typeof askPlugin.listChromeGeminiTabs === 'function') {
+      const freshTabs = await askPlugin.listChromeGeminiTabs();
+      if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
+        this.renderFusedGeminiPopoverContent(pop, askPlugin, freshTabs, false, pendingSel);
+        this.positionFusedPopover(pop, anchorEl);
+      }
+    }
+  }
+
+  toggleFusedGeminiPopover(anchorEl, pendingSel = null) {
+    if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
+      this.closeFusedGeminiPopover();
+    } else {
+      void this.openFusedGeminiPopover(anchorEl, pendingSel);
+    }
+  }
+
+  scheduleCloseFusedGeminiPopover(delay = 200) {
+    if (this.fusedGemHideTimer !== null) window.clearTimeout(this.fusedGemHideTimer);
+    this.fusedGemHideTimer = window.setTimeout(() => {
+      this.fusedGemHideTimer = null;
+      this.closeFusedGeminiPopover();
+    }, delay);
+  }
+
+  closeFusedGeminiPopover() {
+    if (this.fusedGemHideTimer !== null) {
+      window.clearTimeout(this.fusedGemHideTimer);
+      this.fusedGemHideTimer = null;
+    }
+    if (this.fusedGemPopoverEl) {
+      this.fusedGemPopoverEl.removeClass('is-visible');
+    }
+    this.fusedGemPopoverAnchor = null;
+  }
+
+  cleanupLiveAnnotationFusion() {
+    this.closeFusedFontColorPopover();
+    this.closeFusedGeminiPopover();
+    if (this.fusedGemPopoverEl) {
+      this.fusedGemPopoverEl.remove();
+      this.fusedGemPopoverEl = null;
+    }
+    if (this.fusedPopoverEl) {
+      this.fusedPopoverEl.remove();
+      this.fusedPopoverEl = null;
+    }
+    if (this.liveToolbarObserver) {
+      this.liveToolbarObserver.disconnect();
+      this.liveToolbarObserver = null;
+    }
+    this.observedLiveToolbar = null;
+    this.liveToolbarWasVisible = false;
+    this.liveToolbarDismissed = false;
+    this.liveToolbarGuardForced = false;
+    this.liveScrollOrigins = null;
+    document.querySelectorAll('.mobile-ink-md-source-selection-toolbar .mirb-fused-item').forEach((el) => el.remove());
+    document.querySelectorAll('.mobile-ink-md-source-selection-toolbar .mirb-hidden-bold-btn').forEach((el) => {
+      el.classList.remove('mirb-hidden-bold-btn');
+    });
+    document.querySelectorAll('.mobile-ink-md-source-selection-toolbar[data-mirb-fused]').forEach((bar) => {
+      delete bar.dataset.mirbFused;
+    });
+  }
+
+  installGlobalListeners() {
+    const scheduleSelectionEval = (ev) => {
+      if (ev?.target instanceof Node && (this.toolbarEl?.contains(ev.target) || ev.target.closest?.('.ggt-format-bar'))) return;
+      this.scheduleSelectionCheck(ev?.target ?? null, 35);
+    };
+
+    for (const type of ['mouseup', 'pointerup', 'touchend']) {
+      this.registerDomEvent(document, type, scheduleSelectionEval, { capture: true });
+    }
+
+    this.registerDomEvent(document, 'keyup', (ev) => {
+      if (ev.key === 'Escape') {
+        this.hideToolbar();
+        this.dismissLiveToolbar(true);
+        this.closeFusedFontColorPopover();
+        this.closeFusedGeminiPopover();
+        return;
+      }
+      if (ev.shiftKey || ev.key.startsWith('Arrow')) {
+        scheduleSelectionEval(ev);
+      }
+      if (this.liveToolbarGuardForced && !this.hasActiveLiveEditorSelection()) {
+        this.dismissLiveToolbar(true);
+      }
+    }, { capture: true });
+
+    this.registerDomEvent(document, 'selectionchange', () => {
+      if (this.liveToolbarGuardForced && !this.hasActiveLiveEditorSelection()) {
+        this.dismissLiveToolbar(true);
+      }
+      this.scheduleSelectionCheck(null, 140);
+    });
+
+    this.registerDomEvent(document, 'pointerdown', (ev) => {
+      if (ev.target instanceof Element && !ev.target.closest('.mirb-fused-fc-wrap, .mirb-fc-popover')) {
+        this.closeFusedFontColorPopover();
+      }
+      if (ev.target instanceof Element && !ev.target.closest('.mirb-fused-gem-wrap, .mirb-gem-popover')) {
+        this.closeFusedGeminiPopover();
+      }
+      if (ev.target instanceof Element && !ev.target.closest('.mobile-ink-md-source-selection-toolbar, .mirb-fc-popover, .mirb-gem-popover')) {
+        this.dismissLiveToolbar(true);
+      }
+      if (ev.target instanceof Element && (this.toolbarEl?.contains(ev.target) || ev.target.closest('.mirb-ggt-btn, .ggt-format-bar, .mirb-fc-popover, .mirb-gem-popover'))) {
+        return;
+      }
+      this.hideToolbar();
+    }, { capture: true });
+
+    this.registerDomEvent(document, 'scroll', (ev) => {
+      if (this.toolbarEl?.classList.contains('is-visible')) {
+        const viewEl = this.pendingSelection?.view?.containerEl;
+        if (ev.target === document || (ev.target instanceof Node && viewEl?.contains(ev.target))) {
+          if (this.hasExceededScrollThreshold(this.mirbScrollOrigins, ev.target, 30)) {
+            this.hideToolbar();
+          }
+        }
+      }
+      if (this.observedLiveToolbar && this.observedLiveToolbar.style.display !== 'none') {
+        const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+        const activeEl = activeView?.containerEl;
+        if (ev.target === document || (ev.target instanceof Node && activeEl?.contains(ev.target))) {
+          if (this.hasExceededScrollThreshold(this.liveScrollOrigins, ev.target, 30)) {
+            this.dismissLiveToolbar(true);
+          }
+        }
+      }
+    }, { capture: true, passive: true });
+
+    // Refresh table highlights right after leaving gogoga-table cell edit mode
+    this.registerDomEvent(document, 'focusout', (ev) => {
+      if (ev.target instanceof Element && ev.target.closest('.ggt-cell, .ggt-lp')) {
+        this.scheduleTableRefresh(90);
+      }
+    }, { capture: true });
+
+    // Capture-phase click on rendered highlights to open Mobile Ink modal (bypasses gogoga-table stopPropagation)
+    this.registerDomEvent(document, 'click', (ev) => {
+      if (!(ev.target instanceof Element)) return;
+      const span = ev.target.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
+      if (!span) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+
+      const annId = span.dataset.mobileInkMdSourceAnnotationId;
+      const mi = this.getReadyMobileInk();
+      if (!mi || !annId || typeof mi.openMdSourceAnnotationModal !== 'function') return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.hoveredAnnotationId = null;
+      this.hideToolbar();
+      mi.openMdSourceAnnotationModal(annId);
+    }, { capture: true });
+
+    // Hover tooltip delegation
+    this.registerDomEvent(document, 'pointerover', (ev) => {
+      if (!(ev.target instanceof Element)) return;
+      const span = ev.target.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
+      if (!span) return;
+      const annId = span.dataset.mobileInkMdSourceAnnotationId;
+      if (!annId || this.hoveredAnnotationId === annId) return;
+      const mi = this.getReadyMobileInk();
+      if (!mi || typeof mi.getMdSourceAnnotationById !== 'function' || typeof mi.showMdSourceTableAnnotationTooltip !== 'function') return;
+      const ann = mi.getMdSourceAnnotationById(annId);
+      if (!ann) return;
+      this.hoveredAnnotationId = annId;
+      mi.showMdSourceTableAnnotationTooltip(ann, span);
+    }, { capture: true });
+
+    this.registerDomEvent(document, 'pointerout', (ev) => {
+      if (!(ev.target instanceof Element)) return;
+      const span = ev.target.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
+      if (!span) return;
+      const related = ev.relatedTarget;
+      if (related instanceof Element && (span.contains(related) || related.closest('.mobile-ink-md-source-table-tooltip'))) {
+        return;
+      }
+      this.hoveredAnnotationId = null;
+      const mi = this.getMobileInkPlugin();
+      if (mi && typeof mi.hideMdSourceTableAnnotationTooltip === 'function') {
+        mi.hideMdSourceTableAnnotationTooltip();
+      }
+    }, { capture: true });
+  }
+
+  scheduleSelectionCheck(eventTarget, delay = 40) {
+    if (this.selectionTimer !== null) window.clearTimeout(this.selectionTimer);
+    this.selectionTimer = window.setTimeout(() => {
+      this.selectionTimer = null;
+      this.evaluateSelection(eventTarget);
+    }, delay);
+  }
+
+  evaluateSelection(eventTarget) {
+    const mi = this.getReadyMobileInk();
+    if (!mi) {
+      this.hideToolbar();
+      return;
+    }
+    if (typeof mi.isMdSourceSelectionToolbarEnabled === 'function' && !mi.isMdSourceSelectionToolbarEnabled()) {
+      this.hideToolbar();
+      return;
+    }
+
+    const captured = this.captureCurrentSelection(eventTarget);
+    if (!captured) {
+      if (
+        this.toolbarEl?.classList.contains('is-visible')
+        && (this.fusedGemPopoverEl?.classList.contains('is-visible') || this.fusedPopoverEl?.classList.contains('is-visible'))
+      ) {
+        return;
+      }
+      this.hideToolbar();
+      return;
+    }
+
+    this.pendingSelection = captured;
+
+    // Way A: when editing inside gogoga-table and its .ggt-format-bar is visible, embed into it instead of showing a second toolbar
+    if (captured.isInsideGogogaLp && (captured.mode === 'ggt-textarea' || captured.mode === 'ggt-cm')) {
+      const ggtBar = document.querySelector('.ggt-format-bar');
+      if (ggtBar && ggtBar.offsetParent !== null) {
+        this.enhanceGogogaFormatBar(ggtBar);
+        if (this.toolbarEl) {
+          this.toolbarEl.removeClass('is-visible');
+        }
+        return;
+      }
+    }
+
+    this.showToolbarAtRect(captured.rect, !!captured.isInsideGogogaLp);
+  }
+
+  captureCurrentSelection(eventTarget) {
+    // 1. Textarea inside gogoga-table editing cell
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLTextAreaElement && activeEl.classList.contains('ggt-input')) {
+      const taView = this.findMarkdownViewForElement(activeEl);
+      if (taView && taView.file) {
+        const start = activeEl.selectionStart;
+        const end = activeEl.selectionEnd;
+        if (typeof start === 'number' && typeof end === 'number' && end > start) {
+          const selectedText = activeEl.value.slice(start, end);
+          if (selectedText.trim()) {
+            const cellEl = activeEl.closest('.ggt-cell');
+            const tableEl = activeEl.closest('.ggt-table');
+            if (cellEl && tableEl) {
+              const rect = this.getTextareaSelectionRect(activeEl, start, end);
+              if (rect) {
+                return {
+                  mode: 'ggt-textarea',
+                  view: taView,
+                  file: taView.file,
+                  cellEl,
+                  tableEl,
+                  textarea: activeEl,
+                  selectedText,
+                  start,
+                  end,
+                  rawValue: activeEl.value,
+                  rect,
+                  isInsideGogogaLp: !!tableEl.closest('.ggt-lp'),
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const rawSelText = sel.toString();
+    if (!rawSelText.trim()) return null;
+
+    const anchorEl = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
+      || (eventTarget instanceof Element ? eventTarget : null);
+    if (!anchorEl) return null;
+    if (anchorEl.closest('.mirb-selection-toolbar, .mobile-ink-md-source-selection-toolbar, .ggt-format-bar, .modal-container, .mobile-ink-root')) {
+      return null;
+    }
+
+    const targetView = this.findMarkdownViewForElement(anchorEl);
+    if (!targetView || !targetView.file) return null;
+
+    const rect = this.getRangeBoundingRect(range);
+    if (!rect || (rect.width === 0 && rect.height === 0)) return null;
+
+    // 2. Inside gogoga-table cell (CM6 editor or rendered .ggt-content in LP/Reading)
+    const cellEl = anchorEl.closest('.ggt-cell');
+    const tableEl = anchorEl.closest('.ggt-table');
+    if (cellEl && tableEl) {
+      const cmEl = anchorEl.closest('.ggt-input-cm');
+      if (cmEl && cellEl.contains(cmEl)) {
+        const ctx = getTextContextAroundRange(cmEl, range, 50);
+        return {
+          mode: 'ggt-cm',
+          view: targetView,
+          file: targetView.file,
+          cellEl,
+          tableEl,
+          selectedText: rawSelText,
+          beforeCtx: ctx.beforeCtx,
+          afterCtx: ctx.afterCtx,
+          rect,
+          isInsideGogogaLp: !!tableEl.closest('.ggt-lp'),
+        };
+      }
+
+      const contentEl = cellEl.querySelector('.ggt-content');
+      if (contentEl && (contentEl.contains(range.startContainer) || cellEl.contains(range.startContainer))) {
+        let useRange = range;
+        let selectedText = rawSelText;
+        if (!contentEl.contains(range.endContainer) || !contentEl.contains(range.startContainer)) {
+          const clamped = range.cloneRange();
+          if (!contentEl.contains(clamped.startContainer)) {
+            clamped.setStart(contentEl, 0);
+          }
+          if (!contentEl.contains(clamped.endContainer)) {
+            clamped.setEnd(contentEl, contentEl.childNodes.length);
+          }
+          selectedText = clamped.toString();
+          useRange = clamped;
+        }
+        if (selectedText.trim()) {
+          const ctx = getTextContextAroundRange(contentEl, useRange, 50);
+          return {
+            mode: 'ggt-cell',
+            view: targetView,
+            file: targetView.file,
+            cellEl,
+            tableEl,
+            selectedText,
+            beforeCtx: ctx.beforeCtx,
+            afterCtx: ctx.afterCtx,
+            rect,
+            isInsideGogogaLp: !!tableEl.closest('.ggt-lp'),
+          };
+        }
+      }
+      return null;
+    }
+
+    // 3. Obsidian Reading View (.markdown-preview-view / .markdown-reading-view), excluding editor .cm-editor
+    const mode = typeof targetView.getMode === 'function' ? targetView.getMode() : '';
+    const previewEl = anchorEl.closest('.markdown-preview-view, .markdown-reading-view');
+    if (!previewEl || anchorEl.closest('.cm-editor')) return null;
+    if (mode !== 'preview' && previewEl.offsetParent === null) return null;
+
+    const startSec = this.findReadingSectionRange(targetView, range.startContainer);
+    const endSec = this.findReadingSectionRange(targetView, range.endContainer);
+
+    let lineStart = null;
+    let lineEnd = null;
+    let contextRoot = previewEl;
+
+    if (startSec && endSec) {
+      lineStart = Math.min(startSec.lineStart, endSec.lineStart);
+      lineEnd = Math.max(startSec.lineEnd, endSec.lineEnd);
+      if (startSec.el === endSec.el) contextRoot = startSec.el;
+    } else if (startSec) {
+      lineStart = startSec.lineStart;
+      lineEnd = startSec.lineEnd;
+      contextRoot = startSec.el;
+    }
+
+    const ctx = getTextContextAroundRange(contextRoot, range, 50);
+    return {
+      mode: 'reading',
+      view: targetView,
+      file: targetView.file,
+      lineStart,
+      lineEnd,
+      selectedText: rawSelText,
+      beforeCtx: ctx.beforeCtx,
+      afterCtx: ctx.afterCtx,
+      rect,
+      isInsideGogogaLp: false,
+    };
+  }
+
+  getRangeBoundingRect(range) {
+    const rect = range.getBoundingClientRect();
+    if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+    const rects = range.getClientRects();
+    if (rects && rects.length > 0) return rects[0];
+    return null;
+  }
+
+  getTextareaSelectionRect(ta, start, end) {
+    const doc = ta.ownerDocument;
+    const cs = window.getComputedStyle(ta);
+    const div = doc.createElement('div');
+    const copyProps = [
+      'boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+      'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight',
+      'textTransform', 'wordBreak', 'whiteSpace', 'overflowWrap',
+    ];
+    div.style.position = 'fixed';
+    div.style.visibility = 'hidden';
+    div.style.pointerEvents = 'none';
+    div.style.left = '-9999px';
+    div.style.top = '0';
+    for (const p of copyProps) {
+      div.style[p] = cs[p];
+    }
+    div.style.whiteSpace = 'pre-wrap';
+    div.append(ta.value.slice(0, start));
+    const s1 = doc.createElement('span');
+    s1.textContent = '\u200B';
+    div.append(s1);
+    div.append(ta.value.slice(start, end));
+    const s2 = doc.createElement('span');
+    s2.textContent = '\u200B';
+    div.append(s2);
+    doc.body.appendChild(div);
+
+    const taRect = ta.getBoundingClientRect();
+    const scale = ta.offsetWidth ? taRect.width / ta.offsetWidth : 1;
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.5 || 20;
+    const x0 = taRect.left - ta.scrollLeft * scale;
+    const y0 = taRect.top - ta.scrollTop * scale;
+    const out = {
+      top: y0 + s1.offsetTop * scale,
+      bottom: y0 + (s2.offsetTop + lh) * scale,
+      left: x0 + Math.min(s1.offsetLeft, s2.offsetLeft) * scale,
+      right: x0 + Math.max(s1.offsetLeft, s2.offsetLeft) * scale,
+    };
+    out.width = Math.max(4, out.right - out.left);
+    out.height = Math.max(lh, out.bottom - out.top);
+    div.remove();
+    return out;
+  }
+
+  showToolbarAtRect(rect, isInsideGogogaLp) {
+    if (!this.toolbarEl) {
+      this.createToolbar();
+    }
+    if (!this.toolbarEl) return;
+    if (!this.toolbarEl.isConnected) {
+      document.body.appendChild(this.toolbarEl);
+    }
+    this.attachFusedGeminiControl(this.toolbarEl, true);
+    this.syncToolbarColorState();
+    this.toolbarEl.addClass('is-visible');
+    this.toolbarEl.style.visibility = 'hidden';
+
+    const barRect = this.toolbarEl.getBoundingClientRect();
+    const bw = barRect.width || 280;
+    const bh = barRect.height || 44;
+
+    const centerX = (rect.left + rect.right) / 2;
+    const left = Math.max(8, Math.min(window.innerWidth - bw - 8, centerX - bw / 2));
+
+    let top = rect.top - bh - 10;
+    let placeBelow = top < 12;
+
+    if (!placeBelow && isInsideGogogaLp) {
+      const ggtBar = document.querySelector('.ggt-format-bar');
+      if (ggtBar) {
+        const gb = ggtBar.getBoundingClientRect();
+        if (gb.width > 0 && gb.height > 0 && top < gb.bottom + 4 && top + bh > gb.top - 4) {
+          placeBelow = true;
+        }
+      }
+    }
+
+    if (placeBelow) {
+      top = Math.min(window.innerHeight - bh - 8, rect.bottom + 10);
+    }
+
+    this.toolbarEl.style.left = `${Math.round(left)}px`;
+    this.toolbarEl.style.top = `${Math.round(top)}px`;
+    this.toolbarEl.style.visibility = 'visible';
+    this.mirbScrollOrigins = this.recordScrollOrigin(this.pendingSelection?.view?.containerEl);
+  }
+
+  hideToolbar() {
+    if (this.toolbarEl) {
+      this.toolbarEl.removeClass('is-visible');
+    }
+    this.pendingSelection = null;
+    this.mirbScrollOrigins = null;
+  }
+
+  openNoteModalForPending() {
+    const sel = this.pendingSelection;
+    if (!sel) return;
+    const captured = { ...sel };
+    this.hideToolbar();
+    new MirbNoteModal(this.app, {
+      selectedText: captured.selectedText,
+      color: this.activeColor,
+      onSave: async ({ note, color }) => {
+        this.activeColor = color;
+        await this.commitAnnotationPayload(captured, 'note', color, note);
+      },
+    }).open();
+  }
+
+  async commitPendingAnnotation(kind, color, note) {
+    const sel = this.pendingSelection;
+    if (!sel) return;
+    const captured = { ...sel };
+    this.hideToolbar();
+    await this.commitAnnotationPayload(captured, kind, color, note);
+  }
+
+  async commitAnnotationPayload(captured, kind, color, note) {
+    const mi = this.getReadyMobileInk();
+    if (!mi) {
+      new obsidian.Notice('未检测到启用的 Mobile Ink Annotation Pro 插件');
+      return;
+    }
+
+    const file = captured.file;
+    const fileText = await this.getViewMarkdownText(captured.view, file);
+
+    let mapped = null;
+    if (captured.mode === 'ggt-textarea' || captured.mode === 'ggt-cm' || captured.mode === 'ggt-cell') {
+      mapped = this.resolveGogogaSelection(captured, fileText);
+    } else if (captured.mode === 'reading') {
+      mapped = this.resolveReadingSelection(captured, fileText);
+    }
+
+    if (!mapped) {
+      new obsidian.Notice('未能定位到选区对应的 Markdown 原文位置');
+      return;
+    }
+
+    await mi.createMdSourceAnnotation({
+      filePath: file.path,
+      startLine: mapped.startLine,
+      startChar: mapped.startChar,
+      endLine: mapped.endLine,
+      endChar: mapped.endChar,
+      selectedText: mapped.selectedText,
+      contextBefore: mapped.contextBefore,
+      contextAfter: mapped.contextAfter,
+      kind,
+      color: color || this.activeColor,
+      note: note || '',
+    });
+
+    const winSel = window.getSelection();
+    if (winSel && !winSel.isCollapsed) {
+      winSel.removeAllRanges();
+    }
+    this.scheduleRefreshAllViews(40, file.path);
+    if (captured.mode === 'ggt-textarea' || captured.mode === 'ggt-cm' || captured.mode === 'ggt-cell') {
+      this.scheduleTableRefresh(120);
+    }
+  }
+
+  resolveGogogaSelection(captured, fileText) {
+    const { lines, lineStarts, blocks } = parseMarkdownTableBlocks(fileText);
+    if (blocks.length === 0) return null;
+    const block = matchGogogaTableToBlock(captured.tableEl, blocks, captured.view.containerEl);
+    if (!block) return null;
+
+    const r = Number(captured.cellEl.dataset.r);
+    const c = Number(captured.cellEl.dataset.c);
+
+    const tryRowCell = (rowObj, colIdx) => {
+      const cellInfo = rowObj?.cells?.[colIdx];
+      if (!rowObj || !cellInfo) return null;
+
+      if (captured.mode === 'ggt-textarea') {
+        const rawCell = cellInfo.raw;
+        // Direct match on exact raw substring (when textarea value matches cell markdown)
+        if (cellInfo.trimmed === captured.rawValue.trim()) {
+          const leadDiff = rawCell.length - rawCell.trimStart().length;
+          const taTrimLead = captured.rawValue.length - captured.rawValue.trimStart().length;
+          const localStart = leadDiff + (captured.start - taTrimLead);
+          const localEnd = leadDiff + (captured.end - taTrimLead);
+          if (localStart >= 0 && localEnd <= rawCell.length && rawCell.slice(localStart, localEnd) === captured.selectedText) {
+            const segOffset = rowObj.lineStartOffset + (cellInfo.contentStart - (rawCell.length - rawCell.trimStart().length));
+            const gStart = segOffset + localStart;
+            const gEnd = segOffset + localEnd;
+            return {
+              startLine: rowObj.lineNum,
+              startChar: gStart - rowObj.lineStartOffset,
+              endLine: rowObj.lineNum,
+              endChar: gEnd - rowObj.lineStartOffset,
+              selectedText: fileText.slice(gStart, gEnd),
+              contextBefore: fileText.slice(Math.max(0, gStart - 140), gStart),
+              contextAfter: fileText.slice(gEnd, Math.min(fileText.length, gEnd + 140)),
+            };
+          }
+        }
+        // Fallback: gogoga-table converts <br> <-> \n in textarea
+        const beforeTa = captured.rawValue.slice(Math.max(0, captured.start - 40), captured.start);
+        const afterTa = captured.rawValue.slice(captured.end, Math.min(captured.rawValue.length, captured.end + 40));
+        const directRaw = this.matchExactInCellRaw(cellInfo.trimmed, rowObj.lineStartOffset + cellInfo.contentStart, fileText, lineStarts, captured.selectedText, beforeTa, afterTa);
+        if (directRaw) return directRaw;
+        return mapRenderedSelectionToRaw(
+          cellInfo.trimmed,
+          rowObj.lineStartOffset + cellInfo.contentStart,
+          fileText,
+          lineStarts,
+          captured.selectedText,
+          beforeTa,
+          afterTa
+        );
+      }
+
+      if (captured.mode === 'ggt-cm') {
+        const directRaw = this.matchExactInCellRaw(cellInfo.trimmed, rowObj.lineStartOffset + cellInfo.contentStart, fileText, lineStarts, captured.selectedText, captured.beforeCtx, captured.afterCtx);
+        if (directRaw) return directRaw;
+        return mapRenderedSelectionToRaw(
+          cellInfo.trimmed,
+          rowObj.lineStartOffset + cellInfo.contentStart,
+          fileText,
+          lineStarts,
+          captured.selectedText,
+          captured.beforeCtx,
+          captured.afterCtx
+        );
+      }
+
+      return mapRenderedSelectionToRaw(
+        cellInfo.trimmed,
+        rowObj.lineStartOffset + cellInfo.contentStart,
+        fileText,
+        lineStarts,
+        captured.selectedText,
+        captured.beforeCtx,
+        captured.afterCtx
+      );
+    };
+
+    const directRow = block.rows.find((row) => row.r === r);
+    const directRes = tryRowCell(directRow, c);
+    if (directRes) return directRes;
+
+    // Fallback: if gogoga-table sorted/filtered rows, search same column then any cell in the block
+    for (const rowObj of block.rows) {
+      const res = tryRowCell(rowObj, c);
+      if (res) return res;
+    }
+    for (const rowObj of block.rows) {
+      for (let col = 0; col < rowObj.cells.length; col++) {
+        const res = tryRowCell(rowObj, col);
+        if (res) return res;
+      }
+    }
+    return null;
+  }
+
+  matchExactInCellRaw(cellTrimmed, cellOffset, fileText, lineStarts, selectedText, beforeCtx, afterCtx) {
+    if (!selectedText || !cellTrimmed) return null;
+    const hits = findAllOccurrences(cellTrimmed, selectedText);
+    if (hits.length === 0) return null;
+    let best = hits[0];
+    if (hits.length > 1) {
+      let bestScore = -Infinity;
+      for (const h of hits) {
+        const sc = scoreContextMatch(cellTrimmed, h, selectedText.length, beforeCtx || '', afterCtx || '', null);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = h;
+        }
+      }
+    }
+    const gStart = cellOffset + best;
+    const gEnd = gStart + selectedText.length;
+    const startPos = offsetToLineChar(lineStarts, gStart);
+    const endPos = offsetToLineChar(lineStarts, gEnd);
+    return {
+      startLine: startPos.line,
+      startChar: startPos.ch,
+      endLine: endPos.line,
+      endChar: endPos.ch,
+      selectedText: fileText.slice(gStart, gEnd),
+      contextBefore: fileText.slice(Math.max(0, gStart - 140), gStart),
+      contextAfter: fileText.slice(gEnd, Math.min(fileText.length, gEnd + 140)),
+    };
+  }
+
+  resolveReadingSelection(captured, fileText) {
+    const lines = fileText.split(/\r?\n/);
+    const lineStarts = computeLineStarts(fileText);
+
+    const tryWindow = (ls, le) => {
+      const safeStart = Math.max(0, ls);
+      const safeEnd = Math.min(lines.length - 1, le);
+      if (safeEnd < safeStart) return null;
+      const startOffset = lineStarts[safeStart];
+      const endOffset = safeEnd + 1 < lineStarts.length ? lineStarts[safeEnd + 1] - 1 : fileText.length;
+      const slice = fileText.slice(startOffset, endOffset);
+      return mapRenderedSelectionToRaw(
+        slice,
+        startOffset,
+        fileText,
+        lineStarts,
+        captured.selectedText,
+        captured.beforeCtx,
+        captured.afterCtx
+      );
+    };
+
+    if (Number.isFinite(captured.lineStart) && Number.isFinite(captured.lineEnd)) {
+      const exact = tryWindow(captured.lineStart, captured.lineEnd);
+      if (exact) return exact;
+      const expanded = tryWindow(captured.lineStart - 6, captured.lineEnd + 6);
+      if (expanded) return expanded;
+    }
+
+    return mapRenderedSelectionToRaw(
+      fileText,
+      0,
+      fileText,
+      lineStarts,
+      captured.selectedText,
+      captured.beforeCtx,
+      captured.afterCtx
+    );
+  }
+}
+
+MobileInkReadingBridgePlugin._helpers = {
+  computeLineStarts,
+  offsetToLineChar,
+  lineCharToOffset,
+  normalizeText,
+  parseMarkdownTableRow,
+  isMarkdownTableDelimiter,
+  parseMarkdownTableBlocks,
+  buildVisibleMap,
+  findBestMatchInNormalized,
+  mapRenderedSelectionToRaw,
+  matchGogogaTableToBlock,
+  trimCellContext,
+  assignTableBlockAnnotationsToCells,
+};
+
+module.exports = MobileInkReadingBridgePlugin;

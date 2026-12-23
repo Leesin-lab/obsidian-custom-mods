@@ -1,0 +1,21 @@
+/* 仅作用于 cssclasses: oms-textbook 的教材笔记 */
+.oms-textbook { --font-text: "Source Han Serif SC", "SourceHanSerifSC-Regular", "思源宋体", serif; --file-line-width: 1100px; font-family: var(--font-text); }
+.markdown-preview-view.oms-textbook .markdown-preview-sizer { max-width:1100px; margin-inline:auto; }
+.oms-textbook.markdown-rendered { line-height:1.85; }
+.oms-textbook.markdown-rendered h1 { color:#1e4e79; }
+.oms-textbook.markdown-rendered h2 { color:#2d6094; border-bottom:1px solid #b6cfe5; padding-bottom:8px; margin-top:2.1em; }
+.oms-textbook.markdown-rendered table { width:1000px; min-width:1000px; border-collapse:collapse; font-size:0.94em; }
+.oms-textbook.markdown-rendered th, .oms-textbook.markdown-rendered td { border:1px solid #808080; padding:9px 12px; vertical-align:top; }
+.oms-textbook.markdown-rendered th { background:#E8F0F8; color:#173653; font-weight:700; }
+.oms-textbook.markdown-rendered .el-table { overflow-x:auto; }
+.oms-textbook.markdown-rendered img { max-width:min(100%,900px); max-height:620px; object-fit:contain; display:block; margin:20px auto 12px; }
+.oms-textbook.markdown-rendered blockquote:not(.callout) { color:var(--text-muted); font-size:0.9em; border-left:3px solid #91a9bc; padding:5px 12px; }
+.oms-textbook .callout[data-callout="warning"] { --callout-color:217,119,6; }
+.oms-textbook .callout[data-callout="example"] { --callout-color:5,150,105; }
+.oms-textbook .callout[data-callout="tip"] { --callout-color:37,99,235; }
+.oms-textbook .mermaid { padding:18px; border:1px solid #bdd0df; background:var(--background-primary); border-radius:6px; }
+
+.markdown-preview-view.oms-textbook, .markdown-source-view.oms-textbook .cm-content { font-family:"Source Han Serif SC","SourceHanSerifSC-Regular",serif !important; }
+.oms-textbook .metadata-container, .oms-textbook .inline-title { display:none; }
+.theme-dark .oms-textbook.markdown-rendered h1 { color:#bcd7ef; }
+.theme-dark .oms-textbook.markdown-rendered h2 { color:#9ec8ed; }

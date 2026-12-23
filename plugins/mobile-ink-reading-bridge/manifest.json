@@ -1,0 +1,9 @@
+{
+  "id": "mobile-ink-reading-bridge",
+  "name": "Mobile Ink Reading & Table Bridge",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Bridges Mobile Ink Annotation Pro markdown source annotations into Reading View and gogoga-table (Reading View & Live Preview).",
+  "author": "local-companion",
+  "isDesktopOnly": false
+}

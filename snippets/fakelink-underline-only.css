@@ -1,0 +1,75 @@
+/* FakeLink：仅保留下划线，完全继承正文/彩色字体颜色（含表格与 <font> 标签内） */
+
+.virtual-link,
+.virtual-link-span,
+.virtual-link-default,
+.virtual-link-header,
+.virtual-link-a,
+.virtual-link a,
+.virtual-link .internal-link,
+.virtual-link-span a,
+.virtual-link-span .internal-link,
+body.virtual-link-color-only .virtual-link,
+body.virtual-link-color-only .virtual-link-span,
+body.virtual-link-color-only .virtual-link-span:not(.virtual-link-type-header),
+body.virtual-link-color-only .virtual-link:not(.virtual-link-type-header) .virtual-link-a,
+body.virtual-link-color-only .virtual-link:not(.virtual-link-type-header) a,
+body.virtual-link-color-only .virtual-link:not(.virtual-link-type-header) .internal-link,
+body.virtual-link-color-only .virtual-link-span.virtual-link-type-header,
+body.virtual-link-color-only .virtual-link-type-header .virtual-link-a,
+body.virtual-link-color-only .virtual-link-type-header a,
+body.virtual-link-color-only .virtual-link-type-header .internal-link {
+  color: inherit !important;
+  filter: none !important;
+  opacity: 1 !important;
+  background-color: transparent !important;
+}
+
+/* 仅在内层链接或独立 span 上绘制统一细下划线，避免嵌套双层下划线 */
+.virtual-link-a,
+.virtual-link > a,
+.virtual-link-span > a,
+.virtual-link > .internal-link,
+.virtual-link-span > .internal-link,
+.virtual-link-default:not(:has(a)),
+.virtual-link-header:not(:has(a)) {
+  text-decoration-line: underline !important;
+  text-decoration-style: solid !important;
+  text-decoration-thickness: 1px !important;
+  text-underline-offset: 3px !important;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent) !important;
+}
+
+.virtual-link-a:hover,
+.virtual-link > a:hover,
+.virtual-link-span > a:hover,
+.virtual-link > .internal-link:hover,
+.virtual-link-span > .internal-link:hover,
+.virtual-link-default:not(:has(a)):hover,
+.virtual-link-header:not(:has(a)):hover {
+  text-decoration-color: currentColor !important;
+}
+
+/* 保留删除线场景 */
+.cm-strikethrough .virtual-link-a,
+.cm-strikethrough .virtual-link > a,
+.cm-strikethrough .virtual-link-span > a,
+del .virtual-link-a,
+del .virtual-link > a,
+s .virtual-link-a,
+s .virtual-link > a {
+  text-decoration-line: underline line-through !important;
+}
+
+/* 兼容 Cloze 插件遮挡态：隐藏态下连同下划线一并透明 */
+.cloze-hide .virtual-link,
+.cloze-hide .virtual-link a,
+.cloze-hide .virtual-link-span,
+.cloze-hide .virtual-link-span a,
+.cloze-all-hide .cm-highlight .virtual-link,
+.cloze-all-hide .cm-highlight .virtual-link a,
+.cloze-all-hide .cm-highlight .virtual-link-span,
+.cloze-all-hide .cm-highlight .virtual-link-span a {
+  color: transparent !important;
+  text-decoration-color: transparent !important;
+}

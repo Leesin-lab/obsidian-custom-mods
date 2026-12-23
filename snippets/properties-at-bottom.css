@@ -1,0 +1,53 @@
+/* 将「笔记属性（Properties）」在视觉上移至笔记正文最底部，不改动原 Markdown YAML 结构 */
+
+/* 1. 实时预览 / 源码编辑视图（Live Preview / Source Mode） */
+.markdown-source-view.mod-cm6 .cm-sizer > .inline-title {
+  order: -2;
+}
+
+.markdown-source-view.mod-cm6 .cm-sizer > .cm-contentContainer {
+  order: 0;
+}
+
+.markdown-source-view.mod-cm6 .cm-sizer > .metadata-container {
+  order: 10;
+  margin-top: 2em;
+  margin-bottom: 1em;
+  padding-top: 1em;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.markdown-source-view.mod-cm6 .cm-sizer > .embedded-backlinks {
+  order: 20;
+}
+
+/* 2. 阅读视图（Reading View） */
+.markdown-reading-view .markdown-preview-sizer {
+  display: flex;
+  flex-direction: column;
+}
+
+.markdown-reading-view .markdown-preview-sizer > .markdown-preview-pusher {
+  order: -3;
+}
+
+.markdown-reading-view .markdown-preview-sizer > .mod-header {
+  display: contents;
+}
+
+.markdown-reading-view .markdown-preview-sizer > .mod-header > .inline-title {
+  order: -2;
+}
+
+.markdown-reading-view .markdown-preview-sizer > .mod-header > .metadata-container,
+.markdown-reading-view .markdown-preview-sizer > .metadata-container {
+  order: 10;
+  margin-top: 2em;
+  margin-bottom: 1em;
+  padding-top: 1em;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.markdown-reading-view .markdown-preview-sizer > .mod-footer {
+  order: 20;
+}

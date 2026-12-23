@@ -1,0 +1,2135 @@
+const { Plugin, MarkdownRenderer, Component, MarkdownView, Notice, TFolder } = require("obsidian");
+
+const PATH_PREFIX_RE = /^\s*path:"([^"]+)"\s*/i;
+const RECENT_FOLDERS_KEY = "srs_recent_folders_v1";
+const EXPANDED_FOLDERS_KEY = "srs_expanded_folders_v1";
+const SEARCH_HISTORY_KEY = "srs_search_history_v1";
+const OPERATOR_SUGGEST_RE = /(?:^|\s)(?:tag|file|path|line|block|section|task|task-todo|task-done):[^\s]*$|(?:^|\s)\[[^\]]*$/i;
+const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/;
+const GGT_META_RE = /^\s*<!--\s*gogoga-table:[\s\S]*?-->\s*$/i;
+const SAFE_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+|rgba?\([\d\s.,%]+\))$/;
+
+function sanitizeInlineStyle(raw) {
+  const out = [];
+  for (const part of String(raw || "").split(";")) {
+    const idx = part.indexOf(":");
+    if (idx < 0) continue;
+    const prop = part.slice(0, idx).trim().toLowerCase();
+    const val = part.slice(idx + 1).trim().replace(/\s*!important$/i, "");
+    if ((prop === "color" || prop === "background" || prop === "background-color") && SAFE_COLOR_RE.test(val)) {
+      out.push(`${prop}: ${val}`);
+    } else if (prop === "font-weight" && /^(?:normal|bold|bolder|lighter|[1-9]00)$/i.test(val)) {
+      out.push(`${prop}: ${val}`);
+    } else if (prop === "font-style" && /^(?:normal|italic|oblique)$/i.test(val)) {
+      out.push(`${prop}: ${val}`);
+    } else if (
+      (prop === "text-decoration" || prop === "text-decoration-line") &&
+      /^(?:none|underline|line-through|underline line-through|line-through underline)$/i.test(val)
+    ) {
+      out.push(`${prop}: ${val}`);
+    }
+  }
+  return out.join("; ");
+}
+
+function splitTableCells(line) {
+  let s = line.trim();
+  if (/^\.\.\.\s*\|/.test(s)) s = s.replace(/^\.\.\.\s*/, "");
+  if (/\|\s*\.\.\.$/.test(s)) s = s.replace(/\s*\.\.\.$/, "");
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") {
+      cur += "\\|";
+      i++;
+    } else if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isPipeTableLine(line) {
+  const s = line.trim().replace(/^\.\.\.\s*/, "").replace(/\s*\.\.\.$/, "");
+  if (!s.startsWith("|")) return false;
+  const unescapedPipes = (s.match(/(?<!\\)\|/g) || []).length;
+  return unescapedPipes >= 2;
+}
+
+const INLINE_TOKEN_RE = new RegExp(
+  [
+    // 1: inline code
+    "`([^`\\n]+)`",
+    // 2: wiki image embed ![[...]]
+    "!\\[\\[([^\\]\\n]+)\\]\\]",
+    // 3: md image ![alt](url)
+    "!\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)",
+    // 4, 5: wikilink [[target|alias]] or [[target\|alias]]
+    "\\[\\[([^\\]\\n|\\\\]+?)(?:\\\\?\\|([^\\]\\n]+?))?\\]\\]",
+    // 6, 7: md link [label](url)
+    "\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)",
+    // 8: ==highlight==
+    "==(.+?)==",
+    // 9: **bold**
+    "\\*\\*(.+?)\\*\\*",
+    // 10: __bold__
+    "__(.+?)__",
+    // 11: ~~strike~~
+    "~~(.+?)~~",
+    // 12: *italic*
+    "(?<![\\w*])\\*([^\\*\\s][^\\*]*?)\\*(?![\\w*])",
+    // 13, 14: <font color="...">...</font>
+    "<font\\s+[^>]*color=[\"']?([^\"'\\s>]+)[\"']?[^>]*>([\\s\\S]*?)<\\/font>",
+    // 15, 16: <span style="...">...</span>
+    "<span\\s+style=[\"']([^\"']+)[\"']\\s*>([\\s\\S]*?)<\\/span>",
+    // 17, 18: <mark style="...">...</mark>
+    "<mark\\s+style=[\"']([^\"']+)[\"']\\s*>([\\s\\S]*?)<\\/mark>",
+    // 19: <mark>...</mark>
+    "<mark>([\\s\\S]*?)<\\/mark>",
+    // 20: <u>...</u>
+    "<u>([\\s\\S]*?)<\\/u>",
+    // 21: <sub>...</sub>
+    "<sub>([\\s\\S]*?)<\\/sub>",
+    // 22: <sup>...</sup>
+    "<sup>([\\s\\S]*?)<\\/sup>",
+    // 23: <br>
+    "(<br\\s*\\/?>)",
+    // 24: escaped punctuation \| \* etc.
+    "\\\\([\\\\|*_~`\\[\\]])",
+  ].join("|"),
+  "gi"
+);
+
+function renderInlineMarkdownTo(parent, text, depth = 0) {
+  if (!text) return;
+  if (depth > 6) {
+    parent.appendChild(document.createTextNode(text));
+    return;
+  }
+
+  const re = new RegExp(INLINE_TOKEN_RE.source, "gi");
+  let lastIdx = 0;
+  let m;
+
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > lastIdx) {
+      parent.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+    }
+
+    if (m[1] !== undefined) {
+      const code = document.createElement("code");
+      code.textContent = m[1];
+      parent.appendChild(code);
+    } else if (m[2] !== undefined || m[3] !== undefined) {
+      const badge = document.createElement("span");
+      badge.className = "srs-img-badge";
+      badge.textContent = "[图片]";
+      parent.appendChild(badge);
+    } else if (m[5] !== undefined) {
+      const span = document.createElement("span");
+      span.className = "srs-wikilink";
+      const target = m[5].trim();
+      const alias = m[6] !== undefined ? m[6].trim() : "";
+      if (alias) {
+        span.textContent = alias;
+      } else {
+        const hashIdx = target.indexOf("#");
+        span.textContent = hashIdx >= 0 ? target.slice(hashIdx + 1) || target : target;
+      }
+      parent.appendChild(span);
+    } else if (m[7] !== undefined) {
+      const span = document.createElement("span");
+      span.className = "srs-extlink";
+      span.textContent = m[7];
+      parent.appendChild(span);
+    } else if (m[9] !== undefined) {
+      const mark = document.createElement("mark");
+      mark.className = "srs-md-hl";
+      renderInlineMarkdownTo(mark, m[9], depth + 1);
+      parent.appendChild(mark);
+    } else if (m[10] !== undefined || m[11] !== undefined) {
+      const strong = document.createElement("strong");
+      renderInlineMarkdownTo(strong, m[10] !== undefined ? m[10] : m[11], depth + 1);
+      parent.appendChild(strong);
+    } else if (m[12] !== undefined) {
+      const del = document.createElement("del");
+      renderInlineMarkdownTo(del, m[12], depth + 1);
+      parent.appendChild(del);
+    } else if (m[13] !== undefined) {
+      const em = document.createElement("em");
+      renderInlineMarkdownTo(em, m[13], depth + 1);
+      parent.appendChild(em);
+    } else if (m[14] !== undefined) {
+      const span = document.createElement("span");
+      if (SAFE_COLOR_RE.test(m[14].trim())) {
+        span.style.color = m[14].trim();
+      }
+      renderInlineMarkdownTo(span, m[15], depth + 1);
+      parent.appendChild(span);
+    } else if (m[16] !== undefined) {
+      const span = document.createElement("span");
+      const safe = sanitizeInlineStyle(m[16]);
+      if (safe) span.setAttribute("style", safe);
+      renderInlineMarkdownTo(span, m[17], depth + 1);
+      parent.appendChild(span);
+    } else if (m[18] !== undefined) {
+      const mark = document.createElement("mark");
+      const safe = sanitizeInlineStyle(m[18]);
+      if (safe) mark.setAttribute("style", safe);
+      renderInlineMarkdownTo(mark, m[19], depth + 1);
+      parent.appendChild(mark);
+    } else if (m[20] !== undefined) {
+      const mark = document.createElement("mark");
+      mark.className = "srs-md-hl";
+      renderInlineMarkdownTo(mark, m[20], depth + 1);
+      parent.appendChild(mark);
+    } else if (m[21] !== undefined) {
+      const u = document.createElement("u");
+      renderInlineMarkdownTo(u, m[21], depth + 1);
+      parent.appendChild(u);
+    } else if (m[22] !== undefined) {
+      const sub = document.createElement("sub");
+      renderInlineMarkdownTo(sub, m[22], depth + 1);
+      parent.appendChild(sub);
+    } else if (m[23] !== undefined) {
+      const sup = document.createElement("sup");
+      renderInlineMarkdownTo(sup, m[23], depth + 1);
+      parent.appendChild(sup);
+    } else if (m[24] !== undefined) {
+      parent.appendChild(document.createElement("br"));
+    } else if (m[25] !== undefined) {
+      parent.appendChild(document.createTextNode(m[25]));
+    }
+
+    lastIdx = m.index + m[0].length;
+    if (m[0].length === 0) break;
+  }
+
+  if (lastIdx < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+  }
+}
+
+class SearchRenderAndScopePlugin extends Plugin {
+  async onload() {
+    this.renderEnabled = this.loadBoolPref("srs_render_enabled", true);
+    this.lastActiveFilePath = this.getActiveMarkdownPath() || "";
+    this.renderComp = new Component();
+    this.renderComp.load();
+    this.pendingMatches = new Set();
+    this.renderRaf = 0;
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        const p = this.extractPathFromLeaf(leaf) || this.getActiveMarkdownPath();
+        if (p) this.lastActiveFilePath = p;
+        this.syncAllScopeButtons();
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("file-open", (file) => {
+        if (file && file.extension === "md") {
+          this.lastActiveFilePath = file.path;
+          this.syncAllScopeButtons();
+        }
+      })
+    );
+
+    this.addCommand({
+      id: "search-current-file-context",
+      name: "在当前文档中搜索（带上下文与渲染）",
+      callback: () => this.openCurrentFileSearch(),
+    });
+
+    this.addCommand({
+      id: "search-current-folder-context",
+      name: "在当前文件夹中搜索（带上下文与渲染）",
+      callback: () => this.openCurrentFolderSearch(),
+    });
+
+    this.folderPopoverEl = null;
+    this.folderPopoverCleanup = null;
+    this.activeJumpToken = 0;
+    this.activeJumpCleanup = null;
+
+    // Capture clicks and Enter jumps from Float Search / sidebar search
+    // so we can recalibrate scroll position after gogoga-table async rendering
+    // and pinpoint exact rows inside rendered table widgets.
+    this.registerDomEvent(
+      document,
+      "click",
+      (ev) => this.handleSearchMatchClick(ev),
+      { capture: true }
+    );
+    this.registerDomEvent(
+      document,
+      "keydown",
+      (ev) => this.handleSearchMatchKeydown(ev),
+      { capture: true }
+    );
+
+    this.intersectionObs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            this.intersectionObs.unobserve(entry.target);
+            this.scheduleMatchRender(entry.target);
+          }
+        }
+      },
+      { rootMargin: "240px 0px" }
+    );
+
+    this.mutationObs = new MutationObserver((mutations) => {
+      let needScanControls = false;
+      let checkNativeSuggest = false;
+      for (const m of mutations) {
+        if (m.type === "childList") {
+          for (const node of m.addedNodes) {
+            if (!(node instanceof HTMLElement)) continue;
+            if (node.closest(".srs-rendered")) continue;
+            if (node.matches(".suggestion-container.mod-search-suggestion, .suggestion-container")) {
+              checkNativeSuggest = true;
+            }
+            if (
+              node.matches(".search-input-container, .float-search-modal, .search-row") ||
+              node.querySelector(".search-input-container")
+            ) {
+              needScanControls = true;
+            }
+            if (node.matches(".search-result-file-match")) {
+              this.enqueueMatch(node);
+            } else if (node.querySelectorAll) {
+              const matches = node.querySelectorAll(".search-result-file-match");
+              if (matches.length) {
+                matches.forEach((el) => this.enqueueMatch(el));
+              }
+            }
+          }
+          for (const node of m.removedNodes) {
+            if (node instanceof HTMLElement && (node.matches(".float-search-modal, .float-search-modal-container") || node.querySelector?.(".float-search-modal"))) {
+              checkNativeSuggest = true;
+            }
+          }
+        }
+        const hostMatch =
+          m.target instanceof HTMLElement
+            ? m.target.closest(".search-result-file-match")
+            : m.target.parentElement
+              ? m.target.parentElement.closest(".search-result-file-match")
+              : null;
+        if (
+          hostMatch &&
+          !(m.target instanceof HTMLElement && m.target.closest(".srs-rendered, .srs-raw-hidden"))
+        ) {
+          this.enqueueMatch(hostMatch);
+        }
+      }
+      if (needScanControls) {
+        this.scanSearchControls();
+        this.suppressFloatSearchNativeSuggest();
+      } else if (checkNativeSuggest) {
+        this.suppressFloatSearchNativeSuggest();
+      }
+    });
+
+    this.mutationObs.observe(document.body, {
+      childList: true,
+      subtree: true,
+    });
+
+    window.setTimeout(() => {
+      this.scanSearchControls();
+      this.scanAllMatches();
+      this.suppressFloatSearchNativeSuggest();
+    }, 300);
+  }
+
+  onunload() {
+    this.closeFolderPopover();
+    this.cancelActiveJump();
+    document.body.classList.remove("srs-suppress-native-suggest");
+    if (this.mutationObs) this.mutationObs.disconnect();
+    if (this.intersectionObs) this.intersectionObs.disconnect();
+    if (this.renderRaf) window.cancelAnimationFrame(this.renderRaf);
+    this.restoreAllMatches();
+    document.querySelectorAll(".srs-controls-bar").forEach((el) => el.remove());
+    if (this.renderComp) this.renderComp.unload();
+  }
+
+  loadBoolPref(key, fallback) {
+    try {
+      const v = window.localStorage.getItem(key);
+      if (v === "true") return true;
+      if (v === "false") return false;
+    } catch (_) {}
+    return fallback;
+  }
+
+  saveBoolPref(key, val) {
+    try {
+      window.localStorage.setItem(key, val ? "true" : "false");
+    } catch (_) {}
+  }
+
+  loadRecentFolders() {
+    try {
+      const raw = window.localStorage.getItem(RECENT_FOLDERS_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  saveRecentFolder(folderPath) {
+    const clean = String(folderPath || "").replace(/\/+$/, "");
+    if (!clean) return;
+    const prev = this.loadRecentFolders().filter((p) => p !== clean);
+    prev.unshift(clean);
+    try {
+      window.localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(prev.slice(0, 8)));
+    } catch (_) {}
+  }
+
+  removeRecentFolder(folderPath) {
+    const clean = String(folderPath || "").replace(/\/+$/, "");
+    const next = this.loadRecentFolders().filter((p) => p !== clean);
+    try {
+      window.localStorage.setItem(RECENT_FOLDERS_KEY, JSON.stringify(next));
+    } catch (_) {}
+  }
+
+  clearRecentFolders() {
+    try {
+      window.localStorage.setItem(RECENT_FOLDERS_KEY, "[]");
+    } catch (_) {}
+  }
+
+  loadLocalSearchHistory() {
+    try {
+      const raw = window.localStorage.getItem(SEARCH_HISTORY_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  loadMergedSearchHistory() {
+    const seen = new Set();
+    const out = [];
+    const pushUnique = (q) => {
+      const s = String(q || "").trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    for (const q of this.loadLocalSearchHistory()) pushUnique(q);
+    try {
+      const nativeHist = this.app.loadLocalStorage ? this.app.loadLocalStorage("search-history") : null;
+      if (Array.isArray(nativeHist) && nativeHist.length) {
+        for (let i = nativeHist.length - 1; i >= 0; i--) {
+          pushUnique(nativeHist[i]);
+        }
+      }
+    } catch (_) {}
+    return out.slice(0, 15);
+  }
+
+  recordSearchHistory(rawQuery) {
+    const q = String(rawQuery || "").trim();
+    if (!q) return;
+    const stripped = q.replace(PATH_PREFIX_RE, "").trim();
+    if (!stripped) return;
+    const m = q.match(PATH_PREFIX_RE);
+    if (m && this.isFolderScopePath(m[1])) {
+      this.saveRecentFolder(m[1]);
+    }
+    const prev = this.loadLocalSearchHistory().filter((x) => x !== q);
+    prev.unshift(q);
+    try {
+      window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(prev.slice(0, 20)));
+    } catch (_) {}
+  }
+
+  removeSearchHistoryItem(query) {
+    const target = String(query || "").trim();
+    const nextLocal = this.loadLocalSearchHistory().filter((x) => x !== target);
+    try {
+      window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(nextLocal));
+    } catch (_) {}
+    try {
+      if (this.app.loadLocalStorage && this.app.saveLocalStorage) {
+        const nativeHist = this.app.loadLocalStorage("search-history");
+        if (Array.isArray(nativeHist)) {
+          this.app.saveLocalStorage(
+            "search-history",
+            nativeHist.filter((x) => String(x || "").trim() !== target)
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  clearSearchHistory() {
+    try {
+      window.localStorage.setItem(SEARCH_HISTORY_KEY, "[]");
+    } catch (_) {}
+    try {
+      if (this.app.saveLocalStorage) {
+        this.app.saveLocalStorage("search-history", []);
+      }
+    } catch (_) {}
+  }
+
+  /* ======================== Suppress Native Auto-Suggest in Float Search ======================== */
+
+  getFloatSearchView() {
+    try {
+      const fsPlugin = this.app.plugins?.plugins?.["float-search"];
+      if (fsPlugin?.modal?.searchView) return fsPlugin.modal.searchView;
+    } catch (_) {}
+    try {
+      const leaves = this.app.workspace.getLeavesOfType("search");
+      for (const leaf of leaves) {
+        if (leaf?.containerEl?.closest(".float-search-modal")) {
+          return leaf.view;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  findSuggestController(searchView) {
+    if (!searchView || typeof searchView !== "object") return null;
+    const candidates = [
+      searchView.suggest,
+      searchView.searchSuggest,
+      searchView.searchComponent?.suggest,
+    ];
+    const scanObj = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      for (const val of Object.values(obj)) {
+        if (
+          val &&
+          typeof val === "object" &&
+          typeof val.open === "function" &&
+          typeof val.close === "function" &&
+          ("suggestEl" in val || "suggestions" in val || "chooser" in val || "scope" in val)
+        ) {
+          candidates.push(val);
+        }
+      }
+    };
+    scanObj(searchView);
+    scanObj(searchView.searchComponent);
+    return candidates.find((c) => c && typeof c.open === "function" && typeof c.close === "function") || null;
+  }
+
+  shouldAllowNativeSuggest(inputEl) {
+    const val = inputEl ? String(inputEl.value || "") : "";
+    if (!val.trim()) return false;
+    return OPERATOR_SUGGEST_RE.test(val);
+  }
+
+  suppressFloatSearchNativeSuggest() {
+    const modalEl = document.querySelector(".float-search-modal");
+    if (!modalEl) {
+      document.body.classList.remove("srs-suppress-native-suggest");
+      return;
+    }
+    const inputEl = modalEl.querySelector('.search-input-container input[type="search"], .search-input-container input');
+    const allow = this.shouldAllowNativeSuggest(inputEl);
+    document.body.classList.toggle("srs-suppress-native-suggest", !allow);
+
+    const searchView = this.getFloatSearchView();
+    const suggest = this.findSuggestController(searchView);
+    if (suggest) {
+      if (!suggest.__srsPatched) {
+        suggest.__srsPatched = true;
+        const plugin = this;
+        const origOpen = suggest.open;
+        suggest.open = function (...args) {
+          const liveModal = document.querySelector(".float-search-modal");
+          const liveInput = liveModal?.querySelector(
+            '.search-input-container input[type="search"], .search-input-container input'
+          );
+          if (liveModal && !plugin.shouldAllowNativeSuggest(liveInput)) {
+            try {
+              this.close();
+            } catch (_) {}
+            return;
+          }
+          return origOpen.apply(this, args);
+        };
+      }
+      if (!allow) {
+        try {
+          suggest.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  extractPathFromLeaf(leaf) {
+    if (!leaf || !leaf.view) return "";
+    if (leaf.view instanceof MarkdownView && leaf.view.file) {
+      return leaf.view.file.path;
+    }
+    return "";
+  }
+
+  getActiveMarkdownPath() {
+    const f = this.app.workspace.getActiveFile();
+    if (f && f.extension === "md") return f.path;
+    return this.lastActiveFilePath || "";
+  }
+
+  getActiveFolderPath() {
+    const filePath = this.getActiveMarkdownPath();
+    if (!filePath || !filePath.includes("/")) return "";
+    return filePath.slice(0, filePath.lastIndexOf("/"));
+  }
+
+  loadExpandedFolders() {
+    try {
+      const raw = window.localStorage.getItem(EXPANDED_FOLDERS_KEY);
+      if (!raw) return new Set();
+      const arr = JSON.parse(raw);
+      return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()) : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  saveExpandedFolders(set) {
+    try {
+      window.localStorage.setItem(EXPANDED_FOLDERS_KEY, JSON.stringify(Array.from(set).slice(0, 120)));
+    } catch (_) {}
+  }
+
+  getVaultFolderTree() {
+    const root = this.app.vault.getRoot ? this.app.vault.getRoot() : null;
+    if (!root || !Array.isArray(root.children)) return [];
+    const sortNodes = (arr) => {
+      arr.sort((a, b) => {
+        const aArch = a.name.startsWith("_") ? 1 : 0;
+        const bArch = b.name.startsWith("_") ? 1 : 0;
+        if (aArch !== bArch) return aArch - bArch;
+        return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+      });
+    };
+    const build = (folder) => {
+      const children = [];
+      for (const ch of folder.children || []) {
+        if (!(ch instanceof TFolder)) continue;
+        if (!ch.name || ch.name.startsWith(".")) continue;
+        children.push({
+          name: ch.name,
+          path: ch.path,
+          children: build(ch),
+        });
+      }
+      sortNodes(children);
+      return children;
+    };
+    return build(root);
+  }
+
+  isFolderScopePath(rawPath) {
+    if (!rawPath) return false;
+    if (rawPath.endsWith("/")) return true;
+    const f = this.app.vault.getAbstractFileByPath(rawPath);
+    return f instanceof TFolder;
+  }
+
+  async openCurrentFileSearch() {
+    const path = this.getActiveMarkdownPath();
+    if (!path) {
+      new Notice("当前没有打开的 Markdown 文档");
+      return;
+    }
+    this.openSearchAndApply((input) => this.applyCurrentFileScope(input, true));
+  }
+
+  async openCurrentFolderSearch() {
+    const folder = this.getActiveFolderPath();
+    if (!folder) {
+      new Notice("当前文档位于库根目录，请点击「按文件夹」选择目标文件夹");
+      return;
+    }
+    this.openSearchAndApply((input) => this.applyFolderScope(input, folder));
+  }
+
+  openSearchAndApply(applyFn) {
+    const cmds = this.app.commands;
+    if (cmds && cmds.commands && cmds.commands["float-search:search-obsidian-globally"]) {
+      cmds.executeCommandById("float-search:search-obsidian-globally");
+    } else if (cmds && cmds.commands && cmds.commands["global-search:open"]) {
+      cmds.executeCommandById("global-search:open");
+    }
+    window.setTimeout(() => {
+      this.scanSearchControls();
+      const input =
+        document.querySelector(".float-search-modal .search-input-container input") ||
+        document.querySelector('.workspace-leaf-content[data-type="search"] .search-input-container input');
+      if (input) {
+        applyFn(input);
+        input.focus();
+        const len = input.value.length;
+        try {
+          input.setSelectionRange(len, len);
+        } catch (_) {}
+      }
+    }, 150);
+  }
+
+  /* ======================== Top Scope & Render Controls ======================== */
+
+  scanSearchControls() {
+    const containers = document.querySelectorAll(
+      '.float-search-modal .search-input-container, .workspace-leaf-content[data-type="search"] .search-input-container'
+    );
+    containers.forEach((ctn) => this.mountControlsForSearchContainer(ctn));
+  }
+
+  mountControlsForSearchContainer(inputCtn) {
+    const input = inputCtn.querySelector('input[type="search"], input');
+    if (!input) return;
+
+    const searchRow = inputCtn.closest(".search-row") || inputCtn.parentElement;
+    if (!searchRow || !searchRow.parentElement) return;
+
+    const parent = searchRow.parentElement;
+    let bar = parent.querySelector(":scope > .srs-controls-bar");
+    if (bar) {
+      this.syncScopeButtonState(bar, input);
+      return;
+    }
+
+    bar = document.createElement("div");
+    bar.className = "srs-controls-bar";
+
+    const scopeBtn = document.createElement("button");
+    scopeBtn.type = "button";
+    scopeBtn.className = "srs-pill-btn srs-scope-btn";
+    scopeBtn.innerHTML = '<span>仅本文档</span><span class="srs-pill-sub"></span>';
+    scopeBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.closeFolderPopover();
+      const m = (input.value || "").match(PATH_PREFIX_RE);
+      const isFileScoped = Boolean(m && !this.isFolderScopePath(m[1]));
+      this.applyCurrentFileScope(input, !isFileScoped);
+      this.syncScopeButtonState(bar, input);
+      input.focus();
+    });
+
+    const folderBtn = document.createElement("button");
+    folderBtn.type = "button";
+    folderBtn.className = "srs-pill-btn srs-folder-btn";
+    folderBtn.innerHTML =
+      '<span>按文件夹</span><span class="srs-pill-sub"></span><span class="srs-pill-caret">▾</span><span class="srs-pill-clear" title="清除文件夹限定">×</span>';
+    const clearSpan = folderBtn.querySelector(".srs-pill-clear");
+    if (clearSpan) {
+      clearSpan.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeFolderPopover();
+        this.applyFolderScope(input, "");
+        this.syncScopeButtonState(bar, input);
+        input.focus();
+      });
+    }
+    folderBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (this.folderPopoverEl && this.folderPopoverEl._anchorBtn === folderBtn) {
+        this.closeFolderPopover();
+        input.focus();
+        return;
+      }
+      this.openFolderPopover(folderBtn, bar, input);
+    });
+
+    const renderBtn = document.createElement("button");
+    renderBtn.type = "button";
+    renderBtn.className = "srs-pill-btn srs-render-btn";
+    renderBtn.textContent = "当场渲染";
+    renderBtn.title = "开关搜索结果 Markdown 实时渲染";
+    renderBtn.classList.toggle("is-active", this.renderEnabled);
+    renderBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.closeFolderPopover();
+      this.renderEnabled = !this.renderEnabled;
+      this.saveBoolPref("srs_render_enabled", this.renderEnabled);
+      document.querySelectorAll(".srs-render-btn").forEach((b) => {
+        b.classList.toggle("is-active", this.renderEnabled);
+      });
+      if (this.renderEnabled) {
+        this.scanAllMatches();
+      } else {
+        this.restoreAllMatches();
+      }
+    });
+
+    bar.appendChild(scopeBtn);
+    bar.appendChild(folderBtn);
+    bar.appendChild(renderBtn);
+    searchRow.insertAdjacentElement("afterend", bar);
+
+    if (!input.dataset.srsBound) {
+      input.dataset.srsBound = "1";
+      let histTimer = 0;
+      input.addEventListener("input", () => {
+        this.syncScopeButtonState(bar, input);
+        this.suppressFloatSearchNativeSuggest();
+        window.clearTimeout(histTimer);
+        const val = input.value || "";
+        histTimer = window.setTimeout(() => {
+          this.recordSearchHistory(val);
+        }, 900);
+      });
+      input.addEventListener("focus", () => {
+        this.suppressFloatSearchNativeSuggest();
+        window.setTimeout(() => this.suppressFloatSearchNativeSuggest(), 30);
+      });
+      input.addEventListener("click", () => {
+        this.suppressFloatSearchNativeSuggest();
+      });
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          window.clearTimeout(histTimer);
+          this.recordSearchHistory(input.value || "");
+        }
+      });
+    }
+
+    this.syncScopeButtonState(bar, input);
+  }
+
+  closeFolderPopover() {
+    if (this.folderPopoverCleanup) {
+      this.folderPopoverCleanup();
+      this.folderPopoverCleanup = null;
+    }
+    if (this.folderPopoverEl) {
+      this.folderPopoverEl.remove();
+      this.folderPopoverEl = null;
+    }
+  }
+
+  openFolderPopover(anchorBtn, bar, input) {
+    this.closeFolderPopover();
+
+    const pop = document.createElement("div");
+    pop.className = "srs-folder-popover srs-folder-popover-split";
+    pop._anchorBtn = anchorBtn;
+
+    const stopBubble = (ev) => {
+      ev.stopPropagation();
+    };
+    pop.addEventListener("mousedown", stopBubble);
+    pop.addEventListener("pointerdown", stopBubble);
+    pop.addEventListener("click", stopBubble);
+
+    const leftPane = document.createElement("div");
+    leftPane.className = "srs-popover-left";
+
+    const rightPane = document.createElement("div");
+    rightPane.className = "srs-popover-right";
+
+    const filterInput = document.createElement("input");
+    filterInput.type = "text";
+    filterInput.className = "srs-folder-filter";
+    filterInput.placeholder = "筛选文件夹（如：正畸学）…";
+
+    const listEl = document.createElement("div");
+    listEl.className = "srs-folder-tree";
+
+    rightPane.appendChild(filterInput);
+    rightPane.appendChild(listEl);
+    pop.appendChild(leftPane);
+    pop.appendChild(rightPane);
+    document.body.appendChild(pop);
+    this.folderPopoverEl = pop;
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const popW = Math.min(560, window.innerWidth - 24);
+    const modalEl = anchorBtn.closest(".float-search-modal");
+    let left = rect.left;
+    if (modalEl) {
+      const mRect = modalEl.getBoundingClientRect();
+      left = Math.max(12, Math.min(mRect.left + 12, window.innerWidth - popW - 12));
+    } else {
+      left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+    }
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    pop.style.width = `${popW}px`;
+    pop.style.left = `${left}px`;
+    if (spaceBelow >= 260 || spaceBelow >= rect.top) {
+      pop.style.top = `${rect.bottom + 4}px`;
+      pop.style.maxHeight = `${Math.max(240, Math.min(440, spaceBelow))}px`;
+    } else {
+      pop.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+      pop.style.maxHeight = `${Math.max(240, Math.min(440, rect.top - 12))}px`;
+    }
+
+    const tree = this.getVaultFolderTree();
+    const validFolderSet = new Set();
+    const collectPaths = (nodes) => {
+      for (const n of nodes) {
+        validFolderSet.add(n.path);
+        if (n.children?.length) collectPaths(n.children);
+      }
+    };
+    collectPaths(tree);
+
+    const currentFolder = this.getActiveFolderPath();
+    const m = (input.value || "").match(PATH_PREFIX_RE);
+    const activeFolder = m && this.isFolderScopePath(m[1]) ? m[1].replace(/\/+$/, "") : "";
+    const expandedSet = this.loadExpandedFolders();
+
+    const expandAncestors = (folderPath) => {
+      if (!folderPath) return;
+      const parts = folderPath.split("/");
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        expandedSet.add(acc);
+      }
+    };
+    expandAncestors(activeFolder);
+    expandAncestors(currentFolder);
+
+    let focusedIdx = -1;
+    let currentItems = [];
+
+    const selectFolder = (folderPath) => {
+      this.closeFolderPopover();
+      this.applyFolderScope(input, folderPath);
+      this.syncScopeButtonState(bar, input);
+      input.focus();
+      const len = input.value.length;
+      try {
+        input.setSelectionRange(len, len);
+      } catch (_) {}
+    };
+
+    const applyHistoryQuery = (query) => {
+      this.closeFolderPopover();
+      const qm = String(query || "").match(PATH_PREFIX_RE);
+      if (qm && this.isFolderScopePath(qm[1])) {
+        this.saveRecentFolder(qm[1]);
+      }
+      this.setInputValueAndTrigger(input, query);
+      this.syncScopeButtonState(bar, input);
+      input.focus();
+      const len = input.value.length;
+      try {
+        input.setSelectionRange(len, len);
+      } catch (_) {}
+    };
+
+    const FOLDER_ICON_SVG =
+      '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.2a1 1 0 0 1 1-1h3l1.3 1.5h4.7a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg>';
+    const HISTORY_ICON_SVG =
+      '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.1 1.3"/></svg>';
+
+    const renderLeftPane = () => {
+      leftPane.empty();
+
+      const recentFolders = this.loadRecentFolders().filter((p) => validFolderSet.has(p));
+      const folderSec = document.createElement("div");
+      folderSec.className = "srs-left-section";
+
+      const folderHdr = document.createElement("div");
+      folderHdr.className = "srs-left-header";
+      const folderTitle = document.createElement("span");
+      folderTitle.textContent = "最近搜索的文件夹";
+      folderHdr.appendChild(folderTitle);
+      if (recentFolders.length) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "srs-left-clear-btn";
+        clearBtn.textContent = "清空";
+        clearBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.clearRecentFolders();
+          renderLeftPane();
+        });
+        folderHdr.appendChild(clearBtn);
+      }
+      folderSec.appendChild(folderHdr);
+
+      const folderList = document.createElement("div");
+      folderList.className = "srs-left-list";
+
+      if (currentFolder && validFolderSet.has(currentFolder) && recentFolders[0] !== currentFolder) {
+        const curLeaf = currentFolder.split("/").pop() || currentFolder;
+        const curRow = document.createElement("div");
+        curRow.className = "srs-left-item srs-left-folder-item";
+        if (activeFolder === currentFolder) curRow.classList.add("is-selected");
+        curRow.title = currentFolder;
+        curRow.innerHTML = `<span class="srs-left-icon">${FOLDER_ICON_SVG}</span>`;
+        const meta = document.createElement("div");
+        meta.className = "srs-left-meta";
+        const nameEl = document.createElement("div");
+        nameEl.className = "srs-left-name";
+        nameEl.textContent = curLeaf;
+        meta.appendChild(nameEl);
+        if (currentFolder.includes("/")) {
+          const subEl = document.createElement("div");
+          subEl.className = "srs-left-sub";
+          subEl.textContent = currentFolder;
+          meta.appendChild(subEl);
+        }
+        curRow.appendChild(meta);
+        const badge = document.createElement("span");
+        badge.className = "srs-tree-badge";
+        badge.textContent = "当前";
+        curRow.appendChild(badge);
+        curRow.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectFolder(currentFolder);
+        });
+        folderList.appendChild(curRow);
+      }
+
+      if (recentFolders.length) {
+        for (const fp of recentFolders) {
+          const leaf = fp.split("/").pop() || fp;
+          const row = document.createElement("div");
+          row.className = "srs-left-item srs-left-folder-item";
+          if (activeFolder === fp) row.classList.add("is-selected");
+          row.title = fp;
+          row.innerHTML = `<span class="srs-left-icon">${FOLDER_ICON_SVG}</span>`;
+          const meta = document.createElement("div");
+          meta.className = "srs-left-meta";
+          const nameEl = document.createElement("div");
+          nameEl.className = "srs-left-name";
+          nameEl.textContent = leaf;
+          meta.appendChild(nameEl);
+          if (fp.includes("/")) {
+            const subEl = document.createElement("div");
+            subEl.className = "srs-left-sub";
+            subEl.textContent = fp;
+            meta.appendChild(subEl);
+          }
+          row.appendChild(meta);
+
+          if (fp === currentFolder) {
+            const badge = document.createElement("span");
+            badge.className = "srs-tree-badge";
+            badge.textContent = "当前";
+            row.appendChild(badge);
+          }
+
+          const delBtn = document.createElement("span");
+          delBtn.className = "srs-left-del";
+          delBtn.textContent = "×";
+          delBtn.title = "移除此项";
+          delBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.removeRecentFolder(fp);
+            renderLeftPane();
+          });
+          row.appendChild(delBtn);
+
+          row.addEventListener("click", (ev) => {
+            if (ev.target instanceof Element && ev.target.closest(".srs-left-del")) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            selectFolder(fp);
+          });
+          folderList.appendChild(row);
+        }
+      } else if (!currentFolder || !validFolderSet.has(currentFolder)) {
+        const empty = document.createElement("div");
+        empty.className = "srs-left-empty";
+        empty.textContent = "从右侧目录选择后会自动记录";
+        folderList.appendChild(empty);
+      }
+      folderSec.appendChild(folderList);
+      leftPane.appendChild(folderSec);
+
+      const historyList = this.loadMergedSearchHistory();
+      const histSec = document.createElement("div");
+      histSec.className = "srs-left-section srs-left-history-section";
+
+      const histHdr = document.createElement("div");
+      histHdr.className = "srs-left-header";
+      const histTitle = document.createElement("span");
+      histTitle.textContent = "搜索历史";
+      histHdr.appendChild(histTitle);
+      if (historyList.length) {
+        const clearHistBtn = document.createElement("button");
+        clearHistBtn.type = "button";
+        clearHistBtn.className = "srs-left-clear-btn";
+        clearHistBtn.textContent = "清空";
+        clearHistBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.clearSearchHistory();
+          renderLeftPane();
+        });
+        histHdr.appendChild(clearHistBtn);
+      }
+      histSec.appendChild(histHdr);
+
+      const histBox = document.createElement("div");
+      histBox.className = "srs-left-list";
+      if (historyList.length) {
+        for (const hq of historyList) {
+          const row = document.createElement("div");
+          row.className = "srs-left-item srs-left-history-item";
+          row.title = hq;
+          row.innerHTML = `<span class="srs-left-icon">${HISTORY_ICON_SVG}</span>`;
+
+          const meta = document.createElement("div");
+          meta.className = "srs-left-meta";
+          const pm = hq.match(PATH_PREFIX_RE);
+          if (pm) {
+            const scopeRaw = pm[1].replace(/\/+$/, "");
+            const scopeLeaf = scopeRaw.split("/").pop().replace(/\.md$/i, "") || scopeRaw;
+            const kw = hq.replace(PATH_PREFIX_RE, "").trim();
+            const kwEl = document.createElement("div");
+            kwEl.className = "srs-left-name";
+            kwEl.textContent = kw || scopeLeaf;
+            meta.appendChild(kwEl);
+            const subEl = document.createElement("div");
+            subEl.className = "srs-left-sub";
+            subEl.textContent = this.isFolderScopePath(pm[1]) ? `目录 · ${scopeLeaf}` : `文档 · ${scopeLeaf}`;
+            meta.appendChild(subEl);
+          } else {
+            const kwEl = document.createElement("div");
+            kwEl.className = "srs-left-name";
+            kwEl.textContent = hq;
+            meta.appendChild(kwEl);
+          }
+          row.appendChild(meta);
+
+          const delBtn = document.createElement("span");
+          delBtn.className = "srs-left-del";
+          delBtn.textContent = "×";
+          delBtn.title = "删除此条记录";
+          delBtn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.removeSearchHistoryItem(hq);
+            renderLeftPane();
+          });
+          row.appendChild(delBtn);
+
+          row.addEventListener("click", (ev) => {
+            if (ev.target instanceof Element && ev.target.closest(".srs-left-del")) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            applyHistoryQuery(hq);
+          });
+          histBox.appendChild(row);
+        }
+      } else {
+        const empty = document.createElement("div");
+        empty.className = "srs-left-empty";
+        empty.textContent = "暂无搜索历史";
+        histBox.appendChild(empty);
+      }
+      histSec.appendChild(histBox);
+      leftPane.appendChild(histSec);
+    };
+
+    const filterTree = (nodes, q) => {
+      if (!q) return nodes;
+      const res = [];
+      for (const node of nodes) {
+        const filteredChildren = filterTree(node.children, q);
+        const selfHit = node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q);
+        if (selfHit || filteredChildren.length > 0) {
+          res.push({
+            name: node.name,
+            path: node.path,
+            children: selfHit && filteredChildren.length === 0 ? node.children : filteredChildren,
+            forceExpand: filteredChildren.length > 0,
+          });
+        }
+      }
+      return res;
+    };
+
+    const CHEVRON_SVG =
+      '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';
+
+    const renderTree = (preserveFocusPath = "") => {
+      const q = filterInput.value.trim().toLowerCase();
+      const scrollTop = listEl.scrollTop;
+      listEl.empty();
+      currentItems = [];
+
+      if (activeFolder && !q) {
+        const clearRow = document.createElement("div");
+        clearRow.className = "srs-tree-row srs-tree-clear";
+        clearRow.textContent = "× 清除文件夹限定（恢复全库）";
+        clearRow.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectFolder("");
+        });
+        listEl.appendChild(clearRow);
+        currentItems.push({ el: clearRow, value: "", hasChildren: false });
+      }
+
+      const visibleTree = filterTree(tree, q);
+      if (!visibleTree.length) {
+        const empty = document.createElement("div");
+        empty.className = "srs-folder-empty";
+        empty.textContent = q ? "未找到匹配的文件夹" : "库内暂无文件夹";
+        listEl.appendChild(empty);
+        return;
+      }
+
+      const renderNodes = (nodes, container) => {
+        for (const node of nodes) {
+          const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+          const isExpanded = hasChildren && (Boolean(node.forceExpand) || expandedSet.has(node.path));
+
+          const itemWrap = document.createElement("div");
+          itemWrap.className = "srs-tree-node";
+
+          const row = document.createElement("div");
+          row.className = "srs-tree-row";
+          if (activeFolder === node.path) row.classList.add("is-selected");
+          row.title = node.path;
+
+          const toggleEl = document.createElement("span");
+          toggleEl.className = "srs-tree-toggle";
+          if (hasChildren) {
+            toggleEl.innerHTML = CHEVRON_SVG;
+            if (isExpanded) toggleEl.classList.add("is-expanded");
+            toggleEl.title = isExpanded ? "收起子文件夹" : "展开子文件夹";
+            toggleEl.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (expandedSet.has(node.path)) {
+                expandedSet.delete(node.path);
+              } else {
+                expandedSet.add(node.path);
+              }
+              this.saveExpandedFolders(expandedSet);
+              renderTree(node.path);
+            });
+          } else {
+            toggleEl.classList.add("is-leaf");
+          }
+
+          const labelEl = document.createElement("span");
+          labelEl.className = "srs-tree-label";
+          labelEl.textContent = node.name;
+          labelEl.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            selectFolder(node.path);
+          });
+
+          row.addEventListener("click", (ev) => {
+            if (ev.target instanceof Element && ev.target.closest(".srs-tree-toggle")) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            selectFolder(node.path);
+          });
+
+          row.appendChild(toggleEl);
+          row.appendChild(labelEl);
+
+          if (currentFolder === node.path) {
+            const badge = document.createElement("span");
+            badge.className = "srs-tree-badge";
+            badge.textContent = "当前";
+            row.appendChild(badge);
+          }
+
+          itemWrap.appendChild(row);
+          currentItems.push({ el: row, value: node.path, hasChildren, isExpanded });
+
+          if (hasChildren && isExpanded) {
+            const childBox = document.createElement("div");
+            childBox.className = "srs-tree-children";
+            renderNodes(node.children, childBox);
+            itemWrap.appendChild(childBox);
+          }
+
+          container.appendChild(itemWrap);
+        }
+      };
+
+      renderNodes(visibleTree, listEl);
+      listEl.scrollTop = scrollTop;
+
+      if (preserveFocusPath) {
+        const idx = currentItems.findIndex((it) => it.value === preserveFocusPath);
+        focusedIdx = idx >= 0 ? idx : (currentItems.length ? 0 : -1);
+      } else if (activeFolder) {
+        const idx = currentItems.findIndex((it) => it.value === activeFolder);
+        focusedIdx = idx >= 0 ? idx : (currentItems.length ? 0 : -1);
+      } else {
+        focusedIdx = currentItems.length ? 0 : -1;
+      }
+      if (focusedIdx >= 0 && currentItems[focusedIdx]) {
+        currentItems[focusedIdx].el.classList.add("is-focused");
+      }
+    };
+
+    renderLeftPane();
+
+    const moveFocus = (delta) => {
+      if (!currentItems.length) return;
+      if (focusedIdx >= 0) currentItems[focusedIdx]?.el.classList.remove("is-focused");
+      focusedIdx = (focusedIdx + delta + currentItems.length) % currentItems.length;
+      const cur = currentItems[focusedIdx];
+      cur.el.classList.add("is-focused");
+      cur.el.scrollIntoView({ block: "nearest" });
+    };
+
+    filterInput.addEventListener("input", () => renderTree());
+    filterInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        moveFocus(1);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        moveFocus(-1);
+      } else if (ev.key === "ArrowRight") {
+        const cur = currentItems[focusedIdx];
+        if (cur && cur.hasChildren && !cur.isExpanded && filterInput.selectionStart === filterInput.value.length) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          expandedSet.add(cur.value);
+          this.saveExpandedFolders(expandedSet);
+          renderTree(cur.value);
+        }
+      } else if (ev.key === "ArrowLeft") {
+        const cur = currentItems[focusedIdx];
+        if (cur && cur.hasChildren && cur.isExpanded && filterInput.selectionStart === 0) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          expandedSet.delete(cur.value);
+          this.saveExpandedFolders(expandedSet);
+          renderTree(cur.value);
+        }
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (focusedIdx >= 0 && currentItems[focusedIdx]) {
+          selectFolder(currentItems[focusedIdx].value);
+        }
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeFolderPopover();
+        input.focus();
+      }
+    });
+
+    const onOutsidePointerDown = (ev) => {
+      if (!(ev.target instanceof Node)) return;
+      if (pop.contains(ev.target) || anchorBtn.contains(ev.target)) return;
+      this.closeFolderPopover();
+    };
+    const onResizeOrScroll = (ev) => {
+      if (ev.target instanceof Node && pop.contains(ev.target)) return;
+      this.closeFolderPopover();
+    };
+    window.addEventListener("pointerdown", onOutsidePointerDown, true);
+    window.addEventListener("resize", onResizeOrScroll);
+    this.folderPopoverCleanup = () => {
+      window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+      window.removeEventListener("resize", onResizeOrScroll);
+    };
+
+    renderTree();
+    window.requestAnimationFrame(() => filterInput.focus());
+  }
+
+  applyCurrentFileScope(input, enable) {
+    const raw = input.value || "";
+    const stripped = raw.replace(PATH_PREFIX_RE, "");
+    if (enable) {
+      const path = this.getActiveMarkdownPath();
+      if (!path) {
+        new Notice("当前没有打开的 Markdown 文档");
+        return;
+      }
+      const next = `path:"${path}" ${stripped}`;
+      this.setInputValueAndTrigger(input, next);
+    } else {
+      this.setInputValueAndTrigger(input, stripped);
+    }
+  }
+
+  applyFolderScope(input, folderPath) {
+    const raw = input.value || "";
+    const stripped = raw.replace(PATH_PREFIX_RE, "");
+    const clean = String(folderPath || "").replace(/\/+$/, "");
+    if (clean) {
+      this.saveRecentFolder(clean);
+      const next = `path:"${clean}/" ${stripped}`;
+      this.setInputValueAndTrigger(input, next);
+    } else {
+      this.setInputValueAndTrigger(input, stripped);
+    }
+  }
+
+  setInputValueAndTrigger(input, value) {
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+    if (proto && proto.set) {
+      proto.set.call(input, value);
+    } else {
+      input.value = value;
+    }
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  syncAllScopeButtons() {
+    document.querySelectorAll(".srs-controls-bar").forEach((bar) => {
+      const parent = bar.parentElement;
+      const input = parent && parent.querySelector(".search-input-container input");
+      if (input) this.syncScopeButtonState(bar, input);
+    });
+  }
+
+  syncScopeButtonState(bar, input) {
+    const scopeBtn = bar.querySelector(".srs-scope-btn");
+    const folderBtn = bar.querySelector(".srs-folder-btn");
+    const m = (input.value || "").match(PATH_PREFIX_RE);
+    const isFolder = Boolean(m && this.isFolderScopePath(m[1]));
+    const isFile = Boolean(m && !isFolder);
+
+    if (scopeBtn) {
+      const sub = scopeBtn.querySelector(".srs-pill-sub");
+      if (isFile) {
+        const scopedPath = m[1];
+        const baseName = scopedPath.split("/").pop().replace(/\.md$/i, "");
+        scopeBtn.classList.add("is-active");
+        scopeBtn.title = `当前仅搜索：${scopedPath}（点击切换回全库）`;
+        if (sub) sub.textContent = `· ${baseName}`;
+      } else {
+        const curPath = this.getActiveMarkdownPath();
+        const curName = curPath ? curPath.split("/").pop().replace(/\.md$/i, "") : "";
+        scopeBtn.classList.remove("is-active");
+        scopeBtn.title = curName
+          ? `点击仅在当前文档《${curName}》中搜索（保留上下文）`
+          : "点击仅在当前文档中搜索";
+        if (sub) sub.textContent = "";
+      }
+    }
+
+    if (folderBtn) {
+      const sub = folderBtn.querySelector(".srs-pill-sub");
+      if (isFolder) {
+        const cleanFolder = m[1].replace(/\/+$/, "");
+        const leaf = cleanFolder.split("/").pop() || cleanFolder;
+        folderBtn.classList.add("is-active");
+        folderBtn.title = `当前仅搜索文件夹：${cleanFolder}（点击切换文件夹，点 × 恢复全库）`;
+        if (sub) sub.textContent = `· ${leaf}`;
+      } else {
+        folderBtn.classList.remove("is-active");
+        folderBtn.title = "点击选择任意文件夹（如某科目目录）限定搜索范围";
+        if (sub) sub.textContent = "";
+      }
+    }
+  }
+
+  /* ======================== Live Markdown Rendering ======================== */
+
+  scanAllMatches() {
+    if (!this.renderEnabled) return;
+    const matches = document.querySelectorAll(
+      '.float-search-modal .search-result-file-match, .workspace-leaf-content[data-type="search"] .search-result-file-match'
+    );
+    matches.forEach((el) => this.enqueueMatch(el));
+  }
+
+  enqueueMatch(matchEl) {
+    if (!this.renderEnabled || !(matchEl instanceof HTMLElement)) return;
+    if (
+      !matchEl.closest(".float-search-modal") &&
+      !matchEl.closest('.workspace-leaf-content[data-type="search"]')
+    ) {
+      return;
+    }
+    if (this.intersectionObs) {
+      this.intersectionObs.observe(matchEl);
+    } else {
+      this.scheduleMatchRender(matchEl);
+    }
+  }
+
+  scheduleMatchRender(matchEl) {
+    this.pendingMatches.add(matchEl);
+    if (!this.renderRaf) {
+      this.renderRaf = window.requestAnimationFrame(() => {
+        this.renderRaf = 0;
+        const batch = Array.from(this.pendingMatches);
+        this.pendingMatches.clear();
+        for (const el of batch) {
+          if (el.isConnected) {
+            void this.renderSingleMatch(el);
+          }
+        }
+      });
+    }
+  }
+
+  extractRawAndTerms(matchEl) {
+    let raw = "";
+    const terms = new Set();
+
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        raw += node.nodeValue || "";
+        return;
+      }
+      if (!(node instanceof HTMLElement)) return;
+      if (
+        node.classList.contains("srs-rendered") ||
+        node.classList.contains("search-result-file-match-tweak") ||
+        node.classList.contains("search-result-file-match-replace-btn") ||
+        node.classList.contains("search-result-file-match-destination-file")
+      ) {
+        return;
+      }
+      if (node.classList.contains("search-result-file-matched-text")) {
+        const t = (node.textContent || "").trim();
+        if (t) terms.add(t);
+      }
+      for (const child of node.childNodes) {
+        walk(child);
+      }
+    };
+
+    for (const child of matchEl.childNodes) {
+      walk(child);
+    }
+    return { raw, terms: Array.from(terms) };
+  }
+
+  getSourcePathForMatch(matchEl) {
+    const resultBlock = matchEl.closest(".search-result");
+    if (!resultBlock) return "";
+    const titleEl = resultBlock.querySelector(".search-result-file-title .tree-item-inner");
+    const title = titleEl ? (titleEl.textContent || "").trim() : "";
+    if (!title) return "";
+    const f = this.app.metadataCache.getFirstLinkpathDest(title, "");
+    return f ? f.path : "";
+  }
+
+  splitIntoBlocks(raw) {
+    const lines = raw.split(/\r?\n/);
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      // Drop gogoga-table metadata comment lines so they never pollute search previews
+      if (GGT_META_RE.test(lines[i])) {
+        i++;
+        continue;
+      }
+
+      if (isPipeTableLine(lines[i])) {
+        const tableLines = [];
+        while (i < lines.length) {
+          if (GGT_META_RE.test(lines[i])) {
+            i++;
+            continue;
+          }
+          if (!isPipeTableLine(lines[i])) break;
+          tableLines.push(lines[i]);
+          i++;
+        }
+        blocks.push({ type: "table", lines: tableLines });
+      } else {
+        const mdLines = [];
+        while (i < lines.length && !isPipeTableLine(lines[i])) {
+          if (!GGT_META_RE.test(lines[i])) {
+            mdLines.push(lines[i].replace(/\[\[([^\]]+)\\\|([^\]]+)\]\]/g, "[[$1|$2]]"));
+          }
+          i++;
+        }
+        const text = mdLines.join("\n").trim();
+        if (text) {
+          blocks.push({ type: "markdown", text });
+        }
+      }
+    }
+
+    return blocks;
+  }
+
+  buildStaticTable(tableLines) {
+    const parsedRows = tableLines.map(splitTableCells);
+    if (!parsedRows.length) return null;
+
+    const hasHeader = tableLines.length >= 2 && TABLE_SEP_RE.test(tableLines[1].trim());
+    const headerRow = hasHeader ? parsedRows[0] : null;
+    const bodyRows = hasHeader ? parsedRows.slice(2) : parsedRows;
+    const allRows = headerRow ? [headerRow, ...bodyRows] : bodyRows;
+    const maxCols = Math.max(1, ...allRows.map((r) => r.length));
+
+    const wrap = document.createElement("div");
+    wrap.className = "srs-table-wrap";
+
+    const table = document.createElement("table");
+    table.className = "srs-plain-table";
+
+    if (headerRow) {
+      const thead = document.createElement("thead");
+      const tr = document.createElement("tr");
+      for (let c = 0; c < maxCols; c++) {
+        const th = document.createElement("th");
+        renderInlineMarkdownTo(th, headerRow[c] || "");
+        tr.appendChild(th);
+      }
+      thead.appendChild(tr);
+      table.appendChild(thead);
+    }
+
+    if (bodyRows.length) {
+      const tbody = document.createElement("tbody");
+      for (const row of bodyRows) {
+        const tr = document.createElement("tr");
+        for (let c = 0; c < maxCols; c++) {
+          const td = document.createElement("td");
+          renderInlineMarkdownTo(td, row[c] || "");
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+    }
+
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  async renderSingleMatch(matchEl) {
+    if (!this.renderEnabled || !matchEl.isConnected) return;
+
+    const { raw, terms } = this.extractRawAndTerms(matchEl);
+    if (!raw.trim()) return;
+
+    const sig = raw + "\u0000" + terms.join("|");
+    if (matchEl.dataset.srsSig === sig && matchEl.querySelector(":scope > .srs-rendered")) {
+      return;
+    }
+    matchEl.dataset.srsSig = sig;
+
+    let rawWrap = matchEl.querySelector(":scope > .srs-raw-hidden");
+    if (!rawWrap) {
+      rawWrap = document.createElement("span");
+      rawWrap.className = "srs-raw-hidden";
+      matchEl.insertBefore(rawWrap, matchEl.firstChild);
+    }
+
+    const children = Array.from(matchEl.childNodes);
+    for (const child of children) {
+      if (child === rawWrap) continue;
+      if (
+        child instanceof HTMLElement &&
+        (child.classList.contains("srs-rendered") ||
+          child.classList.contains("search-result-file-match-tweak") ||
+          child.classList.contains("search-result-file-match-replace-btn") ||
+          child.classList.contains("search-result-file-match-destination-file"))
+      ) {
+        continue;
+      }
+      rawWrap.appendChild(child);
+    }
+
+    let renderBox = matchEl.querySelector(":scope > .srs-rendered");
+    if (!renderBox) {
+      renderBox = document.createElement("div");
+      renderBox.className = "srs-rendered";
+      matchEl.insertBefore(renderBox, rawWrap.nextSibling);
+    }
+    renderBox.empty();
+    matchEl.classList.add("srs-has-render");
+
+    const blocks = this.splitIntoBlocks(raw);
+    const sourcePath = this.getSourcePathForMatch(matchEl);
+
+    try {
+      for (const blk of blocks) {
+        if (blk.type === "table") {
+          // Pure static HTML table — completely bypasses gogoga-table post-processor!
+          const tableWrap = this.buildStaticTable(blk.lines);
+          if (tableWrap) renderBox.appendChild(tableWrap);
+        } else {
+          const seg = document.createElement("div");
+          seg.className = "srs-md-seg markdown-rendered";
+          renderBox.appendChild(seg);
+          // Strip any raw <table> tags in non-table chunks so gogoga-table never hijacks them
+          const safeText = blk.text.replace(/<\/?table\b[^>]*>/gi, "");
+          await MarkdownRenderer.render(this.app, safeText, seg, sourcePath, this.renderComp);
+        }
+      }
+
+      if (terms.length > 0) {
+        this.highlightTermsInElement(renderBox, terms);
+      }
+    } catch (_) {
+      matchEl.classList.remove("srs-has-render");
+      renderBox.remove();
+    }
+  }
+
+  highlightTermsInElement(rootEl, terms) {
+    const escaped = terms
+      .filter((t) => t && t.length > 0)
+      .sort((a, b) => b.length - a.length)
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    if (!escaped.length) return;
+
+    const regex = new RegExp(`(${escaped.join("|")})`, "gi");
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        if (p.closest("script, style, .srs-match-hl")) return NodeFilter.FILTER_REJECT;
+        return node.nodeValue && regex.test(node.nodeValue)
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
+    });
+
+    const textNodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) {
+      textNodes.push(cur);
+    }
+
+    for (const node of textNodes) {
+      const text = node.nodeValue || "";
+      regex.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let lastIdx = 0;
+      let m;
+      while ((m = regex.exec(text)) !== null) {
+        if (m.index > lastIdx) {
+          frag.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+        }
+        const mark = document.createElement("mark");
+        mark.className = "srs-match-hl";
+        mark.textContent = m[0];
+        frag.appendChild(mark);
+        lastIdx = m.index + m[0].length;
+        if (m[0].length === 0) break;
+      }
+      if (lastIdx < text.length) {
+        frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+      }
+      if (node.parentNode) {
+        node.parentNode.replaceChild(frag, node);
+      }
+    }
+  }
+
+  restoreAllMatches() {
+    document.querySelectorAll(".search-result-file-match.srs-has-render").forEach((matchEl) => {
+      const rawWrap = matchEl.querySelector(":scope > .srs-raw-hidden");
+      const renderBox = matchEl.querySelector(":scope > .srs-rendered");
+      if (rawWrap) {
+        while (rawWrap.firstChild) {
+          matchEl.insertBefore(rawWrap.firstChild, rawWrap);
+        }
+        rawWrap.remove();
+      }
+      if (renderBox) renderBox.remove();
+      matchEl.classList.remove("srs-has-render");
+      delete matchEl.dataset.srsSig;
+    });
+  }
+
+  /* ======================== Jump Precision Calibration ======================== */
+
+  normalizeCompact(text) {
+    return String(text || "")
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<\/?[a-z][^>]*>/gi, "")
+      .replace(/\[\[([^\]|\\]+)(?:\\?\|([^\]]+))?\]\]/g, (_, t, a) => (a ? a : t))
+      .replace(/\\([\\|*_~`\[\]])/g, "$1")
+      .replace(/^\s*\.\.\.\s*|\s*\.\.\.\s*$/g, "")
+      .replace(/[*_~`=]/g, "")
+      .replace(/\s+/g, "")
+      .toLowerCase();
+  }
+
+  buildJumpPayload(matchEl) {
+    if (!(matchEl instanceof HTMLElement)) return null;
+    const sourcePath = this.getSourcePathForMatch(matchEl);
+    if (!sourcePath) return null;
+    const { raw, terms } = this.extractRawAndTerms(matchEl);
+    if (!raw || !raw.trim()) return null;
+
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !GGT_META_RE.test(l) && !TABLE_SEP_RE.test(l));
+    if (!lines.length) return null;
+
+    const normTerms = terms
+      .map((t) => this.normalizeCompact(t))
+      .filter((t) => t.length > 0);
+
+    let targetRawLine =
+      lines.find((l) => {
+        const n = this.normalizeCompact(l);
+        return normTerms.some((nt) => n.includes(nt));
+      }) || lines[0];
+
+    const isTable = isPipeTableLine(targetRawLine);
+    const cellAnchors = [];
+    if (isTable) {
+      for (const cell of splitTableCells(targetRawLine)) {
+        const nc = this.normalizeCompact(cell);
+        if (nc.length >= 2) cellAnchors.push(nc);
+      }
+    }
+
+    let primaryCell = "";
+    if (cellAnchors.length) {
+      primaryCell =
+        cellAnchors.find((c) => normTerms.some((nt) => c.includes(nt))) ||
+        cellAnchors[0];
+    }
+
+    const lineAnchor = this.normalizeCompact(
+      isTable ? cellAnchors.join("") : targetRawLine
+    );
+
+    return {
+      sourcePath,
+      raw,
+      terms,
+      normTerms,
+      isTable,
+      cellAnchors,
+      primaryCell,
+      lineAnchor,
+    };
+  }
+
+  handleSearchMatchClick(ev) {
+    if (ev.button !== 0) return;
+    if (ev.metaKey || ev.ctrlKey) return;
+    const target = ev.target;
+    if (!(target instanceof Element)) return;
+    if (
+      target.closest(
+        ".tree-item-icon, .search-result-hover-button, .collapse-icon, .search-result-file-match-tweak, .search-result-file-match-replace-btn"
+      )
+    ) {
+      return;
+    }
+    const matchEl = target.closest(".search-result-file-match");
+    if (!matchEl) return;
+    const inFloat = Boolean(matchEl.closest(".float-search-modal"));
+    const inSidebar = Boolean(
+      matchEl.closest('.workspace-leaf-content[data-type="search"]')
+    );
+    if (!inFloat && !inSidebar) return;
+
+    // When Float Search preview pane is open and Alt is not held, clicking only previews.
+    if (
+      inFloat &&
+      matchEl.closest(".float-search-modal.float-search-width") &&
+      !ev.altKey
+    ) {
+      return;
+    }
+
+    const payload = this.buildJumpPayload(matchEl);
+    if (payload) {
+      this.scheduleJumpCalibration(payload);
+    }
+  }
+
+  handleSearchMatchKeydown(ev) {
+    if (ev.key !== "Enter") return;
+    if (ev.isComposing || ev.metaKey || ev.ctrlKey) return;
+    const target = ev.target;
+    if (!(target instanceof Element)) return;
+    const modal = target.closest(".float-search-modal");
+    if (!modal) return;
+    const focusedMatch =
+      modal.querySelector(".search-result-file-match.is-active") ||
+      modal.querySelector(".search-result-file-match.is-focused");
+    if (!focusedMatch) return;
+    const payload = this.buildJumpPayload(focusedMatch);
+    if (payload) {
+      this.scheduleJumpCalibration(payload);
+    }
+  }
+
+  cancelActiveJump() {
+    this.activeJumpToken++;
+    if (this.activeJumpCleanup) {
+      this.activeJumpCleanup();
+      this.activeJumpCleanup = null;
+    }
+  }
+
+  findBestLineIndex(fileLines, payload) {
+    let bestIdx = -1;
+    let bestScore = -1;
+    const { normTerms, isTable, cellAnchors, lineAnchor } = payload;
+
+    for (let i = 0; i < fileLines.length; i++) {
+      const rawLine = fileLines[i];
+      if (!rawLine || GGT_META_RE.test(rawLine) || TABLE_SEP_RE.test(rawLine)) {
+        continue;
+      }
+      const lineNorm = this.normalizeCompact(rawLine);
+      if (!lineNorm) continue;
+
+      let score = 0;
+      let matchedTerm = false;
+      for (const nt of normTerms) {
+        if (lineNorm.includes(nt)) {
+          matchedTerm = true;
+          score += 20;
+        }
+      }
+      if (!matchedTerm && normTerms.length > 0) continue;
+
+      if (isTable && isPipeTableLine(rawLine)) {
+        score += 10;
+        for (const ca of cellAnchors) {
+          if (ca.length >= 2 && lineNorm.includes(ca)) {
+            score += Math.min(30, ca.length * 2);
+          }
+        }
+      }
+
+      if (lineAnchor && lineAnchor.length >= 4) {
+        if (lineNorm.includes(lineAnchor)) {
+          score += 120;
+        } else if (lineAnchor.includes(lineNorm) && lineNorm.length >= 6) {
+          score += 90;
+        } else {
+          const midLen = Math.min(24, lineAnchor.length);
+          const mid = lineAnchor.slice(0, midLen);
+          if (mid.length >= 4 && lineNorm.includes(mid)) score += 45;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  findBestDomMatch(rootEl, payload, isTable) {
+    const selectors = isTable
+      ? ".ggt-table td, .ggt-table th, .ggt-cell, table td, table th"
+      : "li, p, blockquote, h1, h2, h3, h4, h5, h6, .ggt-table td, .ggt-table th, table td, table th";
+    const nodes = rootEl.querySelectorAll(selectors);
+    let bestEl = null;
+    let bestScore = -1;
+    const { normTerms, cellAnchors, primaryCell, lineAnchor } = payload;
+
+    for (const el of nodes) {
+      const txt = this.normalizeCompact(el.textContent || "");
+      if (!txt) continue;
+      let termHit = false;
+      let score = 0;
+      for (const nt of normTerms) {
+        if (txt.includes(nt)) {
+          termHit = true;
+          score += 20;
+        }
+      }
+      if (!termHit && normTerms.length > 0) continue;
+
+      if (primaryCell && txt.includes(primaryCell)) {
+        score += 60;
+      } else if (primaryCell && primaryCell.includes(txt) && txt.length >= 4) {
+        score += 40;
+      }
+
+      if (lineAnchor && txt.includes(lineAnchor)) {
+        score += 100;
+      }
+
+      if (isTable && cellAnchors.length > 1) {
+        const tr = el.closest("tr, .ggt-row");
+        if (tr) {
+          const rowTxt = this.normalizeCompact(tr.textContent || "");
+          for (const ca of cellAnchors) {
+            if (ca.length >= 2 && rowTxt.includes(ca)) {
+              score += Math.min(25, ca.length * 2);
+            }
+          }
+        }
+      }
+
+      if (score > 0) {
+        score -= Math.min(10, Math.floor(txt.length / 80));
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+    return bestEl;
+  }
+
+  flashElement(el) {
+    if (!(el instanceof HTMLElement)) return;
+    el.classList.remove("srs-jump-flash");
+    void el.offsetWidth;
+    el.classList.add("srs-jump-flash");
+    window.setTimeout(() => {
+      el.classList.remove("srs-jump-flash");
+    }, 1600);
+  }
+
+  scheduleJumpCalibration(payload) {
+    this.cancelActiveJump();
+    const token = this.activeJumpToken;
+    const timers = [];
+    let userCancelled = false;
+    let flashed = false;
+
+    const cancelOnUser = () => {
+      userCancelled = true;
+      this.cancelActiveJump();
+    };
+
+    const cleanup = () => {
+      for (const id of timers) window.clearTimeout(id);
+      window.removeEventListener("wheel", cancelOnUser, true);
+      window.removeEventListener("pointerdown", cancelOnUser, true);
+      window.removeEventListener("keydown", cancelOnUser, true);
+    };
+
+    this.activeJumpCleanup = cleanup;
+    window.addEventListener("wheel", cancelOnUser, { capture: true, passive: true });
+    window.addEventListener("pointerdown", cancelOnUser, { capture: true, passive: true });
+    window.addEventListener("keydown", cancelOnUser, { capture: true, passive: true });
+
+    const runTick = async (isFirstTick) => {
+      if (userCancelled || token !== this.activeJumpToken) return;
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!view || !view.file || view.file.path !== payload.sourcePath) return;
+
+      const mode = view.getMode ? view.getMode() : "source";
+      let fullText = "";
+      try {
+        if (view.editor && mode !== "preview") {
+          fullText = view.editor.getValue();
+        } else {
+          fullText = await this.app.vault.cachedRead(view.file);
+        }
+      } catch (_) {
+        return;
+      }
+      if (userCancelled || token !== this.activeJumpToken) return;
+
+      const fileLines = fullText.split(/\r?\n/);
+      const targetLine = this.findBestLineIndex(fileLines, payload);
+      if (targetLine < 0) return;
+
+      const rawLineText = fileLines[targetLine] || "";
+      const isTableLine = payload.isTable || isPipeTableLine(rawLineText);
+
+      if (mode === "preview") {
+        if (isFirstTick && view.previewMode && typeof view.previewMode.applyScroll === "function") {
+          view.previewMode.applyScroll(targetLine);
+        }
+        const previewRoot = view.containerEl.querySelector(".markdown-preview-view") || view.containerEl;
+        const el = this.findBestDomMatch(previewRoot, payload, isTableLine);
+        if (el) {
+          el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+          if (!flashed) {
+            flashed = true;
+            this.flashElement(el);
+          }
+        }
+        return;
+      }
+
+      const editor = view.editor;
+      if (!editor) return;
+
+      if (isTableLine) {
+        const from = { line: targetLine, ch: 0 };
+        editor.scrollIntoView({ from, to: from }, true);
+        const el = this.findBestDomMatch(view.containerEl, payload, true);
+        if (el) {
+          el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+          if (!flashed) {
+            flashed = true;
+            const row = el.closest("tr, .ggt-row") || el;
+            this.flashElement(row);
+          }
+        }
+      } else {
+        let ch = 0;
+        const lineLower = rawLineText.toLowerCase();
+        for (const t of payload.terms) {
+          const idx = lineLower.indexOf(String(t || "").toLowerCase());
+          if (idx >= 0) {
+            ch = idx;
+            break;
+          }
+        }
+        const from = { line: targetLine, ch };
+        const to = {
+          line: targetLine,
+          ch: Math.min(rawLineText.length, ch + (payload.terms[0]?.length || 0)),
+        };
+        editor.scrollIntoView({ from, to }, true);
+        if (isFirstTick && !flashed) {
+          flashed = true;
+          const cm = editor.cm;
+          if (cm) {
+            try {
+              const offset = editor.posToOffset(from);
+              cm.dispatch({ selection: { anchor: offset } });
+            } catch (_) {}
+          }
+        }
+      }
+    };
+
+    for (const delay of [70, 200, 420, 680]) {
+      const isFirst = delay === 70;
+      timers.push(window.setTimeout(() => void runTick(isFirst), delay));
+    }
+  }
+}
+
+module.exports = SearchRenderAndScopePlugin;

@@ -1,0 +1,9 @@
+.ggt .ggt-content mark,
+.ggt-content mark {
+  color: inherit;
+  background-color: var(--text-highlight-bg);
+  border-radius: 2px;
+  padding: 0 2px;
+  border-bottom: none !important;
+  text-decoration: none !important;
+}

@@ -1,0 +1,21 @@
+/* 强制使用思源宋体，覆盖主题的字体设置（兼容 Mac / iPad / iPhone） */
+
+body {
+  --font-text: "Source Han Serif SC", "思源宋体", "Songti SC", serif !important;
+  --font-text-override: "Source Han Serif SC", "思源宋体", "Songti SC", serif !important;
+  --font-interface-theme: "Avenir Next", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif !important;
+  --font-interface-override: "Avenir Next", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif !important;
+}
+
+/* 编辑视图 */
+.markdown-source-view,
+.cm-s-obsidian,
+.cm-content {
+  font-family: "Source Han Serif SC", "思源宋体", "Songti SC", serif !important;
+}
+
+/* 阅读视图 */
+.markdown-reading-view,
+.markdown-preview-view {
+  font-family: "Source Han Serif SC", "思源宋体", "Songti SC", serif !important;
+}

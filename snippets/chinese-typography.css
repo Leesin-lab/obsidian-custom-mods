@@ -1,0 +1,161 @@
+/* @settings
+name: 中文精读排版调节
+id: cn-study-typography
+settings:
+  - id: cn-line-height
+    title: 正文行距（line-height）
+    description: 中文长笔记推荐 1.75–1.85（默认 1.8）
+    type: variable-number-slider
+    default: 1.8
+    min: 1.4
+    max: 2.4
+    step: 0.05
+  - id: cn-letter-spacing
+    title: 正文字间距（letter-spacing）
+    description: 中文推荐 0.02–0.04 em（默认 0.03）
+    type: variable-number-slider
+    default: 0.03
+    min: 0
+    max: 0.12
+    step: 0.005
+    format: em
+  - id: cn-p-spacing
+    title: 段落间距（p-spacing）
+    description: 段落之间的呼吸感（默认 0.65 em）
+    type: variable-number-slider
+    default: 0.65
+    min: 0.2
+    max: 1.8
+    step: 0.05
+    format: em
+  - id: cn-heading-top
+    title: 标题上间距（阅读模式）
+    description: 覆盖 Minimal 主题默认 2em 大空档（默认 1.1 em）
+    type: variable-number-slider
+    default: 1.1
+    min: 0.4
+    max: 2.2
+    step: 0.1
+    format: em
+  - id: cn-heading-bottom
+    title: 标题下间距（阅读模式）
+    description: 控制标题与下方正文/列表之间的空档（默认 0.35 em）
+    type: variable-number-slider
+    default: 0.35
+    min: 0
+    max: 1.2
+    step: 0.05
+    format: em
+  - id: cn-block-spacing
+    title: 列表块上下间距（阅读模式）
+    description: 覆盖 Minimal 主题默认 1.75rem 块间距（默认 0.45 em）
+    type: variable-number-slider
+    default: 0.45
+    min: 0
+    max: 1.5
+    step: 0.05
+    format: em
+  - id: cn-list-spacing
+    title: 列表项间距（list-spacing）
+    description: 适配 4 空格嵌套列表的垂直间距（默认 0.25 em）
+    type: variable-number-slider
+    default: 0.25
+    min: 0
+    max: 0.8
+    step: 0.05
+    format: em
+  - id: cn-table-pad
+    title: 表格单元格内边距
+    description: 让对比表更疏朗易读（默认 8 px）
+    type: variable-number-slider
+    default: 8
+    min: 4
+    max: 14
+    step: 1
+    format: px
+*/
+
+:root {
+  --cn-line-height: 1.8;
+  --cn-letter-spacing: 0.03em;
+  --cn-p-spacing: 0.65em;
+  --cn-heading-top: 1.1em;
+  --cn-heading-bottom: 0.35em;
+  --cn-block-spacing: 0.45em;
+  --cn-list-spacing: 0.25em;
+  --cn-table-pad: 8px;
+}
+
+/* 同时作用于编辑模式（实时预览）与阅读模式 */
+.markdown-source-view.mod-cm6 .cm-scroller,
+.markdown-preview-view {
+  --line-height-normal: var(--cn-line-height);
+  --p-spacing: var(--cn-p-spacing);
+  --heading-spacing: var(--cn-heading-top);
+  line-height: var(--cn-line-height);
+  letter-spacing: var(--cn-letter-spacing);
+}
+
+/* 阅读模式：收紧标题上下间距，保留一二级标题适度层级感 */
+.markdown-preview-view :is(h1, h2) {
+  margin-block-start: calc(var(--cn-heading-top) * 1.25);
+  margin-block-end: var(--cn-heading-bottom);
+}
+
+.markdown-preview-view :is(h3, h4, h5, h6) {
+  margin-block-start: var(--cn-heading-top);
+  margin-block-end: var(--cn-heading-bottom);
+}
+
+/* 段落间距 */
+.markdown-preview-view p {
+  margin-block-start: var(--cn-p-spacing);
+  margin-block-end: var(--cn-p-spacing);
+}
+
+/* 阅读模式：收紧顶层列表块上下间距，消除 Minimal 默认 1.75rem 大空档 */
+.markdown-preview-view .el-ul > ul,
+.markdown-preview-view .el-ol > ol {
+  margin-block-start: var(--cn-block-spacing);
+  margin-block-end: var(--cn-block-spacing);
+}
+
+.markdown-preview-view :is(ul, ol) :is(ul, ol) {
+  margin-block-start: 0.15em;
+  margin-block-end: 0.15em;
+}
+
+/* 阅读模式：紧跟在标题后的首段/首列表不再叠加额外上边距 */
+.markdown-preview-view :is(.el-h1, .el-h2, .el-h3, .el-h4, .el-h5, .el-h6) + .el-p > p,
+.markdown-preview-view :is(.el-h1, .el-h2, .el-h3, .el-h4, .el-h5, .el-h6) + .el-ul > ul,
+.markdown-preview-view :is(.el-h1, .el-h2, .el-h3, .el-h4, .el-h5, .el-h6) + .el-ol > ol {
+  margin-block-start: 0.15em;
+}
+
+/* 多级列表项间距，保持嵌套层次清晰 */
+.markdown-preview-view li {
+  margin-top: var(--cn-list-spacing);
+  margin-bottom: var(--cn-list-spacing);
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line {
+  padding-top: calc(var(--cn-list-spacing) * 0.4);
+  padding-bottom: calc(var(--cn-list-spacing) * 0.4);
+}
+
+/* 表格内边距优化（不改变代码块字间距） */
+.markdown-preview-view table td,
+.markdown-preview-view table th,
+.markdown-source-view.mod-cm6 table td,
+.markdown-source-view.mod-cm6 table th {
+  padding: var(--cn-table-pad) calc(var(--cn-table-pad) + 4px);
+  line-height: calc(var(--cn-line-height) - 0.15);
+}
+
+/* 代码块与行内代码保持紧凑等宽，不受中文字间距影响 */
+.markdown-preview-view code,
+.markdown-preview-view pre,
+.markdown-source-view.mod-cm6 .cm-inline-code,
+.markdown-source-view.mod-cm6 .HyperMD-codeblock {
+  letter-spacing: normal;
+}

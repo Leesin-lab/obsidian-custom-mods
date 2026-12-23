@@ -1,0 +1,9 @@
+{
+  "id": "vault-font-loader",
+  "name": "Vault Font Loader",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Load fonts from vault Fonts/ directory via native resource URLs for iPad/iPhone & desktop.",
+  "author": "Local Setup",
+  "isDesktopOnly": false
+}

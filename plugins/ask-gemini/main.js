@@ -1,0 +1,3836 @@
+const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, setIcon, Menu } = require("obsidian");
+const { execFile } = require("child_process");
+const http = require("http");
+const crypto = require("crypto");
+const path = require("path");
+const fs = require("fs");
+
+const GEMINI_HOST = "gemini." + "google." + "com";
+const GEMINI_APP_URL = "https://" + GEMINI_HOST + "/app";
+
+const DEFAULT_SETTINGS = {
+  targetKeyword: "",
+  includeContext: true,
+  autoSubmit: false,
+  defaultSuffix: "",
+  preferredHost: "chrome",
+  savedChats: [],
+  omniAutoSaveEnabled: true,
+  omniAutoSaveEndpoint: "http://127.0.0.1:18765/save"
+};
+
+function escapeAppleScriptString(str) {
+  return String(str || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+}
+
+function toBase64Utf8(str) {
+  return Buffer.from(String(str || ""), "utf8").toString("base64");
+}
+
+async function writeSystemClipboard(text) {
+  try {
+    const electron = require("electron");
+    if (electron && electron.clipboard && typeof electron.clipboard.writeText === "function") {
+      electron.clipboard.writeText(String(text || ""));
+      return true;
+    }
+  } catch (e) {}
+  try {
+    if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(String(text || ""));
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+function cleanGeminiTitle(title, url) {
+  let t = String(title || "").trim();
+  t = t.replace(/\s*[-–—|]\s*Google\s+Gemini\s*$/i, "").trim();
+  t = t.replace(/^Google\s+Gemini\s*[-–—|]?\s*/i, "").trim();
+  if (!t || /^Gemini$/i.test(t)) {
+    const m = String(url || "").match(/\/app\/([a-zA-Z0-9_-]+)/);
+    return m ? `Gemini 对话 (${m[1].slice(0, 6)})` : "Gemini 新对话";
+  }
+  return t;
+}
+
+function extractAppFragment(rawUrl) {
+  const raw = String(rawUrl || "").trim();
+  if (!raw) return "";
+  const idx = raw.indexOf("/app/");
+  if (idx !== -1) {
+    return raw.slice(idx).split(/[?#\s]/)[0];
+  }
+  return raw;
+}
+
+class AskGeminiPlugin extends Plugin {
+  async onload() {
+    await this.loadSettings();
+    this.cachedChromeTabs = [];
+    this.omniSuggestCards = new Map();
+    this.omniTabControllers = new Map();
+    this.lastOmniSelection = null;
+    this.dismissedOmniKey = "";
+    this.omniSuggestTimer = null;
+    this.omniPollInterval = null;
+    this.omniAutoSaveInterval = null;
+    this.omniSyncDebounceTimer = null;
+    this.omniBoundWebviews = new WeakSet();
+    this.externalSaverDownUntil = 0;
+    this.omniAutoSaving = false;
+    this.omniSavedFingerprints = new Map();
+
+    this.addCommand({
+      id: "send-selection",
+      name: "问 Gemini：带上下文发送到当前对话",
+      callback: () => {
+        void this.sendSelection({ mode: "current", suffix: this.settings.defaultSuffix });
+      }
+    });
+
+    this.addCommand({
+      id: "send-selection-new",
+      name: "问 Gemini：新建对话并发送",
+      callback: () => {
+        void this.sendSelection({ mode: "new", suffix: this.settings.defaultSuffix });
+      }
+    });
+
+    this.addCommand({
+      id: "send-to-omnichat",
+      name: "问 Gemini：填入侧栏 OmniChat 输入框",
+      callback: () => {
+        void this.sendToOmniChat({ autoSubmit: false, suffix: this.settings.defaultSuffix });
+      }
+    });
+
+    this.addCommand({
+      id: "sync-omnichat-history",
+      name: "问 Gemini：立即保存当前 OmniChat 对话到记录文档",
+      callback: () => {
+        void this.syncOmniChatHistory({ manual: true });
+      }
+    });
+
+    this.addCommand({
+      id: "backfill-omnichat-history",
+      name: "问 Gemini：自动滚到顶全量补齐当前 OmniChat 历史",
+      callback: () => {
+        void this.backfillOmniChatHistory();
+      }
+    });
+
+    this.addCommand({
+      id: "exclude-current-omnichat",
+      name: "问 Gemini：将当前 OmniChat 对话加入同步排除名单",
+      callback: () => {
+        void this.excludeCurrentOmniChat();
+      }
+    });
+
+    this.addCommand({
+      id: "omnichat-new-tab",
+      name: "问 Gemini：OmniChat 新建标签页",
+      callback: () => {
+        this.openNewOmniTab();
+      }
+    });
+
+    this.addCommand({
+      id: "omnichat-close-tab",
+      name: "问 Gemini：OmniChat 关闭当前标签页",
+      callback: () => {
+        this.closeActiveOmniTab();
+      }
+    });
+
+    this.addCommand({
+      id: "send-explain",
+      name: "问 Gemini：讲底层机制",
+      callback: () => {
+        void this.sendSelection({
+          mode: "current",
+          suffix: "请从底层机制讲清楚这段，不用复述教材原文。"
+        });
+      }
+    });
+
+    this.addCommand({
+      id: "send-compare",
+      name: "问 Gemini：和易混概念对比",
+      callback: () => {
+        void this.sendSelection({
+          mode: "current",
+          suffix: "把这段和最容易混淆的概念做个对比，指出核心鉴别点。"
+        });
+      }
+    });
+
+    this.registerDomEvent(document, "contextmenu", () => {
+      void this.listChromeGeminiTabs().catch(() => {});
+    }, { capture: true });
+
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, editor) => {
+        const sel = editor && editor.getSelection ? this.stripInlineStyleHtml(editor.getSelection()) : "";
+        if (!sel) return;
+        const fromCursor = editor.getCursor ? editor.getCursor("from") : null;
+        const toCursor = editor.getCursor ? editor.getCursor("to") : null;
+        const captured = {
+          text: sel,
+          line: fromCursor ? fromCursor.line : null,
+          endLine: toCursor ? toCursor.line : (fromCursor ? fromCursor.line : null),
+          source: "editor"
+        };
+        menu.addSeparator();
+        menu.addItem((item) => {
+          item.setTitle("问 Gemini").setIcon("lucide-sparkles");
+          if (typeof item.setSubmenu === "function") {
+            const sub = item.setSubmenu();
+            this.populateMenuWithTargets(sub, captured);
+          } else {
+            item.onClick(() => {
+              void this.sendSelection({ mode: "current", suffix: this.settings.defaultSuffix, captured });
+            });
+          }
+        });
+      })
+    );
+
+    this.addSettingTab(new AskGeminiSettingTab(this.app, this));
+    const syncBridge = () => {
+      try {
+        const bridge = this.app?.plugins?.plugins?.["mobile-ink-reading-bridge"];
+        if (bridge && typeof bridge.syncAllLiveAnnotationToolbars === "function") {
+          bridge.syncAllLiveAnnotationToolbars();
+        }
+      } catch (e) {}
+    };
+    syncBridge();
+    this.geminiScrollGuardUntil = new Map();
+    this.geminiViewScrollCache = new WeakMap();
+    this.setupGeminiScrollGuard();
+    this.setupOmniChatSuggestDock();
+    this.setupOmniChatAutoSave();
+    this.app.workspace.onLayoutReady(() => {
+      syncBridge();
+      window.setTimeout(syncBridge, 400);
+      this.syncOmniSuggestDocks();
+      void this.listChromeGeminiTabs().catch(() => {});
+    });
+  }
+
+  onunload() {
+    if (this.omniSuggestTimer !== null) {
+      window.clearTimeout(this.omniSuggestTimer);
+      this.omniSuggestTimer = null;
+    }
+    if (this.omniPollInterval !== null) {
+      window.clearInterval(this.omniPollInterval);
+      this.omniPollInterval = null;
+    }
+    if (this.omniAutoSaveInterval !== null) {
+      window.clearInterval(this.omniAutoSaveInterval);
+      this.omniAutoSaveInterval = null;
+    }
+    if (this.omniSyncDebounceTimer !== null) {
+      window.clearTimeout(this.omniSyncDebounceTimer);
+      this.omniSyncDebounceTimer = null;
+    }
+    if (this.omniTabControllers) {
+      for (const ctrl of this.omniTabControllers.values()) {
+        this.destroyOmniTabController(ctrl);
+      }
+      this.omniTabControllers.clear();
+    }
+    if (this.omniSuggestCards) {
+      for (const entry of this.omniSuggestCards.values()) {
+        if (entry.resizeObserver) entry.resizeObserver.disconnect();
+        entry.card.remove();
+        if (entry.headerToggle) entry.headerToggle.remove();
+      }
+      this.omniSuggestCards.clear();
+    }
+    document.querySelectorAll(".ag-omni-suggest-card, .ag-oc-header-toggle, .ag-oc-tabbar").forEach((el) => el.remove());
+    document.querySelectorAll(".ai-chat-view .vc-header.is-oc-open").forEach((el) => el.classList.remove("is-oc-open"));
+  }
+
+  populateMenuWithTargets(sub, captured = null) {
+    sub.addItem((it) => {
+      it.setTitle("填入侧栏 OmniChat")
+        .setIcon("lucide-panel-right")
+        .onClick(() => {
+          void this.sendToOmniChat({ autoSubmit: false, suffix: this.settings.defaultSuffix, captured });
+        });
+    });
+    sub.addItem((it) => {
+      it.setTitle("发送到当前对话")
+        .setIcon("lucide-send")
+        .onClick(() => {
+          void this.sendSelection({ mode: "current", suffix: this.settings.defaultSuffix, captured });
+        });
+    });
+    sub.addItem((it) => {
+      it.setTitle("新建对话并发送")
+        .setIcon("lucide-plus-circle")
+        .onClick(() => {
+          void this.sendSelection({ mode: "new", suffix: this.settings.defaultSuffix, captured });
+        });
+    });
+
+    const openTabs = Array.isArray(this.cachedChromeTabs) ? this.cachedChromeTabs : [];
+    if (openTabs.length > 0) {
+      sub.addSeparator();
+      for (const tab of openTabs.slice(0, 10)) {
+        sub.addItem((it) => {
+          const label = tab.title.length > 26 ? tab.title.slice(0, 26) + "…" : tab.title;
+          const stPrefix = tab.status === "approval" ? "🚩 待审批 · " : (tab.status === "busy" ? "🟠 占用 · " : (tab.status === "idle" ? "🟢 空闲 · " : "⚪ "));
+          it.setTitle(`${stPrefix}${label}`)
+            .setIcon("lucide-message-square")
+            .onClick(() => {
+              void this.sendSelection({
+                mode: "tab",
+                windowId: tab.windowId,
+                tabIndex: tab.tabIndex,
+                url: tab.url,
+                suffix: this.settings.defaultSuffix
+              });
+            });
+        });
+      }
+    }
+
+    const saved = this.getSavedChats();
+    if (saved.length > 0) {
+      sub.addSeparator();
+      for (const chat of saved) {
+        const frag = extractAppFragment(chat.url);
+        const matchedTab = frag ? openTabs.find((t) => t.url && t.url.includes(frag)) : null;
+        const stPrefix = matchedTab
+          ? (matchedTab.status === "approval" ? "🚩 " : (matchedTab.status === "busy" ? "🟠 " : (matchedTab.status === "idle" ? "🟢 " : "")))
+          : "";
+        sub.addItem((it) => {
+          it.setTitle(`${stPrefix}收藏：${chat.name}`)
+            .setIcon("lucide-bookmark")
+            .onClick(() => {
+              void this.sendSelection({
+                mode: "url",
+                url: chat.url,
+                suffix: this.settings.defaultSuffix
+              });
+            });
+        });
+      }
+    }
+
+    sub.addSeparator();
+    sub.addItem((it) => {
+      it.setTitle("讲底层机制（当前对话）")
+        .setIcon("lucide-lightbulb")
+        .onClick(() => {
+          void this.sendSelection({
+            mode: "current",
+            suffix: "请从底层机制讲清楚这段，不用复述教材原文。",
+            captured
+          });
+        });
+    });
+    sub.addItem((it) => {
+      it.setTitle("和易混概念对比（当前对话）")
+        .setIcon("lucide-git-compare")
+        .onClick(() => {
+          void this.sendSelection({
+            mode: "current",
+            suffix: "把这段和最容易混淆的概念做个对比，指出核心鉴别点。",
+            captured
+          });
+        });
+    });
+  }
+
+  async loadSettings() {
+    const raw = await this.loadData();
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, raw || {});
+    if (!Array.isArray(this.settings.savedChats)) {
+      this.settings.savedChats = [];
+    }
+  }
+
+  async saveSettings() {
+    await this.saveData(this.settings);
+  }
+
+  getSavedChats() {
+    return (this.settings.savedChats || []).filter(
+      (c) => c && typeof c.name === "string" && c.name.trim() && typeof c.url === "string" && c.url.trim()
+    );
+  }
+
+  buildChromeStatusProbeJS() {
+    return "(function(){try{function v(e){if(!e||e.disabled||e.getAttribute('aria-disabled')==='true')return false;var s=getComputedStyle(e);if(!s||s.display==='none'||s.visibility==='hidden'||parseFloat(s.opacity)===0)return false;var r=e.getBoundingClientRect();return r.width>4&&r.height>4;}var aRe=/^(允许|允许一次|仅允许一次|始终允许|批准|同意|确认执行|授权|Allow|Allow once|Always allow|Approve|Approve action|Grant access|Confirm)$/i;var rRe=/^(拒绝|不允许|取消|驳回|Deny|Reject|Decline|Cancel)$/i;var roots=document.querySelectorAll('main,[role=main],[role=dialog],.cdk-overlay-container');for(var i=0;i<roots.length;i++){var bs=roots[i].querySelectorAll('button,[role=button]');for(var j=0;j<bs.length;j++){var b=bs[j];if(!v(b)||b.closest('nav,header,rich-textarea'))continue;var t=(b.innerText||b.textContent||'').trim();var ar=(b.getAttribute('aria-label')||'').trim();if((t&&t.length<=16&&aRe.test(t))||(ar&&ar.length<=24&&aRe.test(ar))){if(/^(确认|Confirm)$/i.test(t||ar)){var box=b.closest('[role=dialog],form,section,mat-card,div');var ok=false;if(box){var sb=box.querySelectorAll('button,[role=button]');for(var k=0;k<sb.length;k++){var st=(sb[k].innerText||sb[k].getAttribute('aria-label')||'').trim();if(v(sb[k])&&rRe.test(st)){ok=true;break;}}}if(!ok)continue;}return 'approval';}}}var stp=document.querySelectorAll('button[aria-label*=停止],button[aria-label*=Stop],button.stop-button,button[data-mat-icon-name=stop],.stop-icon');for(var s=0;s<stp.length;s++){if(v(stp[s]))return 'busy';}var ic=document.querySelectorAll('button mat-icon');for(var m=0;m<ic.length;m++){var it=(ic[m].getAttribute('fonticon')||ic[m].textContent||'').trim().toLowerCase();if((it==='stop'||it==='stop_circle')&&v(ic[m].closest('button')))return 'busy';}var by=document.querySelectorAll('main [aria-busy=true],main mat-progress-bar,main mat-progress-spinner,main [role=progressbar]');for(var q=0;q<by.length;q++){if(v(by[q]))return 'busy';}return 'idle';}catch(e){return 'unknown';}})()";
+  }
+
+  listChromeGeminiTabsFast() {
+    const hostDomain = escapeAppleScriptString(GEMINI_HOST);
+    const script = `
+tell application "System Events"
+  if not (exists process "Google Chrome") then return ""
+end tell
+set outLines to ""
+tell application "Google Chrome"
+  repeat with w in windows
+    set wId to id of w
+    set tIdx to 0
+    repeat with t in tabs of w
+      set tIdx to tIdx + 1
+      set u to URL of t
+      if u contains "${hostDomain}" then
+        set ttl to title of t
+        set outLines to outLines & (wId as text) & (character id 9) & (tIdx as text) & (character id 9) & ttl & (character id 9) & u & (character id 10)
+      end if
+    end repeat
+  end repeat
+end tell
+return outLines
+`;
+    return new Promise((resolve) => {
+      execFile("/usr/bin/osascript", ["-e", script], { timeout: 3000 }, (err, stdout, stderr) => {
+        if (err) {
+          console.error("[ask-gemini] listChromeGeminiTabsFast error:", err, stderr);
+          resolve([]);
+          return;
+        }
+        const lines = String(stdout || "").split(/\r?\n/).filter(Boolean);
+        const tabs = [];
+        for (const line of lines) {
+          const parts = line.split("\t");
+          if (parts.length < 4) continue;
+          const windowId = Number(parts[0]);
+          const tabIndex = Number(parts[1]);
+          const url = parts[parts.length - 1].trim();
+          const rawTitle = parts.slice(2, parts.length - 1).join(" ").trim();
+          if (!Number.isFinite(windowId) || !Number.isFinite(tabIndex) || !url) continue;
+          tabs.push({
+            windowId,
+            tabIndex,
+            status: "unknown",
+            title: cleanGeminiTitle(rawTitle, url),
+            rawTitle,
+            url
+          });
+        }
+        this.cachedChromeTabs = tabs;
+        resolve(tabs);
+      });
+    });
+  }
+
+  probeChromeGeminiStatuses(tabs) {
+    if (!Array.isArray(tabs) || tabs.length === 0) return Promise.resolve(tabs || []);
+    const hostDomain = escapeAppleScriptString(GEMINI_HOST);
+    const probeJS = escapeAppleScriptString(this.buildChromeStatusProbeJS());
+    const script = `
+set outLines to ""
+tell application "Google Chrome"
+  repeat with w in windows
+    set wId to id of w
+    set tabCount to count of tabs of w
+    repeat with tIdx from 1 to tabCount
+      set u to URL of tab tIdx of w
+      if u contains "${hostDomain}" then
+        set st to "unknown"
+        try
+          set rawSt to execute (tab tIdx of w) javascript "${probeJS}"
+          if rawSt is not missing value then
+            set st to (rawSt as text)
+          end if
+        on error errMsg
+          if errMsg contains "JavaScript" or errMsg contains "Apple Events" or errMsg contains "AppleScript" then
+            set st to "js_disabled"
+          else
+            set st to "unknown"
+          end if
+        end try
+        set outLines to outLines & (wId as text) & (character id 9) & (tIdx as text) & (character id 9) & st & (character id 10)
+      end if
+    end repeat
+  end repeat
+end tell
+return outLines
+`;
+    return new Promise((resolve) => {
+      execFile("/usr/bin/osascript", ["-e", script], { timeout: 3500 }, (err, stdout, stderr) => {
+        if (err) {
+          console.error("[ask-gemini] probeChromeGeminiStatuses error:", err, stderr);
+          resolve(tabs);
+          return;
+        }
+        const statusMap = new Map();
+        const lines = String(stdout || "").split(/\r?\n/).filter(Boolean);
+        for (const line of lines) {
+          const parts = line.split("\t");
+          if (parts.length < 3) continue;
+          statusMap.set(`${parts[0]}:${parts[1]}`, (parts[2] || "unknown").trim());
+        }
+        const enriched = tabs.map((tab) => {
+          const st = statusMap.get(`${tab.windowId}:${tab.tabIndex}`) || tab.status || "unknown";
+          return Object.assign({}, tab, { status: st });
+        });
+        this.cachedChromeTabs = enriched;
+        resolve(enriched);
+      });
+    });
+  }
+
+  async listChromeGeminiTabs() {
+    const tabs = await this.listChromeGeminiTabsFast();
+    if (!tabs.length) return tabs;
+    return await this.probeChromeGeminiStatuses(tabs);
+  }
+
+  cleanCellText(el) {
+    if (!el) return "";
+    const content = el.querySelector ? (el.querySelector(".ggt-content") || el) : el;
+    return String(content.innerText || content.textContent || "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/\r\n?/g, "\n")
+      .trim();
+  }
+
+  trimHeaderLabel(str, maxLen = 32) {
+    const s = String(str || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    return s.length > maxLen ? s.slice(0, maxLen) + "…" : s;
+  }
+
+  extractDomHeadingBreadcrumb(view, el) {
+    try {
+      if (!view || !el) return "";
+      const container = view.containerEl?.querySelector?.(".markdown-preview-view") || view.containerEl;
+      if (!container) return "";
+      const headings = Array.from(container.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+      const stack = [];
+      for (const h of headings) {
+        if (h === el || h.contains(el)) break;
+        const pos = h.compareDocumentPosition(el);
+        if ((pos & Node.DOCUMENT_POSITION_FOLLOWING) === 0) break;
+        const level = parseInt(h.tagName.charAt(1), 10);
+        if (!Number.isFinite(level)) continue;
+        const txt = String(h.innerText || h.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+        if (!txt) continue;
+        while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+          stack.pop();
+        }
+        stack.push({ level, heading: txt });
+      }
+      return stack.slice(-3).map((item) => item.heading).join(" > ");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  adjustTableStartLine(linesArray, startLine) {
+    if (!Array.isArray(linesArray) || !Number.isFinite(startLine)) return startLine;
+    for (let offset = 0; offset <= 3; offset++) {
+      const idx = startLine + offset;
+      if (idx < 0 || idx >= linesArray.length) break;
+      if (/^\s*\|/.test(String(linesArray[idx] || ""))) {
+        return idx;
+      }
+    }
+    return startLine;
+  }
+
+  resolveSourceLineFromDom(view, node, ggtRowRange = null) {
+    const empty = { line: null, endLine: null, domBreadcrumb: "" };
+    if (!view || !node) return empty;
+    const el = node.nodeType === 3 ? node.parentElement : (node instanceof Element ? node : null);
+    if (!el) return empty;
+
+    const mapGgtRows = (tableStartLine, maxLine) => {
+      if (!ggtRowRange || !Number.isFinite(ggtRowRange.minR)) {
+        return { line: tableStartLine, endLine: tableStartLine };
+      }
+      const rStart = ggtRowRange.minR;
+      const rEnd = Number.isFinite(ggtRowRange.maxR) ? Math.max(rStart, ggtRowRange.maxR) : rStart;
+      const toMdLine = (r) => (r <= 0 ? tableStartLine : tableStartLine + 1 + r);
+      const l1 = Math.min(maxLine, toMdLine(rStart));
+      const l2 = Math.min(maxLine, toMdLine(rEnd));
+      return { line: l1, endLine: Math.max(l1, l2) };
+    };
+
+    // A. Live Preview / Source Mode via CodeMirror 6 posAtDOM
+    if (view.getMode && view.getMode() === "source") {
+      const cm = view.editor?.cm;
+      if (cm && typeof cm.posAtDOM === "function" && cm.state?.doc) {
+        const candidates = [
+          el.closest?.(".ggt"),
+          el.closest?.(".cm-embed-block, .cm-table-widget"),
+          el,
+          el.closest?.(".cm-line")
+        ].filter(Boolean);
+        const doc = cm.state.doc;
+        const maxLine = Math.max(0, doc.lines - 1);
+        for (const cand of candidates) {
+          try {
+            const pos = cm.posAtDOM(cand);
+            if (typeof pos === "number" && pos >= 0) {
+              const baseLine = doc.lineAt(Math.min(pos, doc.length)).number - 1;
+              if (ggtRowRange) {
+                let tableStart = baseLine;
+                for (let off = 0; off <= 3; off++) {
+                  const ln = baseLine + off + 1;
+                  if (ln > doc.lines) break;
+                  if (/^\s*\|/.test(doc.line(ln).text || "")) {
+                    tableStart = ln - 1;
+                    break;
+                  }
+                }
+                const mapped = mapGgtRows(tableStart, maxLine);
+                return { line: mapped.line, endLine: mapped.endLine, domBreadcrumb: "" };
+              }
+              return { line: baseLine, endLine: baseLine, domBreadcrumb: "" };
+            }
+          } catch (e) {}
+        }
+      }
+    }
+
+    // B. Reading View: check [data-line] or previewMode.renderer.sections
+    const dataLineEl = el.closest?.("[data-line]");
+    if (dataLineEl) {
+      const parsed = parseInt(dataLineEl.getAttribute("data-line") || "", 10);
+      if (Number.isFinite(parsed)) {
+        const rawLines = typeof view.data === "string" ? view.data.split(/\r?\n/) : null;
+        const maxLine = rawLines ? Math.max(0, rawLines.length - 1) : parsed + 200;
+        if (ggtRowRange) {
+          const tableStart = rawLines ? this.adjustTableStartLine(rawLines, parsed) : parsed;
+          const mapped = mapGgtRows(tableStart, maxLine);
+          return { line: mapped.line, endLine: mapped.endLine, domBreadcrumb: "" };
+        }
+        return { line: parsed, endLine: parsed, domBreadcrumb: "" };
+      }
+    }
+
+    const sections = view.previewMode?.renderer?.sections;
+    if (Array.isArray(sections) && sections.length > 0) {
+      for (const sec of sections) {
+        if (sec && sec.el && (sec.el === el || sec.el.contains(el))) {
+          if (typeof sec.lineStart === "number") {
+            const rawLines = typeof view.data === "string" ? view.data.split(/\r?\n/) : null;
+            const maxLine = typeof sec.lineEnd === "number" ? sec.lineEnd : (rawLines ? Math.max(0, rawLines.length - 1) : sec.lineStart + 200);
+            if (ggtRowRange) {
+              const tableStart = rawLines ? this.adjustTableStartLine(rawLines, sec.lineStart) : sec.lineStart;
+              const mapped = mapGgtRows(tableStart, maxLine);
+              return { line: mapped.line, endLine: mapped.endLine, domBreadcrumb: "" };
+            }
+            return { line: sec.lineStart, endLine: sec.lineStart, domBreadcrumb: "" };
+          }
+        }
+      }
+    }
+
+    // C. Fallback: walk DOM headings in Reading View
+    return { line: null, endLine: null, domBreadcrumb: this.extractDomHeadingBreadcrumb(view, el) };
+  }
+
+  extractGgtTableContext(tableEl, selectedCells) {
+    if (!tableEl || !Array.isArray(selectedCells) || selectedCells.length === 0) {
+      return { rawText: "", formattedText: "", minR: 0, maxR: 0 };
+    }
+    const tableRoot = tableEl.closest?.(".ggt-table") || tableEl.querySelector?.(".ggt-table") || tableEl;
+    const allCells = Array.from(tableRoot.querySelectorAll(".ggt-cell"));
+
+    const colHeaders = new Map();
+    const rowHeaders = new Map();
+    for (const cell of allCells) {
+      const r = Number(cell.dataset?.r);
+      const c = Number(cell.dataset?.c);
+      if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+      const txt = this.trimHeaderLabel(this.cleanCellText(cell), 32);
+      if (!txt) continue;
+      if (r === 0) {
+        const span = Math.max(1, Number(cell.colSpan) || 1);
+        for (let k = 0; k < span; k++) {
+          if (!colHeaders.has(c + k)) colHeaders.set(c + k, txt);
+        }
+      }
+      if (c === 0) {
+        const span = Math.max(1, Number(cell.rowSpan) || 1);
+        for (let k = 0; k < span; k++) {
+          if (!rowHeaders.has(r + k)) rowHeaders.set(r + k, txt);
+        }
+      }
+    }
+
+    const rowMap = new Map();
+    let minR = Infinity;
+    let maxR = -Infinity;
+    let hasCol0 = false;
+    let hasRow0 = false;
+    for (const item of selectedCells) {
+      const r = Number(item.r);
+      const c = Number(item.c);
+      const txt = String(item.txt || "").trim();
+      if (!Number.isFinite(r) || !Number.isFinite(c) || !txt) continue;
+      if (r < minR) minR = r;
+      if (r > maxR) maxR = r;
+      if (c === 0) hasCol0 = true;
+      if (r === 0) hasRow0 = true;
+      if (!rowMap.has(r)) rowMap.set(r, []);
+      rowMap.get(r).push({ c, txt });
+    }
+
+    const sortedRows = Array.from(rowMap.entries()).sort((a, b) => a[0] - b[0]);
+    const rawLines = [];
+    const formattedLines = [];
+
+    for (const [r, cols] of sortedRows) {
+      cols.sort((a, b) => a.c - b.c);
+      rawLines.push(cols.map((x) => x.txt).join(" | "));
+      if (r === 0) {
+        formattedLines.push(cols.map((x) => x.txt).join("｜"));
+        continue;
+      }
+      const rowLabel = !hasCol0 ? (rowHeaders.get(r) || "") : "";
+      const cellParts = cols.map((x) => {
+        const colLabel = !hasRow0 ? (colHeaders.get(x.c) || "") : "";
+        if (x.c === 0 && hasCol0 && cols.length > 1) {
+          return x.txt;
+        }
+        if (colLabel && !x.txt.startsWith(colLabel + "：") && !x.txt.startsWith(colLabel + ":")) {
+          return `${colLabel}：${x.txt}`;
+        }
+        return x.txt;
+      });
+      const joined = cellParts.join("｜");
+      if (rowLabel && rowLabel !== cols[0].txt) {
+        formattedLines.push(`${rowLabel}｜${joined}`);
+      } else {
+        formattedLines.push(joined);
+      }
+    }
+
+    return {
+      rawText: rawLines.join("\n"),
+      formattedText: formattedLines.join("\n"),
+      minR: Number.isFinite(minR) ? minR : 0,
+      maxR: Number.isFinite(maxR) ? maxR : 0
+    };
+  }
+
+  stripInlineStyleHtml(text) {
+    return String(text || "")
+      .replace(/<!--\s*gogoga-table:[\s\S]*?-->/gi, "")
+      .replace(/<\/?(?:font|u|mark|span)(?:\s+[^>\n]*)?>/gi, "")
+      .trim();
+  }
+
+  getSelectedTextAndCursorLine() {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+
+    // 1. Active <textarea> / text <input> (covers gogoga-table .ggt-input editing cells)
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === "TEXTAREA" || (activeEl.tagName === "INPUT" && /^(text|search|url|email)$/i.test(activeEl.type || "text")))) {
+      const start = activeEl.selectionStart;
+      const end = activeEl.selectionEnd;
+      if (typeof start === "number" && typeof end === "number" && end > start) {
+        const valSel = this.stripInlineStyleHtml(String(activeEl.value || "").slice(start, end));
+        if (valSel) {
+          const ggtCell = activeEl.closest?.(".ggt-cell");
+          if (ggtCell) {
+            const r = Number(ggtCell.dataset?.r ?? 0);
+            const c = Number(ggtCell.dataset?.c ?? 0);
+            const tableCtx = this.extractGgtTableContext(ggtCell, [{ r, c, txt: valSel }]);
+            const loc = this.resolveSourceLineFromDom(view, ggtCell, { minR: r, maxR: r });
+            return {
+              text: valSel,
+              formattedText: tableCtx.formattedText || valSel,
+              line: loc.line,
+              endLine: loc.endLine,
+              domBreadcrumb: loc.domBreadcrumb,
+              isTable: true,
+              source: "textarea"
+            };
+          }
+          const loc = this.resolveSourceLineFromDom(view, activeEl);
+          return { text: valSel, line: loc.line, endLine: loc.endLine, domBreadcrumb: loc.domBreadcrumb, source: "textarea" };
+        }
+      }
+    }
+
+    // 2. Non-empty CodeMirror editor selection
+    if (view && view.getMode() === "source" && view.editor) {
+      const editorSel = this.stripInlineStyleHtml(view.editor.getSelection());
+      if (editorSel) {
+        const from = view.editor.getCursor("from");
+        const to = view.editor.getCursor("to");
+        return {
+          text: editorSel,
+          line: from ? from.line : null,
+          endLine: to ? to.line : (from ? from.line : null),
+          source: "editor"
+        };
+      }
+    }
+
+    // 3. Browser DOM selection (Reading View, gogoga-table rendered .ggt-content / .ggt-input-cm, etc.)
+    const sel = window.getSelection ? window.getSelection() : null;
+    const domSel = sel ? sel.toString() : "";
+    if (domSel && domSel.trim()) {
+      const trimmed = domSel.trim();
+      const anchorNode = sel?.anchorNode || null;
+      const anchorEl = anchorNode ? (anchorNode.nodeType === 3 ? anchorNode.parentElement : anchorNode) : null;
+      const ggtCell = anchorEl instanceof Element ? anchorEl.closest(".ggt-cell") : null;
+      if (ggtCell) {
+        const r = Number(ggtCell.dataset?.r ?? 0);
+        const c = Number(ggtCell.dataset?.c ?? 0);
+        const tableCtx = this.extractGgtTableContext(ggtCell, [{ r, c, txt: trimmed }]);
+        const loc = this.resolveSourceLineFromDom(view, ggtCell, { minR: r, maxR: r });
+        return {
+          text: trimmed,
+          formattedText: tableCtx.formattedText || trimmed,
+          line: loc.line,
+          endLine: loc.endLine,
+          domBreadcrumb: loc.domBreadcrumb,
+          isTable: true,
+          source: "dom-ggt"
+        };
+      }
+      const loc = this.resolveSourceLineFromDom(view, anchorNode);
+      return {
+        text: trimmed,
+        line: loc.line,
+        endLine: loc.endLine,
+        domBreadcrumb: loc.domBreadcrumb,
+        source: "dom"
+      };
+    }
+
+    // 4. Fallback: gogoga-table selected cell(s) (.ggt-cell.is-selected / .is-in-range) inside active view
+    const root = view?.containerEl || document;
+    const selCells = Array.from(root.querySelectorAll(".ggt-cell.is-selected, .ggt-cell.is-in-range"));
+    if (selCells.length > 0) {
+      const cellItems = [];
+      for (const cell of selCells) {
+        const r = Number(cell.dataset?.r ?? 0);
+        const c = Number(cell.dataset?.c ?? 0);
+        const txt = this.cleanCellText(cell);
+        if (!txt) continue;
+        cellItems.push({ r, c, txt });
+      }
+      if (cellItems.length > 0) {
+        const firstCell = selCells[0];
+        const tableCtx = this.extractGgtTableContext(firstCell, cellItems);
+        const loc = this.resolveSourceLineFromDom(view, firstCell, { minR: tableCtx.minR, maxR: tableCtx.maxR });
+        return {
+          text: tableCtx.rawText,
+          formattedText: tableCtx.formattedText || tableCtx.rawText,
+          line: loc.line,
+          endLine: loc.endLine,
+          domBreadcrumb: loc.domBreadcrumb,
+          isTable: true,
+          source: "ggt-cell"
+        };
+      }
+    }
+
+    return { text: "", line: null, endLine: null, source: "none" };
+  }
+
+  getHeadingBreadcrumb(file, line) {
+    if (!file || line === null || line === undefined) return "";
+    const cache = this.app.metadataCache.getFileCache(file);
+    if (!cache || !Array.isArray(cache.headings) || cache.headings.length === 0) {
+      return "";
+    }
+    const stack = [];
+    for (const h of cache.headings) {
+      if (!h.position || !h.position.start) continue;
+      if (h.position.start.line > line) break;
+      while (stack.length > 0 && stack[stack.length - 1].level >= h.level) {
+        stack.pop();
+      }
+      stack.push({ level: h.level, heading: h.heading.trim() });
+    }
+    return stack
+      .slice(-3)
+      .map((item) => item.heading)
+      .join(" > ");
+  }
+
+  formatLineRangeTag(line, endLine, isTable = false) {
+    let lineStr = "";
+    if (typeof line === "number" && Number.isFinite(line) && line >= 0) {
+      const l1 = line + 1;
+      const l2 = (typeof endLine === "number" && Number.isFinite(endLine) && endLine >= line) ? (endLine + 1) : l1;
+      lineStr = l2 > l1 ? `L${l1}–L${l2}` : `L${l1}`;
+    }
+    if (isTable && lineStr) return `表格，${lineStr}`;
+    if (isTable) return "表格";
+    return lineStr;
+  }
+
+  buildPayload(selectionText, line, suffix, meta = null) {
+    const file = this.app.workspace.getActiveFile();
+    const parts = [];
+    const bodyText = (meta && meta.formattedText) ? String(meta.formattedText) : String(selectionText || "");
+    if (this.settings.includeContext && file) {
+      const breadcrumb = this.getHeadingBreadcrumb(file, line) || (meta && meta.domBreadcrumb) || "";
+      const locTag = this.formatLineRangeTag(line, meta ? meta.endLine : null, !!(meta && meta.isTable));
+      let header = breadcrumb
+        ? `来自《${file.basename}》> ${breadcrumb}`
+        : `来自《${file.basename}》`;
+      if (locTag) {
+        header += `（${locTag}）`;
+      }
+      parts.push(header);
+    }
+    parts.push(`「${bodyText}」`);
+    const cleanSuffix = (suffix || "").trim();
+    if (cleanSuffix) {
+      parts.push(cleanSuffix);
+    }
+    return parts.join("\n");
+  }
+
+  buildChromeInjectJS(payloadB64, autoSubmit, requireHydrated = false) {
+    const submitFlag = autoSubmit ? "true" : "false";
+    const hydrateFlag = requireHydrated ? "true" : "false";
+    return `(function(){
+      try {
+        if (${hydrateFlag}) {
+          if (document.readyState !== "complete") return "NOT_READY";
+          var isExistingChat = /\\/app\\/[a-zA-Z0-9_-]{6,}/.test(location.pathname || "");
+          if (isExistingChat) {
+            var hasHistory = !!document.querySelector('message-content, user-query, model-response, .conversation-container, infinite-scroller');
+            if (!hasHistory) return "NOT_READY";
+          }
+        }
+        var bin = atob("${payloadB64}");
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var text = new TextDecoder("utf-8").decode(bytes);
+        var SEL = 'rich-textarea div.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea';
+        function findEl() { return document.querySelector(SEL); }
+        function insertInto(el) {
+          if (!el) return false;
+          el.click();
+          el.focus();
+          var beforeLen = (el.tagName === "TEXTAREA" ? (el.value || "") : (el.innerText || "")).trim().length;
+          if (el.tagName === "TEXTAREA") {
+            el.value = (el.value ? el.value + "\\n" : "") + text;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            return true;
+          }
+          try {
+            var range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            if (beforeLen > 0) document.execCommand("insertText", false, "\\n");
+            document.execCommand("insertText", false, text);
+          } catch (e) {}
+          if ((el.innerText || "").trim().length > beforeLen) return true;
+          var lines = text.split("\\n");
+          if (beforeLen === 0) el.innerHTML = "";
+          for (var j = 0; j < lines.length; j++) {
+            var p = document.createElement("p");
+            p.textContent = lines[j] || "";
+            el.appendChild(p);
+          }
+          el.classList.remove("ql-blank");
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+          return (el.innerText || "").trim().length > beforeLen;
+        }
+        var el = findEl();
+        if (!el) return "NO_INPUT";
+        if (!insertInto(el)) return "NO_INSERT";
+        if (${hydrateFlag} && !${submitFlag}) {
+          var checks = 0;
+          var reinserted = 0;
+          var guard = setInterval(function(){
+            checks++;
+            if (checks > 12 || reinserted >= 2) { clearInterval(guard); return; }
+            var cur = findEl();
+            if (!cur) return;
+            var curTxt = (cur.tagName === "TEXTAREA" ? (cur.value || "") : (cur.innerText || "")).trim();
+            if (curTxt.length === 0) {
+              if (insertInto(cur)) reinserted++;
+            }
+          }, 400);
+        }
+        if (${submitFlag}) {
+          setTimeout(function(){
+            var cur = findEl() || el;
+            var btn = document.querySelector('button.send-button:not([disabled]), button[aria-label*="发送"]:not([disabled]), button[aria-label*="Send"]:not([disabled]), button[data-mat-icon-name="send"]');
+            if (btn) {
+              btn.click();
+            } else if (cur) {
+              cur.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+            }
+          }, ${hydrateFlag} ? 600 : 180);
+        }
+        return "JS_OK";
+      } catch (err) {
+        return "JS_ERR:" + String(err);
+      }
+    })();`;
+  }
+
+  buildAppleScript({ mode, windowId, tabIndex, targetUrl, targetFragment, payloadB64, autoSubmit, preferredHost }) {
+    const modeStr = escapeAppleScriptString(mode || "current");
+    const frag = escapeAppleScriptString(targetFragment || "");
+    const urlStr = escapeAppleScriptString(targetUrl || GEMINI_APP_URL);
+    const hostDomain = escapeAppleScriptString(GEMINI_HOST);
+    const appPathPrefix = escapeAppleScriptString(GEMINI_HOST + "/app/");
+    const doSubmit = autoSubmit ? "true" : "false";
+    const hostMode = escapeAppleScriptString(preferredHost || "chrome");
+    const winIdNum = Number.isFinite(windowId) ? windowId : -1;
+    const tabIdxNum = Number.isFinite(tabIndex) ? tabIndex : -1;
+    const injectJS = escapeAppleScriptString(this.buildChromeInjectJS(payloadB64, autoSubmit, false));
+    const injectHydratedJS = escapeAppleScriptString(this.buildChromeInjectJS(payloadB64, autoSubmit, true));
+
+    return `
+set sendMode to "${modeStr}"
+set targetWinId to ${winIdNum}
+set targetTabIdx to ${tabIdxNum}
+set targetUrl to "${urlStr}"
+set targetFrag to "${frag}"
+set hostDomain to "${hostDomain}"
+set appPathPrefix to "${appPathPrefix}"
+set autoSubmit to ${doSubmit}
+set hostMode to "${hostMode}"
+set focusedTarget to false
+set targetKind to ""
+set newlyOpened to false
+
+if sendMode is "current" and hostMode is not "chrome" then
+  tell application "System Events"
+    if (exists process "Gemini") then
+      set focusedTarget to true
+      set targetKind to "app"
+    end if
+  end tell
+  if focusedTarget then
+    tell application "Gemini" to activate
+  end if
+end if
+
+if (not focusedTarget) and (sendMode is not "current" or hostMode is not "gemini-app") then
+  tell application "Google Chrome"
+    if sendMode is "new" then
+      if (count of windows) is 0 then
+        set w to make new window
+        set URL of active tab of w to "${escapeAppleScriptString(GEMINI_APP_URL)}"
+      else
+        set w to front window
+        set newTab to make new tab at end of tabs of w with properties {URL:"${escapeAppleScriptString(GEMINI_APP_URL)}"}
+        set active tab index of w to (count of tabs of w)
+      end if
+      set index of w to 1
+      activate
+      set focusedTarget to true
+      set targetKind to "chrome"
+      set newlyOpened to true
+    else if sendMode is "tab" then
+      set foundWin to missing value
+      set foundTabIdx to 0
+      repeat with w in windows
+        if (id of w) is targetWinId then
+          if targetTabIdx > 0 and targetTabIdx <= (count of tabs of w) then
+            set candUrl to URL of tab targetTabIdx of w
+            if candUrl contains hostDomain then
+              set foundWin to w
+              set foundTabIdx to targetTabIdx
+            end if
+          end if
+          exit repeat
+        end if
+      end repeat
+      if foundWin is missing value and targetFrag is not "" then
+        repeat with w in windows
+          set tIdx to 0
+          repeat with t in tabs of w
+            set tIdx to tIdx + 1
+            if (URL of t) contains targetFrag then
+              set foundWin to w
+              set foundTabIdx to tIdx
+              exit repeat
+            end if
+          end repeat
+          if foundWin is not missing value then exit repeat
+        end repeat
+      end if
+      if foundWin is not missing value then
+        set active tab index of foundWin to foundTabIdx
+        set index of foundWin to 1
+        activate
+        set focusedTarget to true
+        set targetKind to "chrome"
+      end if
+    else if sendMode is "url" then
+      set foundWin to missing value
+      set foundTabIdx to 0
+      if targetFrag is not "" then
+        repeat with w in windows
+          set tIdx to 0
+          repeat with t in tabs of w
+            set tIdx to tIdx + 1
+            if (URL of t) contains targetFrag then
+              set foundWin to w
+              set foundTabIdx to tIdx
+              exit repeat
+            end if
+          end repeat
+          if foundWin is not missing value then exit repeat
+        end repeat
+      end if
+      if foundWin is not missing value then
+        set active tab index of foundWin to foundTabIdx
+        set index of foundWin to 1
+        activate
+        set focusedTarget to true
+        set targetKind to "chrome"
+      else
+        if (count of windows) is 0 then
+          set w to make new window
+          set URL of active tab of w to targetUrl
+        else
+          set w to front window
+          set newTab to make new tab at end of tabs of w with properties {URL:targetUrl}
+          set active tab index of w to (count of tabs of w)
+        end if
+        set index of w to 1
+        activate
+        set focusedTarget to true
+        set targetKind to "chrome"
+        set newlyOpened to true
+      end if
+    else
+      set foundWin to missing value
+      set foundTabIdx to 0
+      if targetFrag is not "" then
+        repeat with w in windows
+          set tIdx to 0
+          repeat with t in tabs of w
+            set tIdx to tIdx + 1
+            if (URL of t) contains targetFrag then
+              set foundWin to w
+              set foundTabIdx to tIdx
+              exit repeat
+            end if
+          end repeat
+          if foundWin is not missing value then exit repeat
+        end repeat
+      end if
+      if foundWin is missing value then
+        try
+          if (count of windows) > 0 then
+            set frontTabURL to URL of active tab of front window
+            if frontTabURL contains hostDomain then
+              set foundWin to front window
+              set foundTabIdx to active tab index of front window
+            end if
+          end if
+        end try
+      end if
+      if foundWin is missing value then
+        repeat with w in windows
+          set tIdx to 0
+          repeat with t in tabs of w
+            set tIdx to tIdx + 1
+            if (URL of t) contains appPathPrefix then
+              set foundWin to w
+              set foundTabIdx to tIdx
+              exit repeat
+            end if
+          end repeat
+          if foundWin is not missing value then exit repeat
+        end repeat
+      end if
+      if foundWin is missing value then
+        repeat with w in windows
+          set tIdx to 0
+          repeat with t in tabs of w
+            set tIdx to tIdx + 1
+            if (URL of t) contains hostDomain then
+              set foundWin to w
+              set foundTabIdx to tIdx
+              exit repeat
+            end if
+          end repeat
+          if foundWin is not missing value then exit repeat
+        end repeat
+      end if
+      if foundWin is not missing value then
+        set active tab index of foundWin to foundTabIdx
+        set index of foundWin to 1
+        activate
+        set focusedTarget to true
+        set targetKind to "chrome"
+      end if
+    end if
+  end tell
+end if
+
+if not focusedTarget then
+  return "NO_TARGET"
+end if
+
+if targetKind is "chrome" then
+  set maxTries to 3
+  if newlyOpened then set maxTries to 28
+  set jsAllowed to true
+  repeat with i from 1 to maxTries
+    if newlyOpened then
+      delay 0.4
+    else
+      delay 0.12
+    end if
+    try
+      tell application "Google Chrome"
+        if newlyOpened and i <= 14 then
+          set jsRes to execute active tab of front window javascript "${injectHydratedJS}"
+        else
+          set jsRes to execute active tab of front window javascript "${injectJS}"
+        end if
+      end tell
+      if jsRes is "JS_OK" then
+        return "OK_JS"
+      end if
+    on error
+      set jsAllowed to false
+      exit repeat
+    end try
+  end repeat
+  if (not jsAllowed) and newlyOpened then
+    delay 3.2
+  end if
+end if
+
+delay 0.15
+try
+  tell application "System Events"
+    keystroke "v" using command down
+    if autoSubmit then
+      delay 0.18
+      key code 36
+    end if
+  end tell
+on error errMsg
+  return "PASTE_BLOCKED:" & errMsg
+end try
+
+return "OK_KEYS"
+`;
+  }
+
+  async sendSelection({ mode = "current", windowId = null, tabIndex = null, url = "", suffix = "", captured = null } = {}) {
+    const selObj = (captured && captured.text) ? captured : this.getSelectedTextAndCursorLine();
+    const text = (selObj && selObj.text ? String(selObj.text) : "").trim();
+    const line = selObj ? selObj.line : null;
+    if (!text) {
+      new Notice("请先在笔记里选中一段文字");
+      return;
+    }
+
+    this.dismissCurrentOmniSelection(selObj);
+    const payload = this.buildPayload(text, line, suffix, selObj);
+    const copied = await writeSystemClipboard(payload);
+    if (!copied) {
+      new Notice("写入剪贴板失败");
+      return;
+    }
+
+    const targetFragment = url ? extractAppFragment(url) : extractAppFragment(this.settings.targetKeyword);
+    const script = this.buildAppleScript({
+      mode,
+      windowId,
+      tabIndex,
+      targetUrl: url || GEMINI_APP_URL,
+      targetFragment,
+      payloadB64: toBase64Utf8(payload),
+      autoSubmit: this.settings.autoSubmit,
+      preferredHost: this.settings.preferredHost
+    });
+
+    execFile("/usr/bin/osascript", ["-e", script], { timeout: 14000 }, (err, stdout, stderr) => {
+      const out = (stdout || "").trim();
+      if (err) {
+        new Notice("已复制内容到剪贴板，但切换窗口失败，请手动切到 Gemini 按 Cmd+V");
+        console.error("[ask-gemini] osascript error:", err, stderr);
+        return;
+      }
+      if (out === "NO_TARGET") {
+        new Notice("已复制内容，但未找到已打开的 Gemini 对话标签页（可点二级菜单里的「新建对话」）");
+        return;
+      }
+      if (out.startsWith("PASTE_BLOCKED:")) {
+        new Notice("已切到 Gemini 并复制内容，请按 Cmd+V（在 Chrome 菜单栏勾选「显示 → 开发者 → 允许 Apple 事件中的 JavaScript」即可免辅助功能全自动填入）", 7000);
+        return;
+      }
+    });
+  }
+
+  getOmniChatLeaves() {
+    const primary = this.app.workspace.getLeavesOfType("aibrowser-chat-view") || [];
+    const split = this.app.workspace.getLeavesOfType("aibrowser-chat-split-view") || [];
+    return [...primary, ...split];
+  }
+
+  setupOmniChatSuggestDock() {
+    const schedule = (delay = 140) => {
+      if (this.omniSuggestTimer !== null) window.clearTimeout(this.omniSuggestTimer);
+      this.omniSuggestTimer = window.setTimeout(() => {
+        this.omniSuggestTimer = null;
+        this.refreshOmniSuggest();
+      }, delay);
+    };
+
+    this.registerDomEvent(document, "selectionchange", () => schedule(140));
+    this.registerDomEvent(document, "mouseup", () => schedule(80), { capture: true });
+    this.registerDomEvent(document, "keyup", (ev) => {
+      if (ev.key === "Escape") {
+        if (this.lastOmniSelection) this.dismissedOmniKey = this.lastOmniSelection.key;
+        this.hideAllOmniSuggestCards();
+        return;
+      }
+      schedule(120);
+    }, { capture: true });
+
+    this.registerEvent(this.app.workspace.on("layout-change", () => {
+      this.syncOmniSuggestDocks();
+      schedule(160);
+    }));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      this.syncOmniSuggestDocks();
+      schedule(160);
+    }));
+
+    this.omniPollInterval = window.setInterval(() => {
+      if (this.getOmniChatLeaves().length === 0) return;
+      this.syncOmniSuggestDocks();
+      this.refreshOmniSuggest();
+      void this.updateOmniSuggestPositions();
+    }, 450);
+  }
+
+  syncOmniSuggestDocks() {
+    const leaves = this.getOmniChatLeaves();
+    const activeHosts = new Set();
+
+    for (const leaf of leaves) {
+      const host = leaf?.view?.containerEl?.querySelector?.(".ai-chat-app") || leaf?.view?.contentEl;
+      if (!(host instanceof HTMLElement) || !host.isConnected) continue;
+      activeHosts.add(host);
+      this.ensureOmniTabBar(leaf, host);
+      if (this.omniSuggestCards.has(host)) continue;
+
+      const card = document.createElement("div");
+      card.className = "ag-omni-suggest-card";
+      const stopSteal = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      card.addEventListener("pointerdown", stopSteal);
+      card.addEventListener("mousedown", stopSteal);
+
+      const header = document.createElement("div");
+      header.className = "ag-omni-suggest-header";
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "ag-omni-suggest-icon";
+      setIcon(iconWrap, "sparkles");
+      const metaEl = document.createElement("span");
+      metaEl.className = "ag-omni-suggest-meta";
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "ag-omni-suggest-close";
+      closeBtn.setAttribute("aria-label", "关闭建议");
+      closeBtn.title = "关闭当前选区建议";
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (this.lastOmniSelection) this.dismissedOmniKey = this.lastOmniSelection.key;
+        this.hideAllOmniSuggestCards();
+      });
+      header.appendChild(iconWrap);
+      header.appendChild(metaEl);
+      header.appendChild(closeBtn);
+
+      const previewEl = document.createElement("div");
+      previewEl.className = "ag-omni-suggest-preview";
+      previewEl.title = "点击直接填入 Gemini 输入框";
+      previewEl.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void this.triggerOmniAction(leaf, false, this.settings.defaultSuffix);
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "ag-omni-suggest-actions";
+      const addBtn = (label, isPrimary, autoSubmit, suffix) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = isPrimary ? "ag-omni-suggest-btn is-primary" : "ag-omni-suggest-btn";
+        btn.textContent = label;
+        btn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.triggerOmniAction(leaf, autoSubmit, suffix);
+        });
+        actions.appendChild(btn);
+      };
+
+      addBtn("填入提问", true, false, this.settings.defaultSuffix);
+      addBtn("直发", false, true, this.settings.defaultSuffix);
+      addBtn("讲机制", false, true, "请从底层机制讲清楚这段，不用复述教材原文。");
+      addBtn("易混对比", false, true, "把这段和最容易混淆的概念做个对比，指出核心鉴别点。");
+
+      card.appendChild(header);
+      card.appendChild(previewEl);
+      card.appendChild(actions);
+      host.appendChild(card);
+
+      let headerToggle = host.querySelector(".ag-oc-header-toggle");
+      if (!headerToggle) {
+        headerToggle = document.createElement("button");
+        headerToggle.type = "button";
+        headerToggle.className = "ag-oc-header-toggle";
+        headerToggle.setAttribute("aria-label", "展开或收起 OmniChat 工具栏");
+        headerToggle.title = "点击展开 / 收起 OmniChat 工具栏";
+        headerToggle.textContent = "▾";
+        headerToggle.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const vcHeader = host.querySelector(".vc-header");
+          if (!vcHeader) return;
+          const willOpen = !vcHeader.classList.contains("is-oc-open");
+          vcHeader.classList.toggle("is-oc-open", willOpen);
+          headerToggle.classList.toggle("is-open", willOpen);
+          headerToggle.textContent = willOpen ? "▴" : "▾";
+          headerToggle.style.top = willOpen ? `${Math.round(vcHeader.offsetHeight || 74)}px` : "0px";
+        });
+        host.appendChild(headerToggle);
+      }
+
+      let resizeObserver = null;
+      if (typeof ResizeObserver === "function") {
+        resizeObserver = new ResizeObserver(() => {
+          void this.updateOmniSuggestPositions();
+        });
+        resizeObserver.observe(host);
+      }
+
+      this.omniSuggestCards.set(host, { card, metaEl, previewEl, leaf, headerToggle, resizeObserver });
+    }
+
+    for (const [host, entry] of this.omniSuggestCards.entries()) {
+      if (!activeHosts.has(host) || !host.isConnected) {
+        if (entry.resizeObserver) entry.resizeObserver.disconnect();
+        entry.card.remove();
+        if (entry.headerToggle) entry.headerToggle.remove();
+        this.omniSuggestCards.delete(host);
+      }
+    }
+
+    if (this.omniTabControllers) {
+      for (const [host, ctrl] of this.omniTabControllers.entries()) {
+        if (!activeHosts.has(host) || !host.isConnected) {
+          this.destroyOmniTabController(ctrl);
+          this.omniTabControllers.delete(host);
+        }
+      }
+    }
+  }
+
+  getOmniTabStorageKey() {
+    return "oc_gemini_tabs_v1";
+  }
+
+  loadSavedOmniTabs() {
+    try {
+      const raw = window.localStorage.getItem(this.getOmniTabStorageKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.tabs)) return null;
+      const tabs = parsed.tabs
+        .filter((t) => t && typeof t.id === "string" && t.id.trim())
+        .slice(0, 8)
+        .map((t) => ({
+          id: String(t.id),
+          url: typeof t.url === "string" && /^https?:\/\//i.test(t.url) ? t.url : GEMINI_APP_URL,
+          title: typeof t.title === "string" && t.title.trim() ? t.title.trim() : "新对话"
+        }));
+      if (!tabs.length) return null;
+      return {
+        activeId: typeof parsed.activeId === "string" ? parsed.activeId : tabs[0].id,
+        tabs
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  saveOmniTabsState(ctrl) {
+    if (!ctrl || !Array.isArray(ctrl.tabs) || !ctrl.tabs.length) return;
+    try {
+      const data = {
+        activeId: ctrl.activeId || ctrl.tabs[0].id,
+        tabs: ctrl.tabs.slice(0, 8).map((t) => ({
+          id: t.id,
+          url: t.url || GEMINI_APP_URL,
+          title: t.title || "新对话"
+        }))
+      };
+      window.localStorage.setItem(this.getOmniTabStorageKey(), JSON.stringify(data));
+    } catch (e) {}
+  }
+
+  cleanOmniTabTitle(rawTitle, url, fallback = "新对话") {
+    let t = String(rawTitle || "").trim();
+    t = t.replace(/\s*[-–—|]\s*Google\s+Gemini\s*$/i, "").trim();
+    t = t.replace(/^Google\s+Gemini\s*[-–—|]?\s*/i, "").trim();
+    if (!t || /^(Gemini|Google Gemini|New chat|新对话)$/i.test(t)) {
+      if (fallback && !/^(Gemini|Google Gemini|New chat|新对话)$/i.test(fallback)) {
+        const m = String(url || "").match(/\/(?:app|gem\/[^/]+)\/([a-zA-Z0-9_-]+)/);
+        if (m) return fallback;
+      }
+      const m = String(url || "").match(/\/(?:app|gem\/[^/]+)\/([a-zA-Z0-9_-]+)/);
+      return m ? `对话 ${m[1].slice(0, 6)}` : "新对话";
+    }
+    return t;
+  }
+
+  getAllOmniViewWebviews(view) {
+    const out = [];
+    const seen = new Set();
+    if (view && view.webview) {
+      out.push(view.webview);
+      seen.add(view.webview);
+    }
+    if (view && Array.isArray(view._ocTabs)) {
+      for (const tab of view._ocTabs) {
+        if (tab && tab.webview && !seen.has(tab.webview)) {
+          out.push(tab.webview);
+          seen.add(tab.webview);
+        }
+      }
+    }
+    return out;
+  }
+
+  destroyOmniTabController(ctrl) {
+    if (!ctrl) return;
+    try {
+      const keepWv = ctrl.view?.webview;
+      if (Array.isArray(ctrl.tabs)) {
+        for (const tab of ctrl.tabs) {
+          if (tab.webview) {
+            tab.webview.classList.remove("is-oc-tab-hidden");
+            if (keepWv && tab.webview !== keepWv) {
+              try { tab.webview.remove(); } catch (e) {}
+            }
+          }
+        }
+      }
+      if (ctrl.view) ctrl.view._ocTabs = null;
+      if (ctrl.barEl) ctrl.barEl.remove();
+    } catch (e) {}
+  }
+
+  ensureOmniTabBar(leaf, host) {
+    const view = leaf?.view;
+    if (!view || !host || !host.isConnected) return null;
+    const hostEl = view.hostEl || host.querySelector(".ai-chat-browser-host");
+    const initWv = view.webview;
+    if (!hostEl || !initWv) return null;
+
+    const existing = this.omniTabControllers.get(host);
+    if (existing) {
+      if (existing.barEl && existing.barEl.isConnected && existing.hostEl === hostEl && Array.isArray(view._ocTabs)) {
+        return existing;
+      }
+      this.destroyOmniTabController(existing);
+      this.omniTabControllers.delete(host);
+    }
+
+    const barEl = document.createElement("div");
+    barEl.className = "ag-oc-tabbar";
+
+    const tabsScroll = document.createElement("div");
+    tabsScroll.className = "ag-oc-tabs-scroll";
+    tabsScroll.addEventListener("wheel", (ev) => {
+      if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+        tabsScroll.scrollLeft += ev.deltaY;
+        ev.preventDefault();
+      }
+    }, { passive: false });
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "ag-oc-tab-add";
+    addBtn.title = "新建 Gemini 对话标签页";
+    addBtn.setAttribute("aria-label", "新建标签页");
+    addBtn.textContent = "+";
+
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "ag-oc-tabbar-actions";
+
+    const typoBtn = document.createElement("button");
+    typoBtn.type = "button";
+    typoBtn.className = "ag-oc-tab-action-btn";
+    typoBtn.title = "字体与显示调节";
+    typoBtn.setAttribute("aria-label", "字体与显示调节");
+    typoBtn.textContent = "Aa";
+    typoBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof view._ocToggleTypoPanel === "function") {
+        view._ocToggleTypoPanel();
+      }
+      const panel = host.querySelector(".oc-typo-panel");
+      typoBtn.classList.toggle("is-active", !!(panel && panel.style.display !== "none"));
+    });
+
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = "ag-oc-tab-action-btn";
+    headerBtn.title = "展开 / 收起 OmniChat 服务栏";
+    headerBtn.setAttribute("aria-label", "展开或收起 OmniChat 服务栏");
+    headerBtn.textContent = "▾";
+    headerBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const vcHeader = host.querySelector(".vc-header");
+      if (!vcHeader) return;
+      const willOpen = !vcHeader.classList.contains("is-oc-open");
+      vcHeader.classList.toggle("is-oc-open", willOpen);
+      headerBtn.classList.toggle("is-active", willOpen);
+      headerBtn.textContent = willOpen ? "▴" : "▾";
+    });
+
+    actionsEl.appendChild(typoBtn);
+    actionsEl.appendChild(headerBtn);
+    tabsScroll.appendChild(addBtn);
+    barEl.appendChild(tabsScroll);
+    barEl.appendChild(actionsEl);
+    host.insertBefore(barEl, host.firstChild);
+
+    const ctrl = {
+      leaf,
+      view,
+      host,
+      hostEl,
+      barEl,
+      tabsScroll,
+      addBtn,
+      typoBtn,
+      headerBtn,
+      tabs: [],
+      activeId: "",
+      userAgent: initWv.getAttribute("useragent") || view?.plugin?.settings?.customUserAgent || ""
+    };
+    view._ocTabs = ctrl.tabs;
+    this.omniTabControllers.set(host, ctrl);
+
+    addBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.createOmniTab(ctrl, GEMINI_APP_URL, { activate: true, title: "新对话" });
+    });
+    tabsScroll.addEventListener("dblclick", (ev) => {
+      if (ev.target === tabsScroll) {
+        this.createOmniTab(ctrl, GEMINI_APP_URL, { activate: true, title: "新对话" });
+      }
+    });
+
+    let initUrl = GEMINI_APP_URL;
+    try {
+      initUrl = (typeof initWv.getURL === "function" ? initWv.getURL() : "") || initWv.getAttribute("src") || view.activeUrl || GEMINI_APP_URL;
+    } catch (e) {
+      initUrl = initWv.getAttribute("src") || view.activeUrl || GEMINI_APP_URL;
+    }
+    initWv._ocReady = !!view.webviewReady;
+
+    const saved = this.loadSavedOmniTabs();
+    if (saved && saved.tabs.length > 0) {
+      const firstSaved = saved.tabs[0];
+      const initHasChat = /\/(?:app|gem\/[^/]+)\/[a-zA-Z0-9_-]+/.test(initUrl);
+      const savedHasChat = /\/(?:app|gem\/[^/]+)\/[a-zA-Z0-9_-]+/.test(firstSaved.url || "");
+      const tab1Url = (!initHasChat && savedHasChat) ? firstSaved.url : initUrl;
+      if (!initHasChat && savedHasChat && initWv.getAttribute("src") !== firstSaved.url) {
+        try { initWv.src = firstSaved.url; } catch (e) {}
+      }
+      const tab1 = {
+        id: firstSaved.id,
+        url: tab1Url,
+        title: firstSaved.title || this.cleanOmniTabTitle("", tab1Url),
+        webview: initWv,
+        streaming: false,
+        el: null,
+        titleEl: null
+      };
+      ctrl.tabs.push(tab1);
+      this.bindOmniTabWebview(ctrl, tab1, initWv);
+
+      for (const st of saved.tabs.slice(1)) {
+        ctrl.tabs.push({
+          id: st.id,
+          url: st.url || GEMINI_APP_URL,
+          title: st.title || "新对话",
+          webview: null,
+          streaming: false,
+          el: null,
+          titleEl: null
+        });
+      }
+      const targetActive = ctrl.tabs.some((t) => t.id === saved.activeId) ? saved.activeId : tab1.id;
+      this.renderOmniTabBar(ctrl);
+      this.activateOmniTab(ctrl, targetActive, { skipFocus: true });
+    } else {
+      const tab1 = {
+        id: "tab_" + Date.now().toString(36),
+        url: initUrl,
+        title: this.cleanOmniTabTitle("", initUrl),
+        webview: initWv,
+        streaming: false,
+        el: null,
+        titleEl: null
+      };
+      ctrl.tabs.push(tab1);
+      this.bindOmniTabWebview(ctrl, tab1, initWv);
+      this.renderOmniTabBar(ctrl);
+      this.activateOmniTab(ctrl, tab1.id, { skipFocus: true });
+    }
+    return ctrl;
+  }
+
+  createOmniTabWebview(ctrl, tab) {
+    const wv = document.createElement("webview");
+    wv.className = "ai-chat-browser-webview";
+    wv.setAttribute("partition", "persist:aibrowser-chat");
+    wv.setAttribute("allowpopups", "");
+    wv.setAttribute("webpreferences", "contextIsolation=yes");
+    if (ctrl.userAgent) {
+      wv.setAttribute("useragent", ctrl.userAgent);
+    }
+    wv.setAttribute("src", tab.url || GEMINI_APP_URL);
+    wv._ocReady = false;
+    ctrl.hostEl.appendChild(wv);
+    if (typeof ctrl.view._ocSetupExtraWebview === "function") {
+      ctrl.view._ocSetupExtraWebview(wv);
+    }
+    this.bindOmniTabWebview(ctrl, tab, wv);
+    return wv;
+  }
+
+  bindOmniTabWebview(ctrl, tab, wv) {
+    if (!wv || wv._ocTabBound) return;
+    wv._ocTabBound = true;
+
+    const updateFromWebview = (rawTitle = "", rawUrl = "") => {
+      let url = rawUrl || tab.url || GEMINI_APP_URL;
+      if (!rawUrl) {
+        try {
+          const liveUrl = typeof wv.getURL === "function" ? wv.getURL() : "";
+          if (liveUrl && /^https?:\/\//i.test(liveUrl)) url = liveUrl;
+        } catch (e) {}
+      }
+      tab.url = url;
+      if (ctrl.activeId === tab.id) {
+        ctrl.view.activeUrl = url;
+      }
+      let pageTitle = rawTitle;
+      if (!pageTitle && typeof wv.getTitle === "function") {
+        try { pageTitle = wv.getTitle() || ""; } catch (e) {}
+      }
+      const nextTitle = this.cleanOmniTabTitle(pageTitle, url, tab.title);
+      if (nextTitle && nextTitle !== tab.title) {
+        tab.title = nextTitle;
+        if (tab.titleEl) tab.titleEl.textContent = nextTitle;
+        if (tab.el) tab.el.title = nextTitle;
+      }
+      this.saveOmniTabsState(ctrl);
+    };
+
+    wv.addEventListener("dom-ready", () => {
+      wv._ocReady = true;
+      if (ctrl.activeId === tab.id) {
+        ctrl.view.webviewReady = true;
+        if (typeof ctrl.view.updateNavButtons === "function") ctrl.view.updateNavButtons();
+      }
+      updateFromWebview();
+      this.scheduleOmniSync(600);
+    });
+    wv.addEventListener("did-navigate", (ev) => {
+      updateFromWebview("", ev?.url || "");
+      this.scheduleOmniSync(600);
+    });
+    wv.addEventListener("did-navigate-in-page", (ev) => {
+      updateFromWebview("", ev?.url || "");
+      this.scheduleOmniSync(600);
+    });
+    wv.addEventListener("page-title-updated", (ev) => {
+      updateFromWebview(ev?.title || "", "");
+    });
+    this.omniBoundWebviews.add(wv);
+  }
+
+  createOmniTab(ctrl, url = GEMINI_APP_URL, { activate = true, title = "新对话", lazy = false } = {}) {
+    if (!ctrl) return null;
+    if (ctrl.tabs.length >= 8) {
+      new Notice("最多同时打开 8 个对话标签页");
+      return null;
+    }
+    const tab = {
+      id: "tab_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      url: url || GEMINI_APP_URL,
+      title: title || "新对话",
+      webview: null,
+      streaming: false,
+      el: null,
+      titleEl: null
+    };
+    ctrl.tabs.push(tab);
+    if (!lazy) {
+      tab.webview = this.createOmniTabWebview(ctrl, tab);
+      if (!activate) tab.webview.classList.add("is-oc-tab-hidden");
+    }
+    this.renderOmniTabBar(ctrl);
+    this.saveOmniTabsState(ctrl);
+    if (activate) {
+      this.activateOmniTab(ctrl, tab.id);
+    }
+    return tab;
+  }
+
+  activateOmniTab(ctrl, tabId, { skipFocus = false } = {}) {
+    if (!ctrl || !ctrl.tabs.length) return;
+    const tab = ctrl.tabs.find((t) => t.id === tabId) || ctrl.tabs[0];
+    if (!tab) return;
+    if (!tab.webview) {
+      tab.webview = this.createOmniTabWebview(ctrl, tab);
+    }
+    ctrl.activeId = tab.id;
+    for (const t of ctrl.tabs) {
+      if (t.webview) {
+        t.webview.classList.toggle("is-oc-tab-hidden", t.id !== tab.id);
+      }
+      if (t.el) {
+        t.el.classList.toggle("is-active", t.id === tab.id);
+      }
+    }
+    ctrl.view.webview = tab.webview;
+    ctrl.view.webviewReady = !!tab.webview._ocReady;
+    ctrl.view.activeUrl = tab.url || GEMINI_APP_URL;
+    if (typeof ctrl.view.updateNavButtons === "function") {
+      try { ctrl.view.updateNavButtons(); } catch (e) {}
+    }
+    if (typeof ctrl.view._ocApplyZoom === "function") {
+      try { ctrl.view._ocApplyZoom(); } catch (e) {}
+    }
+    if (!skipFocus && typeof tab.webview.focus === "function") {
+      try { tab.webview.focus(); } catch (e) {}
+    }
+    if (tab.el && typeof tab.el.scrollIntoView === "function") {
+      tab.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    this.saveOmniTabsState(ctrl);
+    void this.updateOmniSuggestPositions();
+  }
+
+  closeOmniTab(ctrl, tabId) {
+    if (!ctrl || !ctrl.tabs.length) return;
+    const idx = ctrl.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    const tab = ctrl.tabs[idx];
+    if (ctrl.tabs.length <= 1) {
+      tab.url = GEMINI_APP_URL;
+      tab.title = "新对话";
+      tab.streaming = false;
+      if (tab.webview) {
+        try { tab.webview.src = GEMINI_APP_URL; } catch (e) {}
+      }
+      if (tab.titleEl) tab.titleEl.textContent = "新对话";
+      if (tab.el) {
+        tab.el.title = "新对话";
+        tab.el.classList.remove("is-streaming");
+      }
+      this.saveOmniTabsState(ctrl);
+      return;
+    }
+    if (tab.webview) {
+      try { tab.webview.remove(); } catch (e) {}
+      tab.webview = null;
+    }
+    ctrl.tabs.splice(idx, 1);
+    const wasActive = ctrl.activeId === tabId;
+    this.renderOmniTabBar(ctrl);
+    if (wasActive) {
+      const nextTab = ctrl.tabs[Math.min(idx, ctrl.tabs.length - 1)] || ctrl.tabs[0];
+      if (nextTab) this.activateOmniTab(ctrl, nextTab.id);
+    } else {
+      this.saveOmniTabsState(ctrl);
+    }
+  }
+
+  openOmniTabContextMenu(ctrl, tab, ev) {
+    const menu = new Menu();
+    menu.addItem((item) => {
+      item.setTitle("新建标签页").setIcon("plus").onClick(() => {
+        this.createOmniTab(ctrl, GEMINI_APP_URL, { activate: true, title: "新对话" });
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle("复制当前标签页").setIcon("copy").onClick(() => {
+        this.createOmniTab(ctrl, tab.url || GEMINI_APP_URL, { activate: true, title: tab.title || "新对话" });
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle("重新加载").setIcon("refresh-cw").onClick(() => {
+        if (!tab.webview) {
+          this.activateOmniTab(ctrl, tab.id);
+          return;
+        }
+        try {
+          if (typeof tab.webview.reload === "function") tab.webview.reload();
+          else tab.webview.src = tab.url || GEMINI_APP_URL;
+        } catch (e) {}
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle("复制对话链接").setIcon("link").onClick(async () => {
+        await writeSystemClipboard(tab.url || GEMINI_APP_URL);
+        new Notice("已复制对话链接");
+      });
+    });
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle("关闭标签页").setIcon("x").onClick(() => {
+        this.closeOmniTab(ctrl, tab.id);
+      });
+    });
+    if (ctrl.tabs.length > 1) {
+      menu.addItem((item) => {
+        item.setTitle("关闭其他标签页").setIcon("x-circle").onClick(() => {
+          const others = ctrl.tabs.filter((t) => t.id !== tab.id);
+          for (const ot of others) {
+            if (ot.webview) {
+              try { ot.webview.remove(); } catch (e) {}
+              ot.webview = null;
+            }
+          }
+          ctrl.tabs.splice(0, ctrl.tabs.length, tab);
+          this.renderOmniTabBar(ctrl);
+          this.activateOmniTab(ctrl, tab.id);
+        });
+      });
+    }
+    menu.showAtMouseEvent(ev);
+  }
+
+  renderOmniTabBar(ctrl) {
+    if (!ctrl || !ctrl.tabsScroll) return;
+    ctrl.tabsScroll.querySelectorAll(".ag-oc-tab").forEach((el) => el.remove());
+    for (const tab of ctrl.tabs) {
+      const tabEl = document.createElement("div");
+      tabEl.className = "ag-oc-tab";
+      if (tab.id === ctrl.activeId) tabEl.classList.add("is-active");
+      if (tab.streaming) tabEl.classList.add("is-streaming");
+      tabEl.title = tab.title || "新对话";
+
+      const dotEl = document.createElement("span");
+      dotEl.className = "ag-oc-tab-dot";
+
+      const titleEl = document.createElement("span");
+      titleEl.className = "ag-oc-tab-title";
+      titleEl.textContent = tab.title || "新对话";
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "ag-oc-tab-close";
+      closeBtn.setAttribute("aria-label", "关闭标签页");
+      closeBtn.title = "关闭标签页";
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeOmniTab(ctrl, tab.id);
+      });
+
+      tabEl.addEventListener("click", (ev) => {
+        if (ev.target === closeBtn) return;
+        this.activateOmniTab(ctrl, tab.id);
+      });
+      tabEl.addEventListener("auxclick", (ev) => {
+        if (ev.button === 1) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeOmniTab(ctrl, tab.id);
+        }
+      });
+      tabEl.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.openOmniTabContextMenu(ctrl, tab, ev);
+      });
+
+      tabEl.appendChild(dotEl);
+      tabEl.appendChild(titleEl);
+      tabEl.appendChild(closeBtn);
+      tab.el = tabEl;
+      tab.titleEl = titleEl;
+      ctrl.tabsScroll.insertBefore(tabEl, ctrl.addBtn);
+    }
+  }
+
+  setOmniTabStreaming(view, wv, isStreaming) {
+    if (!view || !Array.isArray(view._ocTabs) || !wv) return;
+    const tab = view._ocTabs.find((t) => t.webview === wv);
+    if (!tab) return;
+    const next = !!isStreaming;
+    if (tab.streaming === next) return;
+    tab.streaming = next;
+    if (tab.el) tab.el.classList.toggle("is-streaming", next);
+  }
+
+  updateOmniTabTitleFromSync(view, wv, title, url) {
+    if (!view || !Array.isArray(view._ocTabs) || !wv) return;
+    const tab = view._ocTabs.find((t) => t.webview === wv);
+    if (!tab) return;
+    const clean = this.cleanOmniTabTitle(title, url || tab.url, tab.title);
+    if (clean && clean !== tab.title && !/^对话\s+[a-zA-Z0-9_-]{6}$/.test(clean)) {
+      tab.title = clean;
+      if (tab.titleEl) tab.titleEl.textContent = clean;
+      if (tab.el) tab.el.title = clean;
+      for (const ctrl of this.omniTabControllers.values()) {
+        if (ctrl.view === view) {
+          this.saveOmniTabsState(ctrl);
+          break;
+        }
+      }
+    }
+  }
+
+  getPrimaryOmniTabController() {
+    const leaves = this.getOmniChatLeaves();
+    for (const leaf of leaves) {
+      const host = leaf?.view?.containerEl?.querySelector?.(".ai-chat-app") || leaf?.view?.contentEl;
+      if (host && this.omniTabControllers.has(host)) {
+        return this.omniTabControllers.get(host);
+      }
+    }
+    return null;
+  }
+
+  openNewOmniTab(url = GEMINI_APP_URL) {
+    const ctrl = this.getPrimaryOmniTabController();
+    if (!ctrl) {
+      new Notice("请先打开右侧 OmniChat 面板");
+      return;
+    }
+    this.createOmniTab(ctrl, url, { activate: true, title: "新对话" });
+  }
+
+  closeActiveOmniTab() {
+    const ctrl = this.getPrimaryOmniTabController();
+    if (!ctrl || !ctrl.activeId) return;
+    this.closeOmniTab(ctrl, ctrl.activeId);
+  }
+
+  hideAllOmniSuggestCards() {
+    for (const entry of this.omniSuggestCards.values()) {
+      entry.card.classList.remove("is-visible");
+    }
+  }
+
+  makeOmniSelectionKey(fileName, selObj) {
+    if (!selObj) return "";
+    const text = String(selObj.text || "").trim();
+    const displayText = String(selObj.formattedText || text).trim();
+    return `${fileName || ""}::${selObj.line ?? "x"}::${selObj.endLine ?? "x"}::${displayText.slice(0, 80)}::${displayText.length}`;
+  }
+
+  dismissCurrentOmniSelection(selObj = null) {
+    const file = this.app.workspace.getActiveFile();
+    const fileName = (selObj && selObj.fileName) || (file ? file.basename : "当前笔记");
+    const keys = new Set();
+    if (selObj) {
+      if (selObj.key) keys.add(selObj.key);
+      const k1 = this.makeOmniSelectionKey(fileName, selObj);
+      if (k1) keys.add(k1);
+    }
+    if (this.lastOmniSelection && this.lastOmniSelection.key) {
+      keys.add(this.lastOmniSelection.key);
+    }
+    const liveSel = this.getSelectedTextAndCursorLine();
+    if (liveSel && liveSel.text) {
+      const kLive = this.makeOmniSelectionKey(fileName, liveSel);
+      if (kLive) keys.add(kLive);
+    }
+    this.dismissedOmniKeys = keys;
+    if (selObj && selObj.key) this.dismissedOmniKey = selObj.key;
+    else if (keys.size > 0) this.dismissedOmniKey = Array.from(keys)[0];
+    this.hideAllOmniSuggestCards();
+  }
+
+  async updateOmniSuggestPositions() {
+    if (this._updatingOmniPos || !this.omniSuggestCards || this.omniSuggestCards.size === 0) return;
+    const visibleEntries = Array.from(this.omniSuggestCards.entries()).filter(([host, entry]) => host.isConnected && entry.card.classList.contains("is-visible"));
+    if (visibleEntries.length === 0) return;
+
+    this._updatingOmniPos = true;
+    const measureJS = "(function(){try{var s=['input-area-v2','fieldset.input-area','.input-area-container','rich-textarea'];var bt=null;for(var i=0;i<s.length;i++){var e=document.querySelector(s[i]);if(!e)continue;var r=e.getBoundingClientRect();if(r.width>40&&r.height>20&&r.bottom>0){bt=(bt===null)?r.top:Math.min(bt,r.top);}}if(bt===null)return null;return {gap:Math.max(0,window.innerHeight-bt),vh:window.innerHeight||0};}catch(e){return null;}})()";
+    try {
+      for (const [host, entry] of visibleEntries) {
+        const hostRect = host.getBoundingClientRect();
+        if (!hostRect || hostRect.height <= 0) continue;
+        const cardHeight = entry.card.offsetHeight || 110;
+        const maxBottom = Math.max(12, Math.round(hostRect.height - cardHeight - 44));
+        let desiredBottom = 108;
+        const wv = entry.leaf?.view?.webview;
+        if (wv && typeof wv.executeJavaScript === "function") {
+          try {
+            const res = await wv.executeJavaScript(measureJS);
+            if (res && typeof res.gap === "number") {
+              const wvRect = wv.getBoundingClientRect();
+              const scale = (res.vh > 0 && wvRect && wvRect.height > 0) ? (wvRect.height / res.vh) : 1;
+              const wvBottomOffset = (wvRect && wvRect.height > 0) ? Math.max(0, hostRect.bottom - wvRect.bottom) : 0;
+              desiredBottom = Math.round(wvBottomOffset + res.gap * scale + 10);
+            }
+          } catch (_e) {}
+        }
+        const clamped = Math.max(12, Math.min(maxBottom, desiredBottom));
+        entry.card.style.setProperty("--ag-omni-bottom", `${clamped}px`);
+      }
+    } finally {
+      this._updatingOmniPos = false;
+    }
+  }
+
+  refreshOmniSuggest() {
+    if (!this.omniSuggestCards || this.omniSuggestCards.size === 0) return;
+
+    const activeEl = document.activeElement;
+    const isInsideOmni = activeEl instanceof Element && !!activeEl.closest(".ai-chat-view, .ag-omni-suggest-card");
+    const isHoveringCard = Array.from(this.omniSuggestCards.values()).some((e) => e.card.matches(":hover"));
+
+    const selObj = this.getSelectedTextAndCursorLine();
+    const text = (selObj && selObj.text ? String(selObj.text) : "").trim();
+    const displayText = (selObj && selObj.formattedText ? String(selObj.formattedText) : text).trim();
+
+    if (text.length >= 2) {
+      const file = this.app.workspace.getActiveFile();
+      const fileName = file ? file.basename : "当前笔记";
+      const breadcrumb = (file ? this.getHeadingBreadcrumb(file, selObj.line) : "") || selObj.domBreadcrumb || "";
+      const locTag = this.formatLineRangeTag(selObj.line, selObj.endLine, !!selObj.isTable);
+      const key = this.makeOmniSelectionKey(fileName, selObj);
+      this.lastOmniSelection = {
+        text,
+        formattedText: selObj.formattedText || text,
+        line: selObj.line,
+        endLine: selObj.endLine,
+        domBreadcrumb: selObj.domBreadcrumb || "",
+        isTable: !!selObj.isTable,
+        source: selObj.source || "",
+        fileName,
+        breadcrumb,
+        key
+      };
+
+      if (key === this.dismissedOmniKey || (this.dismissedOmniKeys && this.dismissedOmniKeys.has(key))) {
+        this.hideAllOmniSuggestCards();
+        return;
+      }
+
+      const compactPreview = displayText.replace(/\s+/g, " ").trim();
+      const charCount = text.replace(/\s+/g, " ").trim().length;
+      const shortTitle = fileName.length > 14 ? fileName.slice(0, 14) + "…" : fileName;
+      const metaText = locTag
+        ? `已选中 · 《${shortTitle}》· ${locTag} · ${charCount} 字`
+        : `已选中 · 《${shortTitle}》· ${charCount} 字`;
+      const fullTitle = (breadcrumb ? `${fileName} > ${breadcrumb}` : fileName) + (locTag ? `（${locTag}）` : "");
+
+      for (const entry of this.omniSuggestCards.values()) {
+        entry.metaEl.textContent = metaText;
+        entry.metaEl.title = fullTitle;
+        entry.previewEl.textContent = `「${compactPreview}」`;
+        entry.card.classList.add("is-visible");
+      }
+      void this.updateOmniSuggestPositions();
+      return;
+    }
+
+    if (isHoveringCard || isInsideOmni) return;
+    this.hideAllOmniSuggestCards();
+  }
+
+  async triggerOmniAction(leaf, autoSubmit, suffix) {
+    const captured = this.lastOmniSelection;
+    if (!captured || !captured.text) {
+      new Notice("请先在笔记里选中一段文字");
+      return;
+    }
+    this.dismissCurrentOmniSelection(captured);
+    await this.sendToOmniChat({ leaf, autoSubmit, suffix, captured });
+  }
+
+  async sendToOmniChat({ leaf = null, autoSubmit = false, suffix = "", captured = null } = {}) {
+    const selObj = (captured && captured.text) ? captured : (this.lastOmniSelection || this.getSelectedTextAndCursorLine());
+    const text = (selObj && selObj.text ? String(selObj.text) : "").trim();
+    const line = selObj ? selObj.line : null;
+    if (!text) {
+      new Notice("请先在笔记里选中一段文字");
+      return;
+    }
+
+    const targetLeaf = leaf || this.getOmniChatLeaves()[0];
+    const view = targetLeaf?.view;
+    if (!view) {
+      new Notice("请先打开右侧 OmniChat 面板");
+      return;
+    }
+
+    this.dismissCurrentOmniSelection(selObj);
+    const payload = this.buildPayload(text, line, suffix, selObj);
+    if (view.currentMode === "agent" && view.agentChat && typeof view.agentChat.injectContext === "function") {
+      view.agentChat.injectContext(payload);
+      return;
+    }
+
+    if (view.webview && typeof view.webview.executeJavaScript === "function") {
+      try {
+        const js = this.buildChromeInjectJS(toBase64Utf8(payload), autoSubmit, false);
+        const res = await view.webview.executeJavaScript(js);
+        if (res === "JS_OK") {
+          if (typeof view.webview.focus === "function") view.webview.focus();
+          return;
+        }
+      } catch (e) {
+        console.error("[ask-gemini] OmniChat webview inject error:", e);
+      }
+    }
+
+    if (typeof view.injectText === "function") {
+      view.injectText(payload);
+    } else {
+      await writeSystemClipboard(payload);
+      new Notice("已复制到剪贴板，请按 Cmd+V 粘贴到 OmniChat");
+    }
+  }
+
+  scheduleOmniSync(delayMs = 550) {
+    if (!this.settings.omniAutoSaveEnabled) return;
+    if (this.omniSyncDebounceTimer !== null) {
+      window.clearTimeout(this.omniSyncDebounceTimer);
+    }
+    this.omniSyncDebounceTimer = window.setTimeout(() => {
+      this.omniSyncDebounceTimer = null;
+      void this.syncOmniChatHistory({ manual: false });
+    }, delayMs);
+  }
+
+  bindOmniWebviewSyncEvents() {
+    const leaves = this.getOmniChatLeaves();
+    for (const leaf of leaves) {
+      const webviews = this.getAllOmniViewWebviews(leaf?.view);
+      for (const wv of webviews) {
+        if (!wv || typeof wv.addEventListener !== "function") continue;
+        if (this.omniBoundWebviews.has(wv)) continue;
+        this.omniBoundWebviews.add(wv);
+        const trigger = () => this.scheduleOmniSync(600);
+        wv.addEventListener("did-navigate-in-page", trigger);
+        wv.addEventListener("did-navigate", trigger);
+        wv.addEventListener("dom-ready", trigger);
+      }
+    }
+  }
+
+  setupOmniChatAutoSave() {
+    if (this.omniAutoSaveInterval !== null) {
+      window.clearInterval(this.omniAutoSaveInterval);
+    }
+    this.bindOmniWebviewSyncEvents();
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.bindOmniWebviewSyncEvents()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      this.bindOmniWebviewSyncEvents();
+      this.scheduleOmniSync(500);
+    }));
+    this.omniAutoSaveInterval = window.setInterval(() => {
+      if (!this.settings.omniAutoSaveEnabled) return;
+      this.bindOmniWebviewSyncEvents();
+      void this.syncOmniChatHistory({ manual: false });
+    }, 2000);
+  }
+
+  buildOmniExtractConversationJS(forceFull = false) {
+    function omniExtractConversationInPage(FORCE_FULL) {
+      try {
+        if (!/gemini\.google\.com$/i.test(location.hostname || "")) {
+          return { ok: false, skip: "not_gemini" };
+        }
+        function getChatId() {
+          const m = (location.pathname || "").match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+          return m ? m[1] : "";
+        }
+        const chatId = getChatId();
+        if (!chatId) return { ok: false, skip: "no_chat_id" };
+
+        function isStreaming() {
+          if (document.querySelector('.stop-icon, [data-testid="stop-button"]')) return true;
+          const buttons = document.querySelectorAll('button');
+          for (let i = 0; i < buttons.length; i++) {
+            const b = buttons[i];
+            const label = String(b.getAttribute('aria-label') || '') + ' ' + String(b.className || '');
+            if (!b.getAttribute('aria-label')) continue;
+            if (/(^|[^a-z])stop([^a-z]|$)/i.test(label) || label.indexOf('停止') !== -1 || label.indexOf('中止') !== -1) {
+              return true;
+            }
+          }
+          return false;
+        }
+        if (isStreaming()) return { ok: false, skip: "streaming" };
+
+        function getTex(el) {
+          if (!el || !el.querySelector) return '';
+          const a = el.querySelector('annotation[encoding="application/x-tex"]');
+          if (a && a.textContent) return a.textContent.trim();
+          const m = el.getAttribute && (el.getAttribute('data-math') || el.getAttribute('data-tex'));
+          return m ? String(m).trim() : '';
+        }
+
+        function skipEl(el) {
+          if (!el || el.nodeType !== 1) return false;
+          const tag = el.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'BUTTON' || tag === 'MAT-ICON' || tag === 'SVG' || tag === 'SOURCE-FOOTNOTE' || tag === 'SOURCES-CAROUSEL' || tag === 'RESPONSE-FOOTER' || tag === 'MESSAGE-ACTIONS' || tag === 'CODE-BLOCK-DECORATION' || tag === 'TOOL-DRAWER' || tag === 'THINKING-ICON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+          const cls = typeof el.className === 'string' ? el.className : '';
+          if (/\b(copy-button|response-footer|sources-carousel|source-footnote|message-actions|code-block-decoration|mat-icon|avatar|tooltip|feedback|disclaimer|factuality|thinking|model-thoughts|thoughts|shimmer|loading-indicator)\b/i.test(cls)) return true;
+          if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
+          return false;
+        }
+
+        function cleanMd(md) {
+          const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+          const out = [];
+          let inFence = false;
+          let blank = 0;
+          for (let i = 0; i < lines.length; i++) {
+            let line = lines[i];
+            if (/^\s*```/.test(line)) {
+              inFence = !inFence;
+              blank = 0;
+              out.push(line);
+              continue;
+            }
+            if (inFence) {
+              out.push(line);
+              continue;
+            }
+            line = line.replace(/[ \t]+$/, '');
+            if (line === '') {
+              blank++;
+              if (blank <= 1) out.push('');
+            } else {
+              blank = 0;
+              out.push(line);
+            }
+          }
+          while (out.length && out[0] === '') out.shift();
+          while (out.length && out[out.length - 1] === '') out.pop();
+          return out.join('\n');
+        }
+
+        function convertList(list, depth) {
+          const ordered = list.tagName === 'OL';
+          let idx = parseInt(list.getAttribute('start') || '1', 10) || 1;
+          const lines = [];
+          const lis = [];
+          for (let i = 0; i < list.childNodes.length; i++) {
+            const ch = list.childNodes[i];
+            if (ch.nodeType === 1 && ch.tagName === 'LI') lis.push(ch);
+          }
+          for (let j = 0; j < lis.length; j++) {
+            const li = lis[j];
+            let inline = '';
+            const nested = [];
+            for (let k = 0; k < li.childNodes.length; k++) {
+              const c = li.childNodes[k];
+              if (c.nodeType === 1 && (c.tagName === 'UL' || c.tagName === 'OL')) nested.push(c);
+              else inline += convert(c);
+            }
+            const text = inline.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
+            const prefix = ordered ? (idx++) + '. ' : '- ';
+            const pad = '  '.repeat(depth);
+            lines.push(pad + prefix + text);
+            for (let n = 0; n < nested.length; n++) {
+              const sub = convertList(nested[n], depth + 1);
+              if (sub) lines.push(sub);
+            }
+          }
+          return lines.join('\n');
+        }
+
+        function children(node) {
+          let s = '';
+          for (let i = 0; i < node.childNodes.length; i++) s += convert(node.childNodes[i]);
+          return s;
+        }
+
+        function convert(node) {
+          if (!node) return '';
+          if (node.nodeType === 3) {
+            return String(node.nodeValue || '').replace(/\u00a0/g, ' ').replace(/[ \t\r\n]+/g, ' ');
+          }
+          if (node.nodeType !== 1) return '';
+          const tag = node.tagName;
+          const cls = typeof node.className === 'string' ? node.className : '';
+          if (tag === 'SPAN' || tag === 'DIV' || tag === 'MATH') {
+            if (/\bkatex-display\b|\bmath-block\b/.test(cls)) {
+              const texB = getTex(node);
+              if (texB) return '\n\n$$\n' + texB + '\n$$\n\n';
+            }
+            if (/\bkatex\b|\bmath-inline\b/.test(cls)) {
+              const texI = getTex(node);
+              if (texI) return '$' + texI + '$';
+            }
+            if (tag === 'MATH') {
+              const texM = getTex(node);
+              if (texM) return '$' + texM + '$';
+            }
+          }
+          if (tag === 'CODE-BLOCK') {
+            const scope = node.shadowRoot || node;
+            const pre = scope.querySelector ? scope.querySelector('pre') : null;
+            const codeEl = pre ? (pre.querySelector('code') || pre) : (scope.querySelector ? scope.querySelector('code') : null);
+            const code = codeEl ? (codeEl.innerText || codeEl.textContent || '') : (node.innerText || node.textContent || '');
+            const langEl = scope.querySelector ? scope.querySelector('.code-block-decoration span') : null;
+            let lang = langEl ? String(langEl.textContent || '').trim() : '';
+            if (!/^[A-Za-z0-9_+#.-]{1,20}$/.test(lang)) lang = '';
+            if (!lang && codeEl) {
+              const cm = String(codeEl.className || '').match(/language-([A-Za-z0-9_+#.-]+)/);
+              if (cm) lang = cm[1];
+            }
+            return '\n\n```' + lang + '\n' + code.replace(/\n+$/, '') + '\n```\n\n';
+          }
+          if (skipEl(node)) return '';
+          if (tag === 'BR') return '\n';
+          if (tag === 'HR') return '\n\n---\n\n';
+          if (tag === 'PRE') {
+            const pCodeEl = node.querySelector('code') || node;
+            const pCode = pCodeEl.innerText || pCodeEl.textContent || '';
+            let pLang = '';
+            const pm = String(pCodeEl.className || '').match(/language-([A-Za-z0-9_+#.-]+)/);
+            if (pm) pLang = pm[1];
+            return '\n\n```' + pLang + '\n' + pCode.replace(/\n+$/, '') + '\n```\n\n';
+          }
+          if (tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || tag === 'H5' || tag === 'H6') {
+            const lvl = parseInt(tag.charAt(1), 10);
+            const htext = children(node).replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!htext) return '';
+            return '\n\n' + '#'.repeat(lvl) + ' ' + htext + '\n\n';
+          }
+          if (tag === 'P') {
+            const innerP = children(node).trim();
+            return innerP ? '\n\n' + innerP + '\n\n' : '';
+          }
+          if (tag === 'UL' || tag === 'OL') return '\n' + convertList(node, 0) + '\n';
+          if (tag === 'BLOCKQUOTE') {
+            const innerQ = children(node).trim();
+            if (!innerQ) return '';
+            return '\n\n' + innerQ.split('\n').map(function (l) { return '> ' + l; }).join('\n') + '\n\n';
+          }
+          if (tag === 'TABLE') {
+            const trs = node.querySelectorAll('tr');
+            const rows = [];
+            for (let r = 0; r < trs.length; r++) {
+              const tr = trs[r];
+              const cells = [];
+              for (let ci = 0; ci < tr.children.length; ci++) {
+                const cell = tr.children[ci];
+                if (cell.tagName !== 'TH' && cell.tagName !== 'TD') continue;
+                const ctext = children(cell).replace(/\n+/g, ' ').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+                cells.push(ctext);
+              }
+              if (!cells.length) continue;
+              rows.push('| ' + cells.join(' | ') + ' |');
+              if (rows.length === 1) rows.push('| ' + cells.map(function () { return '---'; }).join(' | ') + ' |');
+            }
+            return rows.length ? '\n\n' + rows.join('\n') + '\n\n' : '';
+          }
+          if (tag === 'A') {
+            const href = node.getAttribute('href') || '';
+            const atext = children(node).trim();
+            if (!href || href.indexOf('javascript:') === 0) return atext;
+            if (!atext || atext === href) return href;
+            return '[' + atext + '](' + href + ')';
+          }
+          if (tag === 'IMG') {
+            const src = node.getAttribute('src') || '';
+            const alt = node.getAttribute('alt') || '';
+            if (/^https?:/i.test(src)) return '![' + alt + '](' + src + ')';
+            return alt;
+          }
+          if (tag === 'STRONG' || tag === 'B') {
+            const btext = children(node).trim();
+            return btext ? '**' + btext + '**' : '';
+          }
+          if (tag === 'EM' || tag === 'I') {
+            const etext = children(node).trim();
+            return etext ? '*' + etext + '*' : '';
+          }
+          if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') {
+            const dtext = children(node).trim();
+            return dtext ? '~~' + dtext + '~~' : '';
+          }
+          if (tag === 'CODE') {
+            const t = node.textContent || '';
+            if (!t) return '';
+            let ticks = '`';
+            while (t.indexOf(ticks) !== -1) ticks += '`';
+            return ticks + t.replace(/\n/g, ' ') + ticks;
+          }
+          if (tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'MESSAGE-CONTENT' || tag === 'QUERY-TEXT-LINE') {
+            const divInner = children(node);
+            if (!divInner) return '';
+            return '\n' + divInner + '\n';
+          }
+          return children(node);
+        }
+
+        if (!window.__ocNodeMdCache) window.__ocNodeMdCache = new WeakMap();
+        if (!window.__ocChatTapes) window.__ocChatTapes = Object.create(null);
+        if (!window.__ocLastExtractedSig) window.__ocLastExtractedSig = Object.create(null);
+
+        function quickNodeSig(n) {
+          const t = n ? (n.textContent || '') : '';
+          return t.length + ':' + t.slice(0, 32) + ':' + t.slice(-32);
+        }
+
+        function computeQuickPageSig(cid, titleStr) {
+          const nodes = document.querySelectorAll('user-query, model-response');
+          const len = nodes.length;
+          const tapeLen = (window.__ocChatTapes[cid] || []).length;
+          if (len === 0) return cid + '|' + titleStr + '|0|' + tapeLen;
+          const picks = [0];
+          if (len > 1) picks.push(len - 1);
+          if (len > 2) picks.push(len - 2);
+          const parts = [cid, titleStr, String(len), String(tapeLen)];
+          for (let i = 0; i < picks.length; i++) parts.push(quickNodeSig(nodes[picks[i]]));
+          return parts.join('|');
+        }
+
+        function extractDomMessages() {
+          const nodes = document.querySelectorAll('user-query, model-response');
+          const msgs = [];
+          const cache = window.__ocNodeMdCache;
+          for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            const isUser = n.tagName === 'USER-QUERY';
+            let root;
+            if (isUser) {
+              root = n.querySelector('.query-text') || n;
+            } else {
+              root = n.querySelector('message-content .markdown') || n.querySelector('.model-response-text .markdown') || n.querySelector('.markdown') || n.querySelector('message-content') || n;
+            }
+            const sig = quickNodeSig(root);
+            const cached = cache.get(root);
+            let md;
+            if (cached && cached.sig === sig) {
+              md = cached.md;
+            } else {
+              md = cleanMd(convert(root));
+              cache.set(root, { sig: sig, md: md });
+            }
+            if (md) msgs.push({ role: isUser ? 'user' : 'assistant', markdown: md, k: (isUser ? 'u:' : 'a:') + md });
+          }
+          return msgs;
+        }
+
+        function stitchTape(tape, cur) {
+          if (!cur.length) return tape;
+          if (!tape.length) return cur.slice();
+          if (cur.length <= tape.length) {
+            for (let s = 0; s <= tape.length - cur.length; s++) {
+              let ok = true;
+              for (let j = 0; j < cur.length; j++) { if (tape[s + j].k !== cur[j].k) { ok = false; break; } }
+              if (ok) return tape;
+            }
+          }
+          if (tape.length <= cur.length) {
+            for (let s = 0; s <= cur.length - tape.length; s++) {
+              let ok = true;
+              for (let j = 0; j < tape.length; j++) { if (cur[s + j].k !== tape[j].k) { ok = false; break; } }
+              if (ok) return cur.slice();
+            }
+          }
+          /* cur extends tape at the front (user scrolled up) */
+          for (let ov = Math.min(tape.length, cur.length); ov >= 1; ov--) {
+            let ok = true;
+            for (let j = 0; j < ov; j++) { if (cur[cur.length - ov + j].k !== tape[j].k) { ok = false; break; } }
+            if (ok && (ov >= 2 || tape.length === 1 || cur[cur.length - ov].markdown.length >= 12)) {
+              return cur.slice(0, cur.length - ov).concat(tape);
+            }
+          }
+          /* cur extends tape at the back (new replies or scrolled down) */
+          for (let ov = Math.min(tape.length, cur.length); ov >= 1; ov--) {
+            let ok = true;
+            for (let j = 0; j < ov; j++) { if (tape[tape.length - ov + j].k !== cur[j].k) { ok = false; break; } }
+            if (ok && (ov >= 2 || tape.length === 1 || cur[0].markdown.length >= 12)) {
+              return tape.concat(cur.slice(ov));
+            }
+          }
+          /* common prefix with regenerated tail */
+          let p = 0;
+          while (p < tape.length && p < cur.length && tape[p].k === cur[p].k) p++;
+          if (p > 0) return tape.slice(0, p).concat(cur.slice(p));
+          return cur.length >= tape.length ? cur.slice() : tape;
+        }
+
+        function captureNow() {
+          const cid = getChatId();
+          if (!cid || isStreaming()) return null;
+          const domMsgs = extractDomMessages();
+          if (!domMsgs.length) return window.__ocChatTapes[cid] || [];
+          const prev = window.__ocChatTapes[cid] || [];
+          const merged = stitchTape(prev, domMsgs);
+          window.__ocChatTapes[cid] = merged;
+          return merged;
+        }
+        window.__ocCaptureTapeNow = captureNow;
+        if (!window.__ocScrollTapeInstalled) {
+          window.__ocScrollTapeInstalled = true;
+          let scTimer = null;
+          window.addEventListener('scroll', function () {
+            if (scTimer) clearTimeout(scTimer);
+            scTimer = setTimeout(function () {
+              scTimer = null;
+              try { if (window.__ocCaptureTapeNow) window.__ocCaptureTapeNow(); } catch (_e) {}
+            }, 180);
+          }, { capture: true, passive: true });
+        }
+
+        const title = String(document.title || '').replace(/\s*[-–—|]\s*Google Gemini.*$/i, '').trim();
+        const quickSig = computeQuickPageSig(chatId, title);
+        if (!FORCE_FULL && window.__ocLastExtractedSig[chatId] === quickSig) {
+          return { ok: false, skip: "unchanged" };
+        }
+
+        const stitched = captureNow() || [];
+        const messages = stitched.map(function (m) { return { role: m.role, markdown: m.markdown }; });
+        if (!messages.length) return { ok: false, skip: "no_messages" };
+        window.__ocLastExtractedSig[chatId] = computeQuickPageSig(chatId, title);
+        return {
+          ok: true,
+          data: {
+            chatId: chatId,
+            title: title,
+            url: location.href,
+            messages: messages
+          }
+        };
+      } catch (err) {
+        return { ok: false, skip: "error", error: String(err) };
+      }
+    }
+    return `(${omniExtractConversationInPage.toString()})(${forceFull ? "true" : "false"});`;
+  }
+
+  postToGeminiMdSaver(endpointUrl, payload) {
+    return new Promise((resolve, reject) => {
+      try {
+        const u = new URL(endpointUrl || "http://127.0.0.1:18765/save");
+        const body = Buffer.from(JSON.stringify(payload), "utf8");
+        const req = http.request(
+          {
+            hostname: u.hostname,
+            port: u.port || 80,
+            path: u.pathname + (u.search || ""),
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Content-Length": body.length
+            },
+            timeout: 600
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () => {
+              try {
+                const raw = Buffer.concat(chunks).toString("utf8");
+                const parsed = JSON.parse(raw || "{}");
+                if (res.statusCode >= 200 && res.statusCode < 300 && parsed.ok) {
+                  resolve(parsed);
+                } else {
+                  reject(new Error(parsed.error || ("HTTP " + res.statusCode)));
+                }
+              } catch (e) {
+                reject(new Error("响应解析失败"));
+              }
+            });
+          }
+        );
+        req.on("timeout", () => {
+          req.destroy(new Error("请求超时"));
+        });
+        req.on("error", (err) => reject(err));
+        req.write(body);
+        req.end();
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  getLocalGeminiSaveDir() {
+    const base = this.app?.vault?.adapter?.basePath;
+    if (!base) return "";
+    return path.join(base, "AI Notes", "Gemini");
+  }
+
+  getExcludeConfigPath() {
+    const folder = this.getLocalGeminiSaveDir();
+    return folder ? path.join(folder, ".gemini-md-saver-exclude.json") : "";
+  }
+
+  loadExcludeConfig() {
+    const p = this.getExcludeConfigPath();
+    if (!p) return { chat_ids: [], title_keywords: [] };
+    try {
+      const obj = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (obj && typeof obj === "object") {
+        const ids = Array.isArray(obj.chat_ids) ? obj.chat_ids.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        const kws = Array.isArray(obj.title_keywords) ? obj.title_keywords.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        return { chat_ids: ids, title_keywords: kws };
+      }
+    } catch (e) {}
+    return { chat_ids: [], title_keywords: [] };
+  }
+
+  saveExcludeConfig(cfg) {
+    const p = this.getExcludeConfigPath();
+    if (!p) return;
+    const clean = {
+      chat_ids: Array.from(new Set((cfg.chat_ids || []).map((x) => String(x || "").trim()).filter(Boolean))),
+      title_keywords: Array.from(new Set((cfg.title_keywords || []).map((x) => String(x || "").trim()).filter(Boolean)))
+    };
+    this.localWriteAtomic(p, JSON.stringify(clean, null, 2) + "\n");
+  }
+
+  isChatExcluded(chatId, title) {
+    const cfg = this.loadExcludeConfig();
+    const cid = String(chatId || "").trim().toLowerCase();
+    if (cid) {
+      for (const item of cfg.chat_ids) {
+        const m = String(item).match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+        const norm = (m ? m[1] : String(item)).trim().toLowerCase();
+        if (norm && cid === norm) return true;
+      }
+    }
+    const t = String(title || "").trim().toLowerCase();
+    if (t) {
+      for (const kw of cfg.title_keywords) {
+        if (kw && t.includes(kw.toLowerCase())) return true;
+      }
+    }
+    return false;
+  }
+
+  async excludeCurrentOmniChat() {
+    const leaves = this.getOmniChatLeaves();
+    const targetLeaf = leaves.find((l) => l?.view?.webview && l.view.currentMode !== "agent");
+    const view = targetLeaf?.view;
+    if (!view || !view.webview) {
+      new Notice("未找到已打开的 OmniChat Gemini 对话");
+      return;
+    }
+    let curUrl = "";
+    try {
+      curUrl = (typeof view.webview.getURL === "function" ? view.webview.getURL() : "") || view.webview.src || "";
+    } catch (e) {}
+    const m = String(curUrl).match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+    if (!m) {
+      new Notice("当前 OmniChat 页面没有可识别的 Gemini 对话 ID");
+      return;
+    }
+    const chatId = m[1];
+    const cfg = this.loadExcludeConfig();
+    if (!cfg.chat_ids.includes(chatId)) {
+      cfg.chat_ids.push(chatId);
+      this.saveExcludeConfig(cfg);
+      new Notice(`已将对话 ${chatId.slice(0, 8)} 加入同步排除名单`, 3200);
+    } else {
+      new Notice(`对话 ${chatId.slice(0, 8)} 已在同步排除名单中`, 2500);
+    }
+  }
+
+  localHashMsg(role, markdown) {
+    return crypto.createHash("sha256").update(role + "\n" + markdown, "utf8").digest("hex").slice(0, 16);
+  }
+
+  localIsoNow() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const tzMin = -d.getTimezoneOffset();
+    const sign = tzMin >= 0 ? "+" : "-";
+    const abs = Math.abs(tzMin);
+    const tz = sign + pad(Math.floor(abs / 60)) + ":" + pad(abs % 60);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${tz}`;
+  }
+
+  localDateStr() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  localSanitizeTitle(rawTitle, messages) {
+    let t = String(rawTitle || "").replace(/\s+/g, " ").trim();
+    if (!t || /^(Google Gemini|Gemini|New chat|新对话)$/i.test(t)) {
+      for (const m of messages) {
+        if (m.role === "user") {
+          let s = String(m.markdown || "")
+            .replace(/```[\s\S]*?```/g, " ")
+            .replace(/[#>*_`~\-\[\]()!|]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 28)
+            .trim();
+          if (s) {
+            t = s;
+            break;
+          }
+        }
+      }
+    }
+    return t || "Gemini Chat";
+  }
+
+  localSanitizeFilenamePart(s, maxLen = 40) {
+    let t = String(s || "")
+      .replace(/[\\/:*?"<>|#^\[\]\r\n\t]/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[ ._]+|[ ._]+$/g, "");
+    if (maxLen && t.length > maxLen) t = t.slice(0, maxLen).trim();
+    return t;
+  }
+
+  localBuildFrontmatter(title, href, chatId, iso) {
+    return [
+      "---",
+      "title: " + JSON.stringify(title),
+      "source: " + JSON.stringify(href),
+      "service: Gemini",
+      "chat_id: " + JSON.stringify(chatId),
+      "created: " + JSON.stringify(iso),
+      "updated: " + JSON.stringify(iso),
+      "tags:",
+      "  - AI聊天",
+      "  - Gemini",
+      "---",
+      ""
+    ].join("\n");
+  }
+
+  localSetFrontmatterField(md, key, value) {
+    const m = md.match(/^---\n([\s\S]*?)\n---\n/);
+    if (!m) return md;
+    let block = m[1];
+    const line = key + ": " + JSON.stringify(value);
+    const re = new RegExp("^" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":.*$", "m");
+    if (re.test(block)) {
+      block = block.replace(re, () => line);
+    } else {
+      block = block + "\n" + line;
+    }
+    return "---\n" + block + "\n---\n" + md.slice(m[0].length);
+  }
+
+  localSetH1Title(md, title) {
+    const safeTitle = String(title || "").replace(/\r?\n/g, " ").trim();
+    if (!safeTitle) return md;
+    const fm = md.match(/^---\n[\s\S]*?\n---\n/);
+    const prefix = fm ? fm[0] : "";
+    const body = fm ? md.slice(prefix.length) : md;
+    if (/^(\s*)# [^\n]*/.test(body)) {
+      return prefix + body.replace(/^(\s*)# [^\n]*/, (_, ws) => ws + "# " + safeTitle);
+    }
+    return md;
+  }
+
+  localBuildDesiredFilename(currentFilename, createdIso, title, chatId) {
+    const titlePart = this.localSanitizeFilenamePart(title, 40) || "Gemini Chat";
+    return `${titlePart}.md`;
+  }
+
+  localIsMatchingFilename(folder, curName, desiredFilename) {
+    if (!curName || !desiredFilename) return false;
+    if (curName === desiredFilename) return true;
+    const stem = desiredFilename.toLowerCase().endsWith(".md") ? desiredFilename.slice(0, -3) : desiredFilename;
+    const esc = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`^${esc} \\(\\d+\\)\\.md$`, "i");
+    return re.test(curName) && fs.existsSync(path.join(folder, desiredFilename));
+  }
+
+  async localRenameIfNeeded(folder, filePath, desiredFilename) {
+    if (!filePath || !desiredFilename) return { filePath, renamed: false };
+    const curName = path.basename(filePath);
+    if (this.localIsMatchingFilename(folder, curName, desiredFilename)) return { filePath, renamed: false };
+    const directTarget = path.join(folder, desiredFilename);
+    const target = fs.existsSync(directTarget) ? this.localUniquePath(folder, desiredFilename) : directTarget;
+    const relOld = this.toVaultRelPath(filePath);
+    const relNew = this.toVaultRelPath(target);
+    const tfile = relOld ? this.app.vault.getAbstractFileByPath(relOld) : null;
+    if (tfile && relNew && this.app.fileManager && typeof this.app.fileManager.renameFile === "function") {
+      const snaps = this.captureOpenViewScrolls(relOld);
+      this.geminiScrollGuardUntil.set(relOld, Date.now() + 2000);
+      this.geminiScrollGuardUntil.set(relNew, Date.now() + 2000);
+      await this.app.fileManager.renameFile(tfile, relNew);
+      if (snaps.length) this.restoreOpenViewScrolls(snaps);
+      return { filePath: target, renamed: true };
+    }
+    fs.renameSync(filePath, target);
+    return { filePath: target, renamed: true };
+  }
+
+  async reconcileLocalTitleAndFilename(chatId, rawTitle, currentPath) {
+    try {
+      const folder = this.getLocalGeminiSaveDir();
+      if (!folder || !chatId) return { path: currentPath, renamed: false };
+      const cleanTitle = String(rawTitle || "").replace(/\s+/g, " ").trim();
+      if (!cleanTitle || /^(Google Gemini|Gemini|New chat|新对话)$/i.test(cleanTitle)) {
+        return { path: currentPath, renamed: false };
+      }
+      const statePath = path.join(folder, ".gemini-md-saver-state.json");
+      let state = { version: 1, chats: {} };
+      try {
+        const obj = JSON.parse(fs.readFileSync(statePath, "utf8"));
+        if (obj && typeof obj === "object" && obj.chats && typeof obj.chats === "object") state = obj;
+      } catch (e) {}
+      const chat = state.chats[chatId] && typeof state.chats[chatId] === "object" ? state.chats[chatId] : null;
+      let filePath = currentPath && fs.existsSync(currentPath) ? currentPath : null;
+      if (!filePath && chat && chat.path) {
+        const cand = path.join(folder, chat.path);
+        if (fs.existsSync(cand)) filePath = cand;
+      }
+      if (!filePath) filePath = this.localFindFileByChatId(folder, chatId);
+      if (!filePath || !fs.existsSync(filePath)) return { path: currentPath, renamed: false };
+
+      const desiredFilename = this.localBuildDesiredFilename(path.basename(filePath), (chat && chat.created) || "", cleanTitle, chatId);
+      const oldText = fs.readFileSync(filePath, "utf8");
+      let nextText = this.localSetFrontmatterField(oldText, "title", cleanTitle);
+      nextText = this.localSetH1Title(nextText, cleanTitle);
+      if (nextText !== oldText) {
+        await this.writeVaultMarkdownPreservingScroll(filePath, nextText);
+      }
+      const res = await this.localRenameIfNeeded(folder, filePath, desiredFilename);
+      filePath = res.filePath;
+      if (chat && (chat.path !== path.basename(filePath) || chat.title !== cleanTitle)) {
+        chat.path = path.basename(filePath);
+        chat.title = cleanTitle;
+        state.chats[chatId] = chat;
+        this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+      }
+      return { path: filePath, renamed: res.renamed };
+    } catch (e) {
+      console.error("[ask-gemini] reconcileLocalTitleAndFilename error:", e);
+      return { path: currentPath, renamed: false };
+    }
+  }
+
+  localFormatMessageBlock(m) {
+    const label = m.role === "user" ? "You" : "Gemini";
+    return "\n\n---\n\n## " + label + "\n\n" + String(m.markdown || "").trim() + "\n";
+  }
+
+  localParseSeenFromFile(text) {
+    let body = String(text || "").replace(/^---\n[\s\S]*?\n---\n/, "");
+    body = body.replace(/^\s*# [^\n]*\n/, "");
+    const parts = body.split(/\n\n---\n\n(?=## (?:You|Gemini)\n\n)/);
+    const out = [];
+    for (const part of parts) {
+      const p = part.replace(/^\n+|\n+$/g, "");
+      const m = p.match(/^## (You|Gemini)\n\n([\s\S]*)$/);
+      if (!m) continue;
+      const role = m[1] === "You" ? "user" : "assistant";
+      const md = m[2].trim();
+      if (md) out.push(this.localHashMsg(role, md));
+    }
+    return out;
+  }
+
+  localSplitFileBlocks(text) {
+    const parts = String(text || "").split(/(?=\n\n---\n\n## (?:You|Gemini)\n\n)/);
+    const header = parts[0] || "";
+    const blocks = parts.slice(1);
+    const msgs = [];
+    for (const block of blocks) {
+      const m = block.match(/^\n\n---\n\n## (You|Gemini)\n\n([\s\S]*)$/);
+      if (!m) return { header, blocks, msgs: null };
+      const role = m[1] === "You" ? "user" : "assistant";
+      const md = m[2].trim();
+      if (!md) return { header, blocks, msgs: null };
+      msgs.push({ role, markdown: md });
+    }
+    return { header, blocks, msgs };
+  }
+
+  localAnalyzeNewMessages(stored, current, currentLengths = null) {
+    const empty = { prependIndices: [], appendIndices: [], replaceFrom: 0, replaceCurrentStart: 0 };
+    if (!current.length) return empty;
+    if (!stored.length) return { ...empty, appendIndices: current.map((_, i) => i) };
+    if (stored.length === current.length && stored.every((v, i) => v === current[i])) return empty;
+
+    // 1. Check if current is already a contiguous subwindow of stored (partial render after refresh)
+    if (current.length <= stored.length) {
+      for (let s = 0; s <= stored.length - current.length; s++) {
+        let ok = true;
+        for (let k = 0; k < current.length; k++) {
+          if (stored[s + k] !== current[k]) { ok = false; break; }
+        }
+        if (ok) return empty;
+      }
+    }
+
+    // 2. Common prefix match (most common case: normal conversation growth or regenerated last answer)
+    let p = 0;
+    while (p < stored.length && p < current.length && stored[p] === current[p]) p++;
+    if (p === stored.length) {
+      const appendIndices = [];
+      for (let j = p; j < current.length; j++) appendIndices.push(j);
+      return { ...empty, appendIndices };
+    }
+    if (p > 0) {
+      return { prependIndices: [], appendIndices: [], replaceFrom: p, replaceCurrentStart: p };
+    }
+
+    // 3. Suffix of stored matches prefix of current (virtualized/windowed DOM + new tail messages)
+    for (let overlap = Math.min(stored.length, current.length); overlap >= 1; overlap--) {
+      let ok = true;
+      for (let k = 0; k < overlap; k++) {
+        if (stored[stored.length - overlap + k] !== current[k]) { ok = false; break; }
+      }
+      if (ok) {
+        const appendIndices = [];
+        for (let j = overlap; j < current.length; j++) appendIndices.push(j);
+        return { ...empty, appendIndices };
+      }
+    }
+
+    // 4. Stored prefix appears later in current (user scrolled up & loaded older history)
+    for (let offset = 1; offset < current.length; offset++) {
+      if (current[offset] !== stored[0]) continue;
+      let m = 0;
+      while (m < stored.length && offset + m < current.length && stored[m] === current[offset + m]) m++;
+      const strongSingle = m === 1 && (stored.length === 1 || (currentLengths && currentLengths[offset] >= 12));
+      if (m === stored.length || (offset + m === current.length && (m >= 2 || strongSingle))) {
+        const prependIndices = [];
+        for (let j = 0; j < offset; j++) prependIndices.push(j);
+        const appendIndices = [];
+        for (let j = offset + m; j < current.length; j++) appendIndices.push(j);
+        return { prependIndices, appendIndices, replaceFrom: 0, replaceCurrentStart: 0 };
+      }
+    }
+
+    // 5. Fallback: find last anchor from stored in current
+    for (let i = stored.length - 1; i >= 0; i--) {
+      const idx = current.lastIndexOf(stored[i]);
+      if (idx !== -1) {
+        const appendIndices = [];
+        for (let j = idx + 1; j < current.length; j++) appendIndices.push(j);
+        return { ...empty, appendIndices };
+      }
+    }
+
+    return { ...empty, appendIndices: current.map((_, i) => i) };
+  }
+
+  localFindFileByChatId(folder, chatId) {
+    if (!fs.existsSync(folder)) return null;
+    const needles = [`chat_id: "${chatId}"`, `chat_id: ${chatId}`];
+    const files = fs.readdirSync(folder).filter((f) => f.endsWith(".md")).sort();
+    for (const f of files) {
+      const full = path.join(folder, f);
+      try {
+        const head = fs.readFileSync(full, "utf8").slice(0, 3000);
+        if (needles.some((n) => head.includes(n))) return full;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  localUniquePath(folder, filename) {
+    let clean = String(filename || "").replace(/[\\/:*?"<>|#^\[\]\r\n]/g, " ").replace(/\s+/g, " ").trim() || "Gemini Chat.md";
+    if (!clean.toLowerCase().endsWith(".md")) clean += ".md";
+    let target = path.join(folder, clean);
+    const stem = clean.slice(0, -3);
+    let i = 2;
+    while (fs.existsSync(target)) {
+      target = path.join(folder, `${stem} (${i}).md`);
+      i++;
+    }
+    return target;
+  }
+
+  localWriteAtomic(filePath, text) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = filePath + ".tmp";
+    fs.writeFileSync(tmp, text, "utf8");
+    fs.renameSync(tmp, filePath);
+  }
+
+  toVaultRelPath(absPath) {
+    const base = this.app?.vault?.adapter?.basePath;
+    if (!base || !absPath) return "";
+    const rel = path.relative(base, absPath);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return "";
+    return rel.split(path.sep).join("/");
+  }
+
+  snapshotSingleMarkdownView(view) {
+    if (!view || !(view instanceof MarkdownView)) return null;
+    const mode = view.getMode ? view.getMode() : "source";
+    const previewScroller = view.containerEl?.querySelector?.(".markdown-preview-view") || null;
+    const cmScroller = view.editor?.cm?.scrollDOM || null;
+    const previewTop = previewScroller ? previewScroller.scrollTop : null;
+    const cmTop = cmScroller ? cmScroller.scrollTop : null;
+    let editorScroll = null;
+    let cursor = null;
+    let viewScroll = null;
+    try {
+      if (view.editor && typeof view.editor.getScrollInfo === "function") editorScroll = view.editor.getScrollInfo();
+      if (view.editor && typeof view.editor.getCursor === "function") cursor = view.editor.getCursor();
+      if (view.currentMode && typeof view.currentMode.getScroll === "function") viewScroll = view.currentMode.getScroll();
+    } catch (_) {}
+    return { view, mode, previewTop, cmTop, editorScroll, cursor, viewScroll, ts: Date.now() };
+  }
+
+  captureOpenViewScrolls(vaultRelPath) {
+    if (!vaultRelPath) return [];
+    const snaps = [];
+    const leaves = this.app.workspace.getLeavesOfType("markdown") || [];
+    for (const leaf of leaves) {
+      const view = leaf?.view;
+      if (!view || !view.file || view.file.path !== vaultRelPath) continue;
+      const snap = this.snapshotSingleMarkdownView(view);
+      if (snap) snaps.push(snap);
+    }
+    return snaps;
+  }
+
+  restoreOpenViewScrolls(snapshots, { onlyIfJumpedToTop = false } = {}) {
+    if (!Array.isArray(snapshots) || !snapshots.length) return;
+    const timers = [];
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      for (const id of timers) window.clearTimeout(id);
+      window.removeEventListener("wheel", cancel, true);
+      window.removeEventListener("touchstart", cancel, true);
+      window.removeEventListener("pointerdown", cancel, true);
+      window.removeEventListener("keydown", cancel, true);
+    };
+    window.addEventListener("wheel", cancel, { capture: true, passive: true });
+    window.addEventListener("touchstart", cancel, { capture: true, passive: true });
+    window.addEventListener("pointerdown", cancel, { capture: true, passive: true });
+    window.addEventListener("keydown", cancel, { capture: true, passive: true });
+
+    const applyOnce = () => {
+      if (cancelled) return;
+      for (const snap of snapshots) {
+        const view = snap.view;
+        if (!view || !view.containerEl || !view.containerEl.isConnected) continue;
+        const mode = view.getMode ? view.getMode() : snap.mode;
+        if (mode === "preview") {
+          const scroller = view.containerEl.querySelector(".markdown-preview-view");
+          if (scroller && typeof snap.previewTop === "number" && snap.previewTop > 20) {
+            if (!onlyIfJumpedToTop || scroller.scrollTop < 24 || Math.abs(scroller.scrollTop - snap.previewTop) > 120) {
+              scroller.scrollTop = snap.previewTop;
+            }
+          } else if (typeof snap.viewScroll === "number" && snap.viewScroll > 1 && view.currentMode && typeof view.currentMode.applyScroll === "function") {
+            const curScroll = typeof view.currentMode.getScroll === "function" ? view.currentMode.getScroll() : 0;
+            if (!onlyIfJumpedToTop || curScroll < 1) {
+              try { view.currentMode.applyScroll(snap.viewScroll); } catch (_) {}
+            }
+          }
+        } else {
+          const cmScroller = view.editor?.cm?.scrollDOM;
+          if (cmScroller && typeof snap.cmTop === "number" && snap.cmTop > 20) {
+            if (!onlyIfJumpedToTop || cmScroller.scrollTop < 24 || Math.abs(cmScroller.scrollTop - snap.cmTop) > 120) {
+              cmScroller.scrollTop = snap.cmTop;
+            }
+          } else if (snap.editorScroll && snap.editorScroll.top > 20 && view.editor && typeof view.editor.scrollTo === "function") {
+            try { view.editor.scrollTo(snap.editorScroll.left || 0, snap.editorScroll.top); } catch (_) {}
+          }
+          if (snap.cursor && (snap.cursor.line > 0 || snap.cursor.ch > 0) && view.editor && typeof view.editor.getCursor === "function" && typeof view.editor.setCursor === "function") {
+            try {
+              const cur = view.editor.getCursor();
+              if (cur && cur.line === 0 && cur.ch === 0) {
+                const lineCount = typeof view.editor.lineCount === "function" ? view.editor.lineCount() : snap.cursor.line + 1;
+                view.editor.setCursor({ line: Math.min(snap.cursor.line, Math.max(0, lineCount - 1)), ch: snap.cursor.ch });
+              }
+            } catch (_) {}
+          }
+        }
+      }
+    };
+
+    for (const delay of [0, 35, 110, 240, 440]) {
+      timers.push(window.setTimeout(applyOnce, delay));
+    }
+    timers.push(window.setTimeout(cancel, 650));
+  }
+
+  setupGeminiScrollGuard() {
+    const recordView = (view) => {
+      if (!view || !(view instanceof MarkdownView) || !view.file) return;
+      if (!view.file.path.startsWith("AI Notes/Gemini/")) return;
+      const snap = this.snapshotSingleMarkdownView(view);
+      if (!snap) return;
+      const curTop = snap.mode === "preview" ? (snap.previewTop || 0) : (snap.cmTop || (snap.editorScroll && snap.editorScroll.top) || 0);
+      const prev = this.geminiViewScrollCache.get(view);
+      // Don't overwrite a valid scrolled-down position with a sudden jump-to-0 right after a disk modify
+      if (curTop < 16 && prev && Date.now() - prev.ts < 800) {
+        const prevTop = prev.mode === "preview" ? (prev.previewTop || 0) : (prev.cmTop || (prev.editorScroll && prev.editorScroll.top) || 0);
+        if (prevTop > 80) return;
+      }
+      this.geminiViewScrollCache.set(view, snap);
+    };
+
+    this.registerDomEvent(document, "scroll", (ev) => {
+      const t = ev.target;
+      if (!(t instanceof Element)) return;
+      if (!t.classList.contains("markdown-preview-view") && !t.classList.contains("cm-scroller")) return;
+      const leaves = this.app.workspace.getLeavesOfType("markdown") || [];
+      for (const leaf of leaves) {
+        const v = leaf?.view;
+        if (v && v.containerEl && v.containerEl.contains(t)) {
+          recordView(v);
+          break;
+        }
+      }
+    }, { capture: true, passive: true });
+
+    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+      if (leaf?.view) recordView(leaf.view);
+    }));
+
+    this.registerEvent(this.app.vault.on("modify", (file) => {
+      if (!file || !file.path || !file.path.startsWith("AI Notes/Gemini/") || !file.path.endsWith(".md")) return;
+      if (Date.now() < (this.geminiScrollGuardUntil.get(file.path) || 0)) return;
+      const leaves = this.app.workspace.getLeavesOfType("markdown") || [];
+      const snaps = [];
+      for (const leaf of leaves) {
+        const view = leaf?.view;
+        if (!view || !view.file || view.file.path !== file.path) continue;
+        const cached = this.geminiViewScrollCache.get(view) || this.snapshotSingleMarkdownView(view);
+        if (!cached) continue;
+        const savedTop = cached.mode === "preview" ? (cached.previewTop || 0) : (cached.cmTop || (cached.editorScroll && cached.editorScroll.top) || 0);
+        if (savedTop > 40 || (cached.viewScroll && cached.viewScroll > 2)) {
+          snaps.push(cached);
+        }
+      }
+      if (snaps.length) {
+        this.restoreOpenViewScrolls(snaps, { onlyIfJumpedToTop: true });
+      }
+    }));
+  }
+
+  async writeVaultMarkdownPreservingScroll(filePath, text) {
+    const relPath = this.toVaultRelPath(filePath);
+    const snapshots = relPath ? this.captureOpenViewScrolls(relPath) : [];
+    if (relPath) {
+      this.geminiScrollGuardUntil.set(relPath, Date.now() + 2000);
+    }
+    const tfile = relPath ? this.app.vault.getAbstractFileByPath(relPath) : null;
+    if (tfile && typeof this.app.vault.modify === "function") {
+      await this.app.vault.modify(tfile, text);
+    } else {
+      this.localWriteAtomic(filePath, text);
+    }
+    if (snapshots.length) {
+      this.restoreOpenViewScrolls(snapshots);
+    }
+  }
+
+  async saveChatLocally(payload) {
+    const folder = this.getLocalGeminiSaveDir();
+    if (!folder) return { ok: false, error: "vault path unavailable" };
+    fs.mkdirSync(folder, { recursive: true });
+
+    const chatId = String(payload.chat_id || payload.chatId || "").trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(chatId)) return { ok: false, error: "invalid chat_id" };
+    const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+    const messages = [];
+    for (const m of rawMessages) {
+      if (!m || typeof m !== "object") continue;
+      const role = m.role === "user" ? "user" : "assistant";
+      const md = String(m.markdown || "").trim();
+      if (md) messages.push({ role, markdown: md });
+    }
+    if (!messages.length) return { ok: false, error: "no non-empty messages" };
+
+    const title = this.localSanitizeTitle(payload.title || "", messages);
+    if (this.isChatExcluded(chatId, title)) {
+      return { ok: true, created: false, appended: 0, skipped: true, reason: "excluded", path: null, title };
+    }
+    const href = String(payload.url || payload.href || ("https://gemini.google.com/app/" + chatId));
+
+    const statePath = path.join(folder, ".gemini-md-saver-state.json");
+    let state = { version: 1, chats: {} };
+    try {
+      const obj = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      if (obj && typeof obj === "object" && obj.chats && typeof obj.chats === "object") state = obj;
+    } catch (e) {}
+
+    let chat = state.chats[chatId] && typeof state.chats[chatId] === "object" ? state.chats[chatId] : null;
+    let filePath = null;
+    if (chat && chat.path) {
+      const cand = path.join(folder, chat.path);
+      if (fs.existsSync(cand)) filePath = cand;
+    }
+    if (!filePath) {
+      const found = this.localFindFileByChatId(folder, chatId);
+      if (found) {
+        filePath = found;
+        const fname = path.basename(found);
+        if (!chat) chat = { path: fname, title, seen: [], updated: "", created: "" };
+        else chat.path = fname;
+      }
+    }
+
+    let stored = [];
+    if (filePath) {
+      if (chat && Array.isArray(chat.seen) && chat.seen.length > 0) {
+        stored = chat.seen.map(String);
+      } else {
+        try {
+          stored = this.localParseSeenFromFile(fs.readFileSync(filePath, "utf8"));
+        } catch (e) {
+          stored = [];
+        }
+      }
+    } else {
+      chat = null;
+    }
+
+    const current = messages.map((m) => this.localHashMsg(m.role, m.markdown));
+    const currentLengths = messages.map((m) => String(m.markdown || "").length);
+    const plan = this.localAnalyzeNewMessages(stored, current, currentLengths);
+    const iso = this.localIsoNow();
+
+    if (!filePath) {
+      const newIndices = plan.appendIndices;
+      if (!newIndices.length) return { ok: true, created: false, appended: 0, path: null, title };
+      const titlePart = this.localSanitizeFilenamePart(title, 40) || "Gemini Chat";
+      const filename = `${titlePart}.md`;
+      filePath = this.localUniquePath(folder, filename);
+      const newMsgs = newIndices.map((i) => messages[i]);
+      const content =
+        this.localBuildFrontmatter(title, href, chatId, iso) +
+        "\n# " + title.replace(/\n/g, " ") + "\n" +
+        newMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + "\n";
+      this.localWriteAtomic(filePath, content);
+      state.chats[chatId] = {
+        path: path.basename(filePath),
+        title,
+        seen: stored.concat(newIndices.map((i) => current[i])),
+        updated: iso,
+        created: iso
+      };
+      this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+      return { ok: true, created: true, appended: newMsgs.length, path: filePath, title };
+    }
+
+    const oldText = fs.readFileSync(filePath, "utf8");
+    const desiredFilename = this.localBuildDesiredFilename(path.basename(filePath), (chat && chat.created) || "", title, chatId);
+    const filenameMismatch = !this.localIsMatchingFilename(folder, path.basename(filePath), desiredFilename);
+    const titleChanged = (chat ? chat.title : "") !== title;
+    const needsTitleSync = titleChanged || filenameMismatch;
+    let newMsgs = [];
+    const { prependIndices, appendIndices, replaceFrom, replaceCurrentStart } = plan;
+
+    if (replaceFrom > 0) {
+      const prependMsgs = prependIndices.map((i) => messages[i]);
+      const tailMsgs = messages.slice(replaceCurrentStart);
+      const { header, blocks, msgs: parsedMsgs } = this.localSplitFileBlocks(oldText);
+      const parsedHashes = parsedMsgs ? parsedMsgs.map((m) => this.localHashMsg(m.role, m.markdown)) : null;
+      const canRewrite =
+        parsedHashes &&
+        parsedHashes.length === stored.length &&
+        parsedHashes.every((v, i) => v === stored[i]) &&
+        replaceFrom <= blocks.length;
+      if (canRewrite) {
+        let h = this.localSetFrontmatterField(header, "title", title);
+        h = this.localSetFrontmatterField(h, "updated", iso);
+        h = this.localSetH1Title(h, title);
+        const out =
+          h +
+          prependMsgs.map((m) => this.localFormatMessageBlock(m)).join("") +
+          blocks.slice(0, replaceFrom).join("") +
+          tailMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + "\n";
+        await this.writeVaultMarkdownPreservingScroll(filePath, out);
+        stored = prependIndices.map((i) => current[i]).concat(stored.slice(0, replaceFrom), current.slice(replaceCurrentStart));
+        newMsgs = prependMsgs.concat(tailMsgs);
+      } else {
+        newMsgs = tailMsgs;
+        const addition = newMsgs.map((m) => this.localFormatMessageBlock(m)).join("");
+        let out = this.localSetFrontmatterField(oldText, "title", title);
+        out = this.localSetFrontmatterField(out, "updated", iso);
+        out = this.localSetH1Title(out, title);
+        out = out.replace(/\s+$/, "") + addition + "\n";
+        await this.writeVaultMarkdownPreservingScroll(filePath, out);
+        stored = stored.concat(current.slice(replaceCurrentStart));
+      }
+    } else if (prependIndices.length || appendIndices.length) {
+      const prependMsgs = prependIndices.map((i) => messages[i]);
+      const appendMsgs = appendIndices.map((i) => messages[i]);
+      let didNew = false;
+      if (prependMsgs.length) {
+        const { header, blocks, msgs: parsedMsgs } = this.localSplitFileBlocks(oldText);
+        if (parsedMsgs && blocks.length) {
+          let h = this.localSetFrontmatterField(header, "title", title);
+          h = this.localSetFrontmatterField(h, "updated", iso);
+          h = this.localSetH1Title(h, title);
+          let out = h + prependMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + blocks.join("");
+          if (appendMsgs.length) {
+            out = out.replace(/\s+$/, "") + appendMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + "\n";
+          }
+          await this.writeVaultMarkdownPreservingScroll(filePath, out);
+          stored = prependIndices.map((i) => current[i]).concat(stored, appendIndices.map((i) => current[i]));
+          newMsgs = prependMsgs.concat(appendMsgs);
+          didNew = true;
+        }
+      }
+      if (appendMsgs.length && !didNew) {
+        const addition = appendMsgs.map((m) => this.localFormatMessageBlock(m)).join("");
+        let out = this.localSetFrontmatterField(oldText, "title", title);
+        out = this.localSetFrontmatterField(out, "updated", iso);
+        out = this.localSetH1Title(out, title);
+        out = out.replace(/\s+$/, "") + addition + "\n";
+        await this.writeVaultMarkdownPreservingScroll(filePath, out);
+        stored = stored.concat(appendIndices.map((i) => current[i]));
+        newMsgs = appendMsgs;
+        didNew = true;
+      }
+      if (!didNew && needsTitleSync) {
+        let out = this.localSetFrontmatterField(oldText, "title", title);
+        out = this.localSetFrontmatterField(out, "updated", iso);
+        out = this.localSetH1Title(out, title);
+        await this.writeVaultMarkdownPreservingScroll(filePath, out);
+      }
+    } else if (needsTitleSync) {
+      let out = this.localSetFrontmatterField(oldText, "title", title);
+      out = this.localSetFrontmatterField(out, "updated", iso);
+      out = this.localSetH1Title(out, title);
+      await this.writeVaultMarkdownPreservingScroll(filePath, out);
+    }
+
+    let renamed = false;
+    if (filenameMismatch) {
+      const renameRes = await this.localRenameIfNeeded(folder, filePath, desiredFilename);
+      filePath = renameRes.filePath;
+      renamed = renameRes.renamed;
+    }
+
+    if (!chat) chat = { path: path.basename(filePath), title, seen: stored, updated: iso, created: iso };
+    chat.path = path.basename(filePath);
+    chat.title = title;
+    chat.seen = stored;
+    chat.updated = iso;
+    if (!chat.created) chat.created = iso;
+    state.chats[chatId] = chat;
+    this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+    return { ok: true, created: false, appended: newMsgs.length, renamed, path: filePath, title };
+  }
+
+  async syncOmniChatHistory({ manual = false } = {}) {
+    if (this.omniAutoSaving) return;
+    const leaves = this.getOmniChatLeaves();
+    if (!leaves.length) {
+      if (manual) new Notice("未找到已打开的 OmniChat 侧栏");
+      return;
+    }
+
+    this.omniAutoSaving = true;
+    let handledAny = false;
+    let sawStreaming = false;
+    try {
+      const extractJS = this.buildOmniExtractConversationJS(manual);
+      for (const leaf of leaves) {
+        const view = leaf?.view;
+        if (!view || view.currentMode === "agent") {
+          continue;
+        }
+        const webviews = manual
+          ? (view.webview ? [view.webview] : [])
+          : this.getAllOmniViewWebviews(view);
+        for (const wv of webviews) {
+          if (!wv || typeof wv.executeJavaScript !== "function") continue;
+          let curUrl = "";
+          try {
+            curUrl = (typeof wv.getURL === "function" ? wv.getURL() : "") || wv.src || "";
+          } catch (e) {}
+          if (curUrl && !curUrl.includes("gemini.google.com")) {
+            this.setOmniTabStreaming(view, wv, false);
+            continue;
+          }
+
+          let res;
+          try {
+            res = await wv.executeJavaScript(extractJS);
+          } catch (e) {
+            continue;
+          }
+          if (!res || !res.ok || !res.data) {
+            if (res && res.skip === "streaming") {
+              this.setOmniTabStreaming(view, wv, true);
+              sawStreaming = true;
+              if (manual) {
+                new Notice("Gemini 正在生成回复，完成后将立即自动保存");
+                handledAny = true;
+              }
+            } else {
+              this.setOmniTabStreaming(view, wv, false);
+            }
+            continue;
+          }
+          this.setOmniTabStreaming(view, wv, false);
+
+          const data = res.data;
+          if (data.title) {
+            this.updateOmniTabTitleFromSync(view, wv, data.title, data.url);
+          }
+          if (this.isChatExcluded(data.chatId, data.title)) {
+            if (manual) {
+              new Notice("当前对话已在同步排除名单中，已跳过", 2800);
+              handledAny = true;
+            }
+            continue;
+          }
+          const fp = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 16);
+          if (!manual && this.omniSavedFingerprints.get(data.chatId) === fp) {
+            continue;
+          }
+
+          handledAny = true;
+          let out = null;
+          let usedExternal = false;
+          const tryExternal = manual || Date.now() >= (this.externalSaverDownUntil || 0);
+          if (tryExternal) {
+            try {
+              out = await this.postToGeminiMdSaver(this.settings.omniAutoSaveEndpoint, data);
+              usedExternal = true;
+              this.externalSaverDownUntil = 0;
+            } catch (err) {
+              this.externalSaverDownUntil = Date.now() + 60000;
+            }
+          }
+          if (!out) {
+            // Local Python receiver not running: write directly from Obsidian in 0ms
+            try {
+              out = await this.saveChatLocally(data);
+            } catch (localErr) {
+              console.error("[ask-gemini] saveChatLocally error:", localErr);
+              if (manual) new Notice("本地保存失败：" + String(localErr && localErr.message || localErr), 4500);
+              continue;
+            }
+          }
+          if (out && out.ok) {
+            if (usedExternal) {
+              const rec = await this.reconcileLocalTitleAndFilename(data.chatId, data.title, out.path);
+              if (rec.path) out.path = rec.path;
+              if (rec.renamed) out.renamed = true;
+            }
+            this.omniSavedFingerprints.set(data.chatId, fp);
+            if (out.created || (out.appended || 0) > 0 || out.renamed) {
+              const fname = out.path ? path.basename(out.path) : data.title;
+              const action = out.created
+                ? "已创建记录"
+                : ((out.appended || 0) > 0
+                  ? (out.renamed ? `已追加 +${out.appended} 条并同步改名` : `已追加 +${out.appended} 条`)
+                  : "已同步改名");
+              new Notice(`OmniChat ${action} → ${fname}`, 3200);
+            } else if (manual) {
+              new Notice("当前 OmniChat 对话已是最新，无需追加", 2500);
+            }
+          }
+        }
+      }
+      if (manual && !handledAny) {
+        new Notice("当前 OmniChat 未打开可保存的 Gemini 对话页", 3000);
+      }
+    } finally {
+      this.omniAutoSaving = false;
+      if (sawStreaming && this.settings.omniAutoSaveEnabled) {
+        this.scheduleOmniSync(650);
+      }
+    }
+  }
+
+  async backfillOmniChatHistory() {
+    const leaves = this.getOmniChatLeaves();
+    const targetLeaf = leaves.find((l) => l?.view?.webview && l.view.currentMode !== "agent");
+    const view = targetLeaf?.view;
+    if (!view || !view.webview || typeof view.webview.executeJavaScript !== "function") {
+      new Notice("未找到已打开的 OmniChat Gemini 对话");
+      return;
+    }
+    new Notice("正在加速滚到顶并逐屏拼接历史记录，请稍候…", 3000);
+    await this.syncOmniChatHistory({ manual: false });
+    const scrollScript = `(function(){
+      return new Promise(async function(resolve){
+        try{
+          const sleep = ms => new Promise(r => setTimeout(r, ms));
+          const findScroller = () => {
+            const cands = [document.querySelector('infinite-scroller'), document.querySelector('chat-window-content'), document.querySelector('main'), document.scrollingElement];
+            for (const el of cands) { if (el && el.scrollHeight > el.clientHeight + 20) return el; }
+            let best = null, bestDiff = 0;
+            document.querySelectorAll('div, section, main').forEach(el => {
+              const diff = el.scrollHeight - el.clientHeight;
+              if (diff > bestDiff && getComputedStyle(el).overflowY !== 'hidden') { best = el; bestDiff = diff; }
+            });
+            return best || document.scrollingElement;
+          };
+          const sc = findScroller();
+          if (!sc) { resolve({ ok: false, reason: 'no_scroller' }); return; }
+          let stagnant = 0;
+          let lastCount = (window.__ocCaptureTapeNow ? (window.__ocCaptureTapeNow() || []).length : 0);
+          for (let step = 0; step < 70; step++) {
+            const prevTop = sc.scrollTop;
+            const prevH = sc.scrollHeight;
+            const jump = Math.max(400, Math.round((sc.clientHeight || 600) * 0.80));
+            sc.scrollTop = Math.max(0, prevTop - jump);
+            await sleep(160);
+            let nowCount = (window.__ocCaptureTapeNow ? (window.__ocCaptureTapeNow() || []).length : 0);
+            for (let wait = 0; wait < 3 && nowCount === lastCount && sc.scrollHeight === prevH; wait++) {
+              await sleep(90);
+              nowCount = (window.__ocCaptureTapeNow ? (window.__ocCaptureTapeNow() || []).length : 0);
+            }
+            if (sc.scrollTop <= 2 && nowCount === lastCount) {
+              stagnant++;
+              if (stagnant >= 2) break;
+              await sleep(260);
+            } else {
+              stagnant = 0;
+              lastCount = nowCount;
+            }
+          }
+          if (window.__ocCaptureTapeNow) window.__ocCaptureTapeNow();
+          sc.scrollTop = sc.scrollHeight;
+          resolve({ ok: true, count: lastCount });
+        } catch(e) {
+          resolve({ ok: false, error: String(e) });
+        }
+      });
+    })();`;
+    try {
+      await view.webview.executeJavaScript(scrollScript);
+      await this.syncOmniChatHistory({ manual: true });
+    } catch (e) {
+      console.error("[ask-gemini] backfillOmniChatHistory error:", e);
+      new Notice("自动滚顶补齐失败：" + String(e && e.message || e), 4000);
+    }
+  }
+}
+
+class AskGeminiSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    containerEl.createEl("h2", { text: "Ask Gemini 设置" });
+
+    new Setting(containerEl)
+      .setName("目标宿主程序")
+      .setDesc("推荐选「仅 Google Chrome」，划词二级菜单会实时列出所有已打开的 Gemini 对话标签页并支持新建对话。")
+      .addDropdown((dd) =>
+        dd
+          .addOption("chrome", "仅 Google Chrome（推荐，支持对话二级菜单）")
+          .addOption("auto", "自动检测（Gemini 客户端 / Chrome）")
+          .addOption("gemini-app", "仅 Gemini 桌面客户端")
+          .setValue(this.plugin.settings.preferredHost)
+          .onChange(async (value) => {
+            this.plugin.settings.preferredHost = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("默认锁定到指定对话（可选）")
+      .setDesc("直接点击 ✨ 时优先切回的对话链接或 ID；留空则自动发往当前激活的 Gemini 标签页。")
+      .addText((text) =>
+        text
+          .setPlaceholder("留空自动匹配，或粘贴对话 ID / 链接")
+          .setValue(this.plugin.settings.targetKeyword)
+          .onChange(async (value) => {
+            this.plugin.settings.targetKeyword = value.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("自动附带笔记名与章节标题")
+      .setDesc("发送选中内容时自动在开头加上《笔记名》> 当前标题路径。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.includeContext)
+          .onChange(async (value) => {
+            this.plugin.settings.includeContext = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("粘贴后自动回车发送")
+      .setDesc("开启后自动填入并发送；关闭时仅填入输入框方便你补一句追问。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.autoSubmit)
+          .onChange(async (value) => {
+            this.plugin.settings.autoSubmit = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("默认提问后缀（可选）")
+      .setDesc("使用默认「问 Gemini」命令时自动附在选中文字下方的话，留空则只贴原文与上下文。")
+      .addText((text) =>
+        text
+          .setPlaceholder("例如：请用底层机制帮我讲明白这段")
+          .setValue(this.plugin.settings.defaultSuffix)
+          .onChange(async (value) => {
+            this.plugin.settings.defaultSuffix = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("自动监听 OmniChat 对话并追加保存")
+      .setDesc("每 5 秒检测右侧 OmniChat 的 Gemini 对话（等待回复完成后），直接按 chat_id 增量追加到库内 AI Notes/Gemini/，无需 Chrome 或额外后台脚本。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.omniAutoSaveEnabled !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.omniAutoSaveEnabled = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    const excludeCfg = this.plugin.loadExcludeConfig();
+    const excludeLines = [...excludeCfg.chat_ids, ...excludeCfg.title_keywords].join("\n");
+    new Setting(containerEl)
+      .setName("排除同步的对话（与本地接收端共享）")
+      .setDesc("每行填一个 chat_id、Gemini 链接或标题关键词（如 插件调试），写入 AI Notes/Gemini/.gemini-md-saver-exclude.json，OmniChat 与 Chrome 油猴脚本同时生效。")
+      .addTextArea((ta) => {
+        ta.setPlaceholder("chat_id_example\n测试对话")
+          .setValue(excludeLines)
+          .onChange((val) => {
+            const lines = String(val || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+            const chat_ids = [];
+            const title_keywords = [];
+            for (const line of lines) {
+              const m = line.match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+              if (m) {
+                chat_ids.push(m[1]);
+              } else if (/^[a-f0-9]{12,32}$/i.test(line)) {
+                chat_ids.push(line);
+              } else {
+                title_keywords.push(line);
+              }
+            }
+            this.plugin.saveExcludeConfig({ chat_ids, title_keywords });
+          });
+        ta.inputEl.rows = 4;
+        ta.inputEl.style.width = "240px";
+      });
+
+    containerEl.createEl("h3", { text: "常用收藏对话（显示在 ✨ 二级菜单中）" });
+
+    new Setting(containerEl)
+      .setName("管理收藏对话")
+      .setDesc("收藏长期复习对话的链接后，即使 Chrome 里关掉了该标签页，点二级菜单也能自动重新打开并填入。")
+      .addButton((btn) =>
+        btn
+          .setButtonText("一键导入当前 Chrome 对话")
+          .onClick(async () => {
+            const tabs = await this.plugin.listChromeGeminiTabs();
+            if (!tabs.length) {
+              new Notice("未检测到 Chrome 中已打开的 Gemini 对话标签页");
+              return;
+            }
+            const existing = new Set((this.plugin.settings.savedChats || []).map((c) => extractAppFragment(c.url)));
+            let added = 0;
+            for (const tab of tabs) {
+              const frag = extractAppFragment(tab.url);
+              if (!frag || !frag.startsWith("/app/") || existing.has(frag)) continue;
+              this.plugin.settings.savedChats.push({ name: tab.title, url: tab.url });
+              existing.add(frag);
+              added++;
+            }
+            await this.plugin.saveSettings();
+            new Notice(added > 0 ? `已导入 ${added} 条 Chrome 对话` : "当前打开的对话已在收藏列表中");
+            this.display();
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("+ 手动添加")
+          .setCta()
+          .onClick(async () => {
+            this.plugin.settings.savedChats.push({ name: "", url: "" });
+            await this.plugin.saveSettings();
+            this.display();
+          })
+      );
+
+    (this.plugin.settings.savedChats || []).forEach((chat, idx) => {
+      const row = new Setting(containerEl)
+        .addText((text) =>
+          text
+            .setPlaceholder("名称（如：口腔颌面外科）")
+            .setValue(chat.name || "")
+            .onChange(async (val) => {
+              this.plugin.settings.savedChats[idx].name = val.trim();
+              await this.plugin.saveSettings();
+            })
+        )
+        .addText((text) =>
+          text
+            .setPlaceholder("粘贴 Gemini 对话链接")
+            .setValue(chat.url || "")
+            .onChange(async (val) => {
+              this.plugin.settings.savedChats[idx].url = val.trim();
+              await this.plugin.saveSettings();
+            })
+        )
+        .addExtraButton((btn) =>
+          btn
+            .setIcon("trash")
+            .setTooltip("删除")
+            .onClick(async () => {
+              this.plugin.settings.savedChats.splice(idx, 1);
+              await this.plugin.saveSettings();
+              this.display();
+            })
+        );
+      row.infoEl.remove();
+    });
+  }
+}
+
+module.exports = AskGeminiPlugin;
