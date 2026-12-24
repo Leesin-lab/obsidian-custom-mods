@@ -592,10 +592,19 @@ OLD_ONUNLOAD = (
     'onunload(){var e;this.pluginActive=!1,(e=this.chatHistory)==null||e.saveStoreNow()}'
 )
 
-NEW_ONUNLOAD = (
+OLD_ONUNLOAD_V29 = (
     'onunload(){var e;this.pluginActive=!1,this._ocRemoveHeaderButtons(),(e=this.chatHistory)==null||e.saveStoreNow()}'
     '_ocIsViewVisible(){let r=this.app.workspace.rightSplit;return this.app.workspace.getLeavesOfType(_).some(l=>!(l.getRoot()===r&&r&&r.collapsed)&&Boolean(l.view&&l.view.containerEl&&l.view.containerEl.offsetParent))}'
     '_ocSyncHeaderButtons(){let active=this._ocIsViewVisible(),root=this.app.workspace.rootSplit;this.app.workspace.iterateAllLeaves(leaf=>{if(leaf.getRoot()!==root)return;if(!(leaf.view instanceof Z.FileView))return;let actionsEl=leaf.view.containerEl&&leaf.view.containerEl.querySelector(".view-header > .view-actions");if(!actionsEl)return;let btn=actionsEl.querySelector(".oc-header-toggle-btn");if(!btn){btn=actionsEl.ownerDocument.createElement("button"),btn.type="button",btn.className="clickable-icon view-action oc-header-toggle-btn",btn.setAttribute("aria-label","打开/切换 OmniChat"),Z.setIcon(btn,"messages-square"),btn.addEventListener("click",ev=>{ev.preventDefault(),ev.stopPropagation(),void this.toggleView()});let readingBtn=Array.from(actionsEl.children).find(el=>{let lbl=(el.getAttribute("aria-label")||"").toLowerCase();return/阅读|编辑|reading|editing|preview|source/.test(lbl)});readingBtn?actionsEl.insertBefore(btn,readingBtn):actionsEl.firstChild?actionsEl.insertBefore(btn,actionsEl.firstChild):actionsEl.appendChild(btn)}btn.classList.toggle("is-active",active)})}'
+    '_ocRemoveHeaderButtons(){let seen=new Set,rm=doc=>{if(!doc||seen.has(doc))return;seen.add(doc);for(let el of doc.querySelectorAll(".oc-header-toggle-btn"))el.remove()};rm(document),this.app.workspace.iterateAllLeaves(leaf=>{rm(leaf.view&&leaf.view.containerEl&&leaf.view.containerEl.ownerDocument)})}'
+)
+
+NEW_ONUNLOAD = (
+    'onunload(){var e;this.pluginActive=!1,this._ocRemoveHeaderButtons(),(e=this.chatHistory)==null||e.saveStoreNow()}'
+    '_ocFindHoverPopover(){let he=this.app.plugins&&this.app.plugins.plugins&&this.app.plugins.plugins["obsidian-hover-editor"];let leaves=this.app.workspace.getLeavesOfType(_);for(let lf of leaves){let popEl=lf.containerEl&&lf.containerEl.closest&&lf.containerEl.closest(".hover-popover.hover-editor");if(popEl){let popObj=he&&Array.isArray(he.activePopovers)?he.activePopovers.find(p=>p&&p.hoverEl===popEl):null;return{leaf:lf,popEl,popObj,he}}}return null}'
+    'async toggleHoverView(){let he=this.app.plugins&&this.app.plugins.plugins&&this.app.plugins.plugins["obsidian-hover-editor"];if(!he||typeof he.spawnPopover!="function")return this.toggleView();let found=this._ocFindHoverPopover();if(found){let{leaf,popEl,popObj}=found,isHidden=popEl.style.display==="none"||popEl.classList.contains("is-minimized");if(isHidden){popEl.style.display="",popEl.classList.contains("is-minimized")&&popObj&&typeof popObj.toggleMinimized=="function"&&popObj.toggleMinimized(),popObj&&typeof popObj.activate=="function"&&popObj.activate(),this.app.workspace.setActiveLeaf(leaf,{focus:!0})}else{popEl.style.display="none"}window.requestAnimationFrame(()=>{this._ocSyncHeaderButtons&&this._ocSyncHeaderButtons()});return}let existing=this.app.workspace.getLeavesOfType(_)[0],targetLeaf=null;if(existing&&typeof he.convertLeafToPopover=="function"){he.convertLeafToPopover(existing),targetLeaf=existing}else{targetLeaf=he.spawnPopover(void 0,()=>{targetLeaf&&this.app.workspace.setActiveLeaf(targetLeaf,{focus:!0})}),targetLeaf&&await targetLeaf.setViewState({type:_,active:!0})}let placePopover=()=>{try{let f=this._ocFindHoverPopover();if(!f)return;f.popObj&&(f.popObj._heForceProfile="omnichat",typeof f.popObj._heApplyProfileDimensions=="function"&&f.popObj._heApplyProfileDimensions("omnichat",!0));let el=f.popEl,vw=window.innerWidth||1440,vh=window.innerHeight||900,rect=el.getBoundingClientRect(),w=rect.width||Math.round(vw*.38),h=rect.height||Math.round(vh*.82);el.style.left=Math.max(16,Math.round(vw-w-20))+"px",el.style.top=Math.max(48,Math.round((vh-h)/2))+"px",f.popObj&&typeof f.popObj.activate=="function"&&f.popObj.activate(),this._ocSyncHeaderButtons&&this._ocSyncHeaderButtons()}catch(_e){}};window.requestAnimationFrame(placePopover),setTimeout(placePopover,120)}'
+    '_ocIsViewVisible(){let r=this.app.workspace.rightSplit;return this.app.workspace.getLeavesOfType(_).some(l=>{let popEl=l.containerEl&&l.containerEl.closest&&l.containerEl.closest(".hover-popover.hover-editor");if(popEl)return popEl.style.display!=="none"&&!popEl.classList.contains("is-minimized");return!(l.getRoot()===r&&r&&r.collapsed)&&Boolean(l.view&&l.view.containerEl&&l.view.containerEl.offsetParent)})}'
+    '_ocSyncHeaderButtons(){let active=this._ocIsViewVisible(),root=this.app.workspace.rootSplit;this.app.workspace.iterateAllLeaves(leaf=>{if(leaf.getRoot()!==root)return;if(!(leaf.view instanceof Z.FileView))return;let actionsEl=leaf.view.containerEl&&leaf.view.containerEl.querySelector(".view-header > .view-actions");if(!actionsEl)return;let btn=actionsEl.querySelector(".oc-header-toggle-btn");if(!btn){btn=actionsEl.ownerDocument.createElement("button"),btn.type="button",btn.className="clickable-icon view-action oc-header-toggle-btn",btn.setAttribute("aria-label","悬浮窗打开/收起 OmniChat（Option+点击 切换右侧栏）"),Z.setIcon(btn,"messages-square"),btn.addEventListener("click",ev=>{ev.preventDefault(),ev.stopPropagation(),ev.altKey?void this.toggleView():void this.toggleHoverView()}),btn.addEventListener("contextmenu",ev=>{ev.preventDefault(),ev.stopPropagation(),void this.toggleView()});let readingBtn=Array.from(actionsEl.children).find(el=>{let lbl=(el.getAttribute("aria-label")||"").toLowerCase();return/阅读|编辑|reading|editing|preview|source/.test(lbl)});readingBtn?actionsEl.insertBefore(btn,readingBtn):actionsEl.firstChild?actionsEl.insertBefore(btn,actionsEl.firstChild):actionsEl.appendChild(btn)}btn.classList.toggle("is-active",active)})}'
     '_ocRemoveHeaderButtons(){let seen=new Set,rm=doc=>{if(!doc||seen.has(doc))return;seen.add(doc);for(let el of doc.querySelectorAll(".oc-header-toggle-btn"))el.remove()};rm(document),this.app.workspace.iterateAllLeaves(leaf=>{rm(leaf.view&&leaf.view.containerEl&&leaf.view.containerEl.ownerDocument)})}'
 )
 
@@ -921,7 +930,6 @@ PART_B_SIMPLE_REPLACEMENTS = [
     ("activateView reveal-only when leaf exists", OLD_ACTIVATE_VIEW, NEW_ACTIVATE_VIEW),
     ("applyWebviewTheme multi-tab support", OLD_APPLY_THEME, NEW_APPLY_THEME),
     ("onload register note-header OmniChat button listeners", OLD_ONLOAD_TAIL, NEW_ONLOAD_TAIL),
-    ("onunload clean up note-header OmniChat buttons + helpers", OLD_ONUNLOAD, NEW_ONUNLOAD),
 ]
 
 V_OLD_PE_RE = re.compile(
@@ -971,6 +979,15 @@ def main() -> int:
             pending.append((label, old, new))
         else:
             missing.append(f"{label} (count={cnt})")
+
+    # Handle onunload + header button (Hover Editor default) upgrade from raw or v2.9
+    if NEW_ONUNLOAD not in text:
+        if text.count(OLD_ONUNLOAD_V29) == 1:
+            pending.append(("onunload + toggleHoverView header button (from v2.9)", OLD_ONUNLOAD_V29, NEW_ONUNLOAD))
+        elif text.count(OLD_ONUNLOAD) == 1:
+            pending.append(("onunload + toggleHoverView header button (from raw)", OLD_ONUNLOAD, NEW_ONUNLOAD))
+        else:
+            missing.append("onunload header button block (count!=1)")
 
     # Handle toggleView upgrade from raw or v2.9
     if NEW_TOGGLE_VIEW not in text:

@@ -226,6 +226,13 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.renderComp.load();
     this.pendingMatches = new Set();
     this.renderRaf = 0;
+    this.renderCache = new Map();
+    this.scrollerObservers = new WeakMap();
+    this.scrollerObsList = new Set();
+    this.scrollAnchorStates = new WeakMap();
+    this.anchorCleanups = new Set();
+    this.isApplyingRender = false;
+    this.lastSearchPointerMoveTs = 0;
 
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
@@ -273,8 +280,37 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.registerDomEvent(
       document,
       "keydown",
-      (ev) => this.handleSearchMatchKeydown(ev),
+      (ev) => {
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+          this.lastSearchPointerMoveTs = 0;
+        }
+        this.handleSearchMatchKeydown(ev);
+      },
       { capture: true }
+    );
+    this.registerDomEvent(
+      document,
+      "mousemove",
+      (ev) => {
+        if (ev.target instanceof Element && ev.target.closest(".float-search-modal")) {
+          this.lastSearchPointerMoveTs = performance.now();
+          const sv = this.getFloatSearchView();
+          if (sv) this.patchFloatSearchHoverFocus(sv);
+        }
+      },
+      { capture: true, passive: true }
+    );
+    this.registerDomEvent(
+      document,
+      "wheel",
+      (ev) => {
+        if (ev.target instanceof Element && ev.target.closest(".float-search-modal .search-result-container")) {
+          this.lastSearchWheelTs = performance.now();
+          const sv = this.getFloatSearchView();
+          if (sv) this.patchFloatSearchHoverFocus(sv);
+        }
+      },
+      { capture: true, passive: true }
     );
 
     this.intersectionObs = new IntersectionObserver(
@@ -286,10 +322,11 @@ class SearchRenderAndScopePlugin extends Plugin {
           }
         }
       },
-      { rootMargin: "240px 0px" }
+      { rootMargin: "0px 0px 320px 0px" }
     );
 
     this.mutationObs = new MutationObserver((mutations) => {
+      if (this.isApplyingRender) return;
       let needScanControls = false;
       let checkNativeSuggest = false;
       for (const m of mutations) {
@@ -360,6 +397,15 @@ class SearchRenderAndScopePlugin extends Plugin {
     document.body.classList.remove("srs-suppress-native-suggest");
     if (this.mutationObs) this.mutationObs.disconnect();
     if (this.intersectionObs) this.intersectionObs.disconnect();
+    if (this.scrollerObsList) {
+      for (const obs of this.scrollerObsList) obs.disconnect();
+      this.scrollerObsList.clear();
+    }
+    if (this.anchorCleanups) {
+      for (const fn of this.anchorCleanups) fn();
+      this.anchorCleanups.clear();
+    }
+    if (this.renderCache) this.renderCache.clear();
     if (this.renderRaf) window.cancelAnimationFrame(this.renderRaf);
     this.restoreAllMatches();
     document.querySelectorAll(".srs-controls-bar").forEach((el) => el.remove());
@@ -555,6 +601,7 @@ class SearchRenderAndScopePlugin extends Plugin {
     document.body.classList.toggle("srs-suppress-native-suggest", !allow);
 
     const searchView = this.getFloatSearchView();
+    this.patchFloatSearchHoverFocus(searchView);
     const suggest = this.findSuggestController(searchView);
     if (suggest) {
       if (!suggest.__srsPatched) {
@@ -580,6 +627,243 @@ class SearchRenderAndScopePlugin extends Plugin {
           suggest.close();
         } catch (_) {}
       }
+    }
+  }
+
+  patchFloatSearchHoverFocus(searchView) {
+    const dom = searchView?.dom;
+    if (!dom) return;
+    this.patchSearchVirtualScroll(searchView);
+    if (typeof dom.setFocusedItem !== "function" || dom.__srsHoverScrollPatched) return;
+    dom.__srsHoverScrollPatched = true;
+    const plugin = this;
+    const origSetFocusedItem = dom.setFocusedItem;
+    dom.setFocusedItem = function (...args) {
+      const now = performance.now();
+      const isHoverTriggered =
+        now - (plugin.lastSearchPointerMoveTs || 0) < 120 ||
+        now - (plugin.lastSearchWheelTs || 0) < 180;
+      if (!isHoverTriggered) {
+        return origSetFocusedItem.apply(this, args);
+      }
+      const modalEl = document.querySelector(".float-search-modal");
+      const scroller =
+        modalEl?.querySelector(".search-result-container") ||
+        this.infinityScroll?.scrollEl ||
+        this.el?.closest?.(".search-result-container") ||
+        this.el;
+      const prevTop = scroller ? scroller.scrollTop : null;
+      const origScrollIntoView = Element.prototype.scrollIntoView;
+      const inf = this.infinityScroll;
+      const origInfScroll = inf && typeof inf.scrollIntoView === "function" ? inf.scrollIntoView : null;
+      Element.prototype.scrollIntoView = function () {};
+      if (origInfScroll) inf.scrollIntoView = function () {};
+      let res;
+      try {
+        res = origSetFocusedItem.apply(this, args);
+      } finally {
+        Element.prototype.scrollIntoView = origScrollIntoView;
+        if (origInfScroll) inf.scrollIntoView = origInfScroll;
+      }
+      if (prevTop !== null && scroller && scroller.scrollTop !== prevTop) {
+        scroller.scrollTop = prevTop;
+      }
+      return res;
+    };
+  }
+
+  findVisibleScrollAnchor(scroller) {
+    if (!scroller) return null;
+    const sRect = scroller.getBoundingClientRect();
+    const candidates = scroller.querySelectorAll(".search-result-file-match, .search-result-file-title");
+    for (const el of candidates) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.top >= sRect.top - 2 && r.top < sRect.bottom - 10) {
+        return { el, offset: r.top - sRect.top, docY: r.top - sRect.top + scroller.scrollTop };
+      }
+    }
+    return null;
+  }
+
+  resetScrollAnchorForContainer(containerEl) {
+    const scroller = containerEl?.closest?.(".float-search-modal, .workspace-leaf-content")?.querySelector(".search-result-container");
+    if (!scroller) return;
+    const state = this.scrollAnchorStates.get(scroller);
+    if (state) state.anchor = null;
+  }
+
+  ensureScrollAnchor(scroller) {
+    if (!scroller || this.scrollAnchorStates.has(scroller)) return;
+    const state = { anchor: null, reconciling: false };
+    this.scrollAnchorStates.set(scroller, state);
+
+    const onScroll = () => this.reconcileScrollAnchor(scroller, true);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+
+    const target = scroller.querySelector(".search-results-children") || scroller;
+    const mutObs = new MutationObserver(() => {
+      if (this.isApplyingRender) return;
+      this.reconcileScrollAnchor(scroller, false);
+    });
+    mutObs.observe(target, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+
+    let resObs = null;
+    if (typeof ResizeObserver === "function") {
+      resObs = new ResizeObserver(() => {
+        if (this.isApplyingRender) return;
+        this.reconcileScrollAnchor(scroller, false);
+      });
+      resObs.observe(target);
+    }
+
+    const cleanup = () => {
+      scroller.removeEventListener("scroll", onScroll);
+      mutObs.disconnect();
+      if (resObs) resObs.disconnect();
+    };
+    this.anchorCleanups.add(cleanup);
+  }
+
+  reconcileScrollAnchor(scroller, allowRefreshAnchor) {
+    if (!this.renderEnabled || !scroller || !scroller.isConnected) return;
+    const state = this.scrollAnchorStates.get(scroller);
+    if (!state || state.reconciling) return;
+    if (scroller.scrollTop <= 5) {
+      state.anchor = null;
+      return;
+    }
+    state.reconciling = true;
+    try {
+      const sRect = scroller.getBoundingClientRect();
+      if (state.anchor && state.anchor.el.isConnected) {
+        const curRelTop = state.anchor.el.getBoundingClientRect().top - sRect.top;
+        const curDocY = curRelTop + scroller.scrollTop;
+        const delta = curDocY - state.anchor.docY;
+        if (Math.abs(delta) > 0.5 && Math.abs(delta) < 3000) {
+          scroller.scrollTop += delta;
+          state.anchor.docY = (state.anchor.el.getBoundingClientRect().top - sRect.top) + scroller.scrollTop;
+        }
+        if (allowRefreshAnchor) {
+          const afterRelTop = state.anchor.el.getBoundingClientRect().top - sRect.top;
+          if (afterRelTop < -4 || afterRelTop > sRect.height - 20) {
+            const next = this.findVisibleScrollAnchor(scroller);
+            state.anchor = next ? { el: next.el, docY: next.docY } : null;
+          }
+        }
+      } else {
+        const next = this.findVisibleScrollAnchor(scroller);
+        state.anchor = next ? { el: next.el, docY: next.docY } : null;
+      }
+    } finally {
+      state.reconciling = false;
+    }
+  }
+
+  renderMountedMatchesSync(scroller) {
+    if (!this.renderEnabled || !scroller) return;
+    const matches = scroller.querySelectorAll(".search-result-file-match");
+    for (const matchEl of matches) {
+      if (matchEl.dataset.srsRenderedSig && matchEl.querySelector(":scope > .srs-rendered")) continue;
+      const { raw, terms } = this.extractRawAndTerms(matchEl);
+      if (!raw.trim()) continue;
+      const sig = raw + "\u0000" + terms.join("|");
+      const cachedHtml = this.renderCache.get(sig);
+      if (cachedHtml !== undefined) {
+        const tmpBox = document.createElement("div");
+        tmpBox.className = "srs-rendered";
+        tmpBox.innerHTML = cachedHtml;
+        this.applyRenderedBox(matchEl, sig, tmpBox, true);
+        continue;
+      }
+      this.tryRenderSyncMatch(matchEl, raw, terms, sig, true);
+    }
+  }
+
+  patchSearchVirtualScroll(searchView) {
+    const dom = searchView?.dom;
+    if (!dom) return;
+    const plugin = this;
+
+    // 1. Wrap matchChild.prototype.render so matches render synchronously BEFORE InfinityScroll measures them
+    try {
+      const files = dom.vChildren?.children;
+      if (Array.isArray(files) && files.length) {
+        for (const f of files) {
+          const mc = f?.vChildren?.children?.[0];
+          const proto = mc && Object.getPrototypeOf(mc);
+          if (proto && typeof proto.render === "function" && !proto.__srsRenderPatched) {
+            proto.__srsRenderPatched = true;
+            const origRender = proto.render;
+            proto.render = function (...args) {
+              const res = origRender.apply(this, args);
+              if (plugin.renderEnabled && this.el instanceof HTMLElement && this.el.classList.contains("search-result-file-match")) {
+                const { raw, terms } = plugin.extractRawAndTerms(this.el);
+                if (raw.trim()) {
+                  const sig = raw + "\u0000" + terms.join("|");
+                  const cachedHtml = plugin.renderCache.get(sig);
+                  if (cachedHtml !== undefined) {
+                    const tmpBox = document.createElement("div");
+                    tmpBox.className = "srs-rendered";
+                    tmpBox.innerHTML = cachedHtml;
+                    plugin.applyRenderedBox(this.el, sig, tmpBox, true);
+                  } else {
+                    plugin.tryRenderSyncMatch(this.el, raw, terms, sig, true);
+                  }
+                }
+              }
+              return res;
+            };
+            break;
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Wrap InfinityScroll.compute / computeSync with visual-anchor lock
+    const inf = dom.infinityScroll;
+    if (!inf || inf.__srsComputePatched) return;
+    inf.__srsComputePatched = true;
+    let inAnchorLock = false;
+
+    for (const methodName of ["compute", "computeSync"]) {
+      if (typeof inf[methodName] !== "function") continue;
+      const origFn = inf[methodName];
+      inf[methodName] = function (...args) {
+        if (!plugin.renderEnabled || inAnchorLock) {
+          return origFn.apply(this, args);
+        }
+        const scroller =
+          this.scrollEl ||
+          dom.el?.closest?.(".search-result-container") ||
+          document.querySelector(".float-search-modal .search-result-container");
+        const shouldAnchor = Boolean(scroller && scroller.scrollTop > 0);
+        const anchor = shouldAnchor ? plugin.findVisibleScrollAnchor(scroller) : null;
+
+        inAnchorLock = true;
+        let res;
+        try {
+          res = origFn.apply(this, args);
+          if (scroller) {
+            plugin.renderMountedMatchesSync(scroller);
+          }
+          if (anchor && anchor.el.isConnected && scroller) {
+            const sRect = scroller.getBoundingClientRect();
+            const afterOffset = anchor.el.getBoundingClientRect().top - sRect.top;
+            const drift = afterOffset - anchor.offset;
+            if (Math.abs(drift) > 0.5) {
+              scroller.scrollTop += drift;
+            }
+          }
+        } finally {
+          inAnchorLock = false;
+        }
+        return res;
+      };
     }
   }
 
@@ -1468,6 +1752,39 @@ class SearchRenderAndScopePlugin extends Plugin {
     matches.forEach((el) => this.enqueueMatch(el));
   }
 
+  getObserverForMatch(matchEl) {
+    const scroller = matchEl.closest(".search-result-container");
+    if (!scroller) return this.intersectionObs;
+    let obs = this.scrollerObservers.get(scroller);
+    if (!obs) {
+      obs = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              obs.unobserve(entry.target);
+              void this.renderSingleMatch(entry.target);
+            }
+          }
+        },
+        { root: scroller, rootMargin: "0px 0px 1000px 0px" }
+      );
+      this.scrollerObservers.set(scroller, obs);
+      this.scrollerObsList.add(obs);
+    }
+    return obs;
+  }
+
+  setRenderCache(sig, html) {
+    if (this.renderCache.has(sig)) {
+      this.renderCache.delete(sig);
+    }
+    this.renderCache.set(sig, html);
+    if (this.renderCache.size > 400) {
+      const oldestKey = this.renderCache.keys().next().value;
+      if (oldestKey !== undefined) this.renderCache.delete(oldestKey);
+    }
+  }
+
   enqueueMatch(matchEl) {
     if (!this.renderEnabled || !(matchEl instanceof HTMLElement)) return;
     if (
@@ -1476,8 +1793,37 @@ class SearchRenderAndScopePlugin extends Plugin {
     ) {
       return;
     }
-    if (this.intersectionObs) {
-      this.intersectionObs.observe(matchEl);
+    if (matchEl.dataset.srsRenderedSig && matchEl.querySelector(":scope > .srs-rendered")) {
+      return;
+    }
+    const sv = this.getFloatSearchView();
+    if (sv) this.patchSearchVirtualScroll(sv);
+    const { raw, terms } = this.extractRawAndTerms(matchEl);
+    if (!raw.trim()) return;
+    const sig = raw + "\u0000" + terms.join("|");
+    const cachedHtml = this.renderCache.get(sig);
+    if (cachedHtml !== undefined) {
+      const tmpBox = document.createElement("div");
+      tmpBox.className = "srs-rendered";
+      tmpBox.innerHTML = cachedHtml;
+      this.applyRenderedBox(matchEl, sig, tmpBox);
+      return;
+    }
+    if (this.tryRenderSyncMatch(matchEl, raw, terms, sig)) {
+      return;
+    }
+    const scroller = matchEl.closest(".search-result-container");
+    if (scroller) {
+      const sRect = scroller.getBoundingClientRect();
+      const mRect = matchEl.getBoundingClientRect();
+      if (mRect.bottom >= sRect.top - 40 && mRect.top <= sRect.bottom + 1000) {
+        void this.renderSingleMatch(matchEl);
+        return;
+      }
+    }
+    const obs = this.getObserverForMatch(matchEl);
+    if (obs) {
+      obs.observe(matchEl);
     } else {
       this.scheduleMatchRender(matchEl);
     }
@@ -1630,6 +1976,208 @@ class SearchRenderAndScopePlugin extends Plugin {
     return wrap;
   }
 
+  needsAsyncMarkdownRender(text) {
+    if (!text) return false;
+    if (/(?<!\\)\$/.test(text)) return true;
+    if (/^\s*(?:```|~~~)/m.test(text)) return true;
+    if (/^\s*>\s*\[!/m.test(text)) return true;
+    if (/^\s*[-*+]\s+\[[ xX]\]/m.test(text)) return true;
+    if (/\[\^[^\]]+\]/.test(text)) return true;
+    return false;
+  }
+
+  buildSyncMarkdownBlock(text) {
+    const seg = document.createElement("div");
+    seg.className = "srs-md-seg markdown-rendered";
+    const lines = String(text || "").split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+      const ulMatch = line.match(/^\s*[-*+]\s+(.*)$/);
+      if (ulMatch) {
+        const ul = document.createElement("ul");
+        while (i < lines.length) {
+          const m = lines[i].match(/^\s*[-*+]\s+(.*)$/);
+          if (!m) break;
+          const li = document.createElement("li");
+          renderInlineMarkdownTo(li, m[1]);
+          ul.appendChild(li);
+          i++;
+        }
+        seg.appendChild(ul);
+        continue;
+      }
+      const olMatch = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+      if (olMatch) {
+        const ol = document.createElement("ol");
+        const startNum = parseInt(olMatch[1], 10);
+        if (startNum > 1) ol.setAttribute("start", String(startNum));
+        while (i < lines.length) {
+          const m = lines[i].match(/^\s*(\d+)[.)]\s+(.*)$/);
+          if (!m) break;
+          const li = document.createElement("li");
+          renderInlineMarkdownTo(li, m[2]);
+          ol.appendChild(li);
+          i++;
+        }
+        seg.appendChild(ol);
+        continue;
+      }
+      const bqMatch = line.match(/^\s*>\s?(.*)$/);
+      if (bqMatch) {
+        const bq = document.createElement("blockquote");
+        while (i < lines.length) {
+          const m = lines[i].match(/^\s*>\s?(.*)$/);
+          if (!m) break;
+          const p = document.createElement("p");
+          renderInlineMarkdownTo(p, m[1]);
+          bq.appendChild(p);
+          i++;
+        }
+        seg.appendChild(bq);
+        continue;
+      }
+      const hMatch = line.match(/^\s*(#{1,6})\s+(.*)$/);
+      if (hMatch) {
+        const p = document.createElement("p");
+        const strong = document.createElement("strong");
+        renderInlineMarkdownTo(strong, hMatch[2]);
+        p.appendChild(strong);
+        seg.appendChild(p);
+        i++;
+        continue;
+      }
+      const p = document.createElement("p");
+      let first = true;
+      while (i < lines.length) {
+        const cur = lines[i];
+        if (!cur.trim()) break;
+        if (/^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s?|#{1,6}\s+)/.test(cur)) break;
+        if (!first) p.appendChild(document.createElement("br"));
+        renderInlineMarkdownTo(p, cur);
+        first = false;
+        i++;
+      }
+      seg.appendChild(p);
+    }
+    return seg;
+  }
+
+  tryRenderSyncMatch(matchEl, raw, terms, sig, skipScrollComp = false) {
+    const blocks = this.splitIntoBlocks(raw);
+    for (const blk of blocks) {
+      if (blk.type === "markdown" && this.needsAsyncMarkdownRender(blk.text)) {
+        return false;
+      }
+    }
+    const tmpBox = document.createElement("div");
+    tmpBox.className = "srs-rendered";
+    for (const blk of blocks) {
+      if (blk.type === "table") {
+        const tableWrap = this.buildStaticTable(blk.lines);
+        if (tableWrap) tmpBox.appendChild(tableWrap);
+      } else {
+        const safeText = blk.text.replace(/<\/?table\b[^>]*>/gi, "");
+        tmpBox.appendChild(this.buildSyncMarkdownBlock(safeText));
+      }
+    }
+    if (terms.length > 0) {
+      this.highlightTermsInElement(tmpBox, terms);
+    }
+    this.setRenderCache(sig, tmpBox.innerHTML);
+    this.applyRenderedBox(matchEl, sig, tmpBox, skipScrollComp);
+    return true;
+  }
+
+  syncVirtualChildHeight(matchEl) {
+    try {
+      const sv = this.getFloatSearchView();
+      const rootChildren = sv?.dom?.vChildren?.children;
+      if (!Array.isArray(rootChildren)) return;
+      const resultEl = matchEl.closest(".search-result");
+      for (const fileChild of rootChildren) {
+        if (fileChild?.el === resultEl || fileChild?.el?.contains?.(matchEl)) {
+          const matchChildren = fileChild.vChildren?.children;
+          if (Array.isArray(matchChildren)) {
+            for (const mc of matchChildren) {
+              if (mc?.el === matchEl && typeof mc.height === "number") {
+                const h = matchEl.offsetHeight;
+                if (h > 0) mc.height = h;
+                break;
+              }
+            }
+          }
+          if (resultEl && typeof fileChild.height === "number") {
+            const rh = resultEl.offsetHeight;
+            if (rh > 0) fileChild.height = rh;
+          }
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+
+  applyRenderedBox(matchEl, sig, tmpBox, skipScrollComp = false) {
+    if (!this.renderEnabled || !matchEl.isConnected) return;
+    const scroller = matchEl.closest(".search-result-container");
+    if (scroller) {
+      this.ensureScrollAnchor(scroller);
+      if (!skipScrollComp) {
+        const st = this.scrollAnchorStates.get(scroller);
+        if (st && !st.anchor && scroller.scrollTop > 5) {
+          const next = this.findVisibleScrollAnchor(scroller);
+          if (next) st.anchor = { el: next.el, docY: next.docY };
+        }
+      }
+    }
+
+    this.isApplyingRender = true;
+    try {
+      let rawWrap = matchEl.querySelector(":scope > .srs-raw-hidden");
+      if (!rawWrap) {
+        rawWrap = document.createElement("span");
+        rawWrap.className = "srs-raw-hidden";
+        matchEl.insertBefore(rawWrap, matchEl.firstChild);
+      }
+
+      const children = Array.from(matchEl.childNodes);
+      for (const child of children) {
+        if (child === rawWrap) continue;
+        if (
+          child instanceof HTMLElement &&
+          (child.classList.contains("srs-rendered") ||
+            child.classList.contains("search-result-file-match-tweak") ||
+            child.classList.contains("search-result-file-match-replace-btn") ||
+            child.classList.contains("search-result-file-match-destination-file"))
+        ) {
+          continue;
+        }
+        rawWrap.appendChild(child);
+      }
+
+      const oldBox = matchEl.querySelector(":scope > .srs-rendered");
+      if (oldBox) {
+        oldBox.replaceWith(tmpBox);
+      } else {
+        matchEl.insertBefore(tmpBox, rawWrap.nextSibling);
+      }
+      matchEl.classList.add("srs-has-render");
+      matchEl.dataset.srsSig = sig;
+      matchEl.dataset.srsRenderedSig = sig;
+    } finally {
+      this.isApplyingRender = false;
+    }
+
+    if (!skipScrollComp) {
+      this.syncVirtualChildHeight(matchEl);
+      if (scroller) this.reconcileScrollAnchor(scroller, false);
+    }
+  }
+
   async renderSingleMatch(matchEl) {
     if (!this.renderEnabled || !matchEl.isConnected) return;
 
@@ -1637,67 +2185,54 @@ class SearchRenderAndScopePlugin extends Plugin {
     if (!raw.trim()) return;
 
     const sig = raw + "\u0000" + terms.join("|");
-    if (matchEl.dataset.srsSig === sig && matchEl.querySelector(":scope > .srs-rendered")) {
+    if (matchEl.dataset.srsRenderedSig === sig && matchEl.querySelector(":scope > .srs-rendered")) {
       return;
     }
-    matchEl.dataset.srsSig = sig;
-
-    let rawWrap = matchEl.querySelector(":scope > .srs-raw-hidden");
-    if (!rawWrap) {
-      rawWrap = document.createElement("span");
-      rawWrap.className = "srs-raw-hidden";
-      matchEl.insertBefore(rawWrap, matchEl.firstChild);
+    if (matchEl.dataset.srsPendingSig === sig) {
+      return;
     }
+    matchEl.dataset.srsPendingSig = sig;
 
-    const children = Array.from(matchEl.childNodes);
-    for (const child of children) {
-      if (child === rawWrap) continue;
-      if (
-        child instanceof HTMLElement &&
-        (child.classList.contains("srs-rendered") ||
-          child.classList.contains("search-result-file-match-tweak") ||
-          child.classList.contains("search-result-file-match-replace-btn") ||
-          child.classList.contains("search-result-file-match-destination-file"))
-      ) {
-        continue;
-      }
-      rawWrap.appendChild(child);
+    const cachedHtml = this.renderCache.get(sig);
+    if (cachedHtml !== undefined) {
+      const tmpBox = document.createElement("div");
+      tmpBox.className = "srs-rendered";
+      tmpBox.innerHTML = cachedHtml;
+      delete matchEl.dataset.srsPendingSig;
+      this.applyRenderedBox(matchEl, sig, tmpBox);
+      return;
     }
-
-    let renderBox = matchEl.querySelector(":scope > .srs-rendered");
-    if (!renderBox) {
-      renderBox = document.createElement("div");
-      renderBox.className = "srs-rendered";
-      matchEl.insertBefore(renderBox, rawWrap.nextSibling);
-    }
-    renderBox.empty();
-    matchEl.classList.add("srs-has-render");
 
     const blocks = this.splitIntoBlocks(raw);
     const sourcePath = this.getSourcePathForMatch(matchEl);
+    const tmpBox = document.createElement("div");
+    tmpBox.className = "srs-rendered";
 
     try {
       for (const blk of blocks) {
         if (blk.type === "table") {
-          // Pure static HTML table — completely bypasses gogoga-table post-processor!
           const tableWrap = this.buildStaticTable(blk.lines);
-          if (tableWrap) renderBox.appendChild(tableWrap);
+          if (tableWrap) tmpBox.appendChild(tableWrap);
         } else {
           const seg = document.createElement("div");
           seg.className = "srs-md-seg markdown-rendered";
-          renderBox.appendChild(seg);
-          // Strip any raw <table> tags in non-table chunks so gogoga-table never hijacks them
+          tmpBox.appendChild(seg);
           const safeText = blk.text.replace(/<\/?table\b[^>]*>/gi, "");
           await MarkdownRenderer.render(this.app, safeText, seg, sourcePath, this.renderComp);
         }
       }
 
       if (terms.length > 0) {
-        this.highlightTermsInElement(renderBox, terms);
+        this.highlightTermsInElement(tmpBox, terms);
+      }
+
+      this.setRenderCache(sig, tmpBox.innerHTML);
+      if (matchEl.isConnected && matchEl.dataset.srsPendingSig === sig) {
+        delete matchEl.dataset.srsPendingSig;
+        this.applyRenderedBox(matchEl, sig, tmpBox);
       }
     } catch (_) {
-      matchEl.classList.remove("srs-has-render");
-      renderBox.remove();
+      delete matchEl.dataset.srsPendingSig;
     }
   }
 
@@ -1765,6 +2300,8 @@ class SearchRenderAndScopePlugin extends Plugin {
       if (renderBox) renderBox.remove();
       matchEl.classList.remove("srs-has-render");
       delete matchEl.dataset.srsSig;
+      delete matchEl.dataset.srsRenderedSig;
+      delete matchEl.dataset.srsPendingSig;
     });
   }
 

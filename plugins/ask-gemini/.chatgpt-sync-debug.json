@@ -1,5 +1,5 @@
 {
-  "ts": "2026-12-24T10:13:04+08:00",
+  "ts": "2026-12-24T10:30:40+08:00",
   "stage": "extract",
   "url": "https://chatgpt.com/c/6b20ad83-a0c0-83ee-b507-9f7dc38fee52",
   "skip": "no_messages",
@@ -8,14 +8,14 @@
     "service": "chatgpt",
     "href": "https://chatgpt.com/c/6b20ad83-a0c0-83ee-b507-9f7dc38fee52",
     "chatId": "6b20ad83-a0c0-83ee-b507-9f7dc38fee52",
-    "title": "",
+    "title": "显微血管夹外观",
     "nodeCount": 0,
-    "mainTextLen": 7,
+    "mainTextLen": 39,
     "domProbe": {
       "hasMain": true,
       "articles": 0,
       "sections": 0,
-      "iframes": 0,
+      "iframes": 1,
       "testIds": [
         "app-shell-header-context-menu-surface"
       ],
@@ -27,15 +27,6 @@
         "data-disabled",
         "data-app-shell-header-slot",
         "data-app-shell-control-edge",
-        "data-app-shell-main-titlebar",
-        "data-titlebar-split-at-start",
-        "data-testid",
-        "data-app-shell-main-pane",
-        "data-resize-at-start",
-        "data-app-shell-right-panel-full-width",
-        "data-app-shell-pane-frame",
-        "data-app-shell-fade",
-        "data-app-shell-focus-area",
         "data-color",
         "data-variant",
         "data-pill",
@@ -44,14 +35,25 @@
         "data-icon-size",
         "data-suppress-active-style",
         "data-initial-home-action",
-        "data-app-shell-sidebar-toggle"
+        "data-app-shell-sidebar-toggle",
+        "data-no-autosize",
+        "data-app-shell-main-titlebar",
+        "data-titlebar-split-at-start",
+        "data-testid",
+        "data-app-shell-page-header",
+        "data-app-shell-header-toolbar",
+        "data-chat-title-menu",
+        "data-chat-share-button",
+        "data-app-shell-main-pane",
+        "data-resize-at-start",
+        "data-app-shell-right-panel-full-width"
       ],
       "tree": {
         "tag": "MAIN",
         "id": "_R_1bdqinl9iseprb342laaoqf5_",
         "cls": "[--thread-floating-content-top-inset:calc(var(--spacing)*2)]",
         "tid": "",
-        "textLen": 7,
+        "textLen": 39,
         "childCount": 3,
         "children": [
           {
@@ -67,7 +69,7 @@
             "id": "",
             "cls": "shell-header-controls [anchor-scope:--titlebar-end-controls]",
             "tid": "",
-            "textLen": 0,
+            "textLen": 7,
             "childCount": 3,
             "children": [
               {
@@ -89,7 +91,7 @@
                   {
                     "tag": "DIV",
                     "id": "",
-                    "cls": "col-span-full row-start-1 h-full min-w-max ps-[var(--spacing",
+                    "cls": "col-span-full row-start-1 h-full min-w-max ps-[max(var(--spa",
                     "tid": "",
                     "textLen": 0,
                     "childCount": 1
@@ -101,8 +103,26 @@
                 "id": "",
                 "cls": "pointer-events-none top-[var(--app-shell-page-header-offset,",
                 "tid": "app-shell-header-context-menu-surface",
-                "textLen": 0,
-                "childCount": 0
+                "textLen": 7,
+                "childCount": 2,
+                "children": [
+                  {
+                    "tag": "DIV",
+                    "id": "",
+                    "cls": "pointer-events-none w-full min-w-0 flex-1 [&_a]:pointer-even",
+                    "tid": "",
+                    "textLen": 7,
+                    "childCount": 1
+                  },
+                  {
+                    "tag": "DIV",
+                    "id": "",
+                    "cls": "ms-auto flex items-center gap-toolbar-action shrink-0",
+                    "tid": "",
+                    "textLen": 0,
+                    "childCount": 2
+                  }
+                ]
               },
               {
                 "tag": "DIV",
@@ -137,15 +157,15 @@
             "id": "",
             "cls": "relative isolate flex min-h-0 flex-1 overflow-hidden [--app-",
             "tid": "",
-            "textLen": 7,
+            "textLen": 31,
             "childCount": 1,
             "children": [
               {
                 "tag": "DIV",
                 "id": "",
-                "cls": "relative flex min-h-0 min-w-0 flex-1 flex-col",
+                "cls": "relative flex min-h-0 min-w-0 flex-1 flex-col [--app-shell-a",
                 "tid": "",
-                "textLen": 7,
+                "textLen": 31,
                 "childCount": 1,
                 "children": [
                   {
@@ -153,7 +173,7 @@
                     "id": "",
                     "cls": "relative mt-(--app-shell-main-content-frame-top-offset) flex",
                     "tid": "",
-                    "textLen": 7,
+                    "textLen": 31,
                     "childCount": 1
                   }
                 ]

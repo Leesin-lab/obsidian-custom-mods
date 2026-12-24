@@ -397,12 +397,24 @@ body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
 	color: var(--text-faint);
 }
 
+/* Prevent Chromium scroll-anchoring from fighting virtualized search list + live render */
+.float-search-modal .search-result-container,
+.float-search-modal .search-results-children,
+.workspace-leaf-content[data-type="search"] .search-result-container,
+.workspace-leaf-content[data-type="search"] .search-results-children {
+	overflow-anchor: none;
+}
+
 /* Hide raw text nodes when rendered mode is active */
 .search-result-file-match.srs-has-render > .srs-raw-hidden {
 	display: none !important;
 }
 
 /* Rendered Markdown container inside each search match */
+.search-result-file-match.srs-has-render {
+	border-radius: var(--radius-s, 6px);
+}
+
 .srs-rendered {
 	width: 100%;
 	padding-right: 18px;
@@ -411,6 +423,11 @@ body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
 	color: var(--text-normal);
 	word-break: break-word;
 	contain: layout style;
+	box-sizing: border-box;
+}
+
+.srs-rendered:has(.srs-table-wrap) {
+	padding-right: 0;
 }
 
 .srs-rendered > :first-child {
@@ -450,16 +467,21 @@ body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
 	opacity: 0.94;
 }
 
-/* Pure static table wrapper — zero gogoga-table overhead or hover shift */
+/* Pure static table wrapper — rounded corners aligned with search match hover box */
 .srs-table-wrap {
 	width: 100%;
 	overflow-x: auto;
-	margin: 4px 0;
+	overflow-y: hidden;
+	margin: 2px 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 6px);
+	box-sizing: border-box;
 }
 
 .srs-plain-table {
 	width: 100%;
-	border-collapse: collapse;
+	border-collapse: separate;
+	border-spacing: 0;
 	table-layout: auto;
 	font-size: 12.5px;
 	line-height: 1.45;
@@ -469,11 +491,23 @@ body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
 
 .srs-plain-table th,
 .srs-plain-table td {
-	border: 1px solid var(--background-modifier-border);
+	border: none;
+	border-right: 1px solid var(--background-modifier-border);
+	border-bottom: 1px solid var(--background-modifier-border);
 	padding: 4px 7px;
 	text-align: left;
 	vertical-align: top;
 	word-break: break-word;
+}
+
+.srs-plain-table tr > th:last-child,
+.srs-plain-table tr > td:last-child {
+	border-right: none;
+}
+
+.srs-plain-table tr:last-child > th,
+.srs-plain-table tr:last-child > td {
+	border-bottom: none;
 }
 
 .srs-plain-table th {

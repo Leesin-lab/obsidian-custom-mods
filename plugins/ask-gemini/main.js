@@ -1,9 +1,10 @@
-const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, setIcon, Menu } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, setIcon, Menu, requestUrl } = require("obsidian");
 const { execFile } = require("child_process");
 const http = require("http");
 const crypto = require("crypto");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 
 const GEMINI_HOST = "gemini." + "google." + "com";
 const GEMINI_APP_URL = "https://" + GEMINI_HOST + "/app";
@@ -17,8 +18,27 @@ const DEFAULT_SETTINGS = {
   preferredHost: "chrome",
   savedChats: [],
   omniAutoSaveEnabled: true,
-  omniAutoSaveEndpoint: "http://127.0.0.1:18765/save"
+  omniAutoSaveEndpoint: "http://127.0.0.1:18765/save",
+  aiTitleEnabled: true,
+  aiTitleProvider: "opencode",
+  aiTitleOpencodeModel: "opencode/deepseek-v4.1-flash-free",
+  aiTitleOpencodePath: "",
+  aiTitleApiKey: "",
+  aiTitleModel: "gemini-3.5-flash-lite",
+  aiTitleBaseUrl: "https://generativelanguage.googleapis.com"
 };
+
+const OPENCODE_FREE_TITLE_MODELS = [
+  "opencode/deepseek-v4.1-flash-free",
+  "opencode/muse-ember-1.1-free",
+  "opencode/flint-v1.1-free",
+  "opencode/hy4-flash-free",
+  "opencode/mimo-v2.6-flash-free",
+  "opencode/iceman-free",
+  "opencode/nemotron-3.5-lightning-free",
+  "opencode/nemotron-3.5-super-vl-free",
+  "opencode/subq-savant-1.4-free"
+];
 
 function escapeAppleScriptString(str) {
   return String(str || "")
@@ -84,6 +104,10 @@ class AskGeminiPlugin extends Plugin {
     this.externalSaverDownUntil = 0;
     this.omniAutoSaving = false;
     this.omniSavedFingerprints = new Map();
+    this.aiTitleQueue = [];
+    this.aiTitleRunning = false;
+    this.aiTitleDoneKeys = new Set();
+    this.aiTitleBatchRunning = false;
 
     this.addCommand({
       id: "send-selection",
@@ -168,6 +192,22 @@ class AskGeminiPlugin extends Plugin {
           mode: "current",
           suffix: "把这段和最容易混淆的概念做个对比，指出核心鉴别点。"
         });
+      }
+    });
+
+    this.addCommand({
+      id: "regenerate-ai-titles-current",
+      name: "问 Gemini：用 AI 重生成当前聊天记录的大纲标题",
+      callback: () => {
+        void this.regenerateAiTitlesForActiveFile();
+      }
+    });
+
+    this.addCommand({
+      id: "regenerate-ai-titles-all",
+      name: "问 Gemini：用 AI 批量重生成全部历史聊天记录标题",
+      callback: () => {
+        void this.regenerateAllAiTitles();
       }
     });
 
@@ -358,6 +398,10 @@ class AskGeminiPlugin extends Plugin {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, raw || {});
     if (!Array.isArray(this.settings.savedChats)) {
       this.settings.savedChats = [];
+    }
+    if (this.settings.aiTitleModel === "gemini-2.5-flash-lite" || this.settings.aiTitleModel === "gemini-2.0-flash") {
+      this.settings.aiTitleModel = "gemini-3.5-flash-lite";
+      void this.saveSettings();
     }
   }
 
@@ -3932,6 +3976,503 @@ return "OK_KEYS"
     return out.join("\n").trim();
   }
 
+  isAiTitleConfigured() {
+    if (this.settings.aiTitleEnabled === false) return false;
+    if (this.getAiTitleProvider() === "opencode") return true;
+    return String(this.settings.aiTitleApiKey || "").trim().length > 0;
+  }
+
+  getAiTitleProvider() {
+    return this.settings.aiTitleProvider === "google" ? "google" : "opencode";
+  }
+
+  resolveOpencodeBinary() {
+    const expand = (p) => {
+      const s = String(p || "").trim();
+      if (!s) return "";
+      if (s === "~") return os.homedir();
+      if (s.startsWith("~/")) return path.join(os.homedir(), s.slice(2));
+      return s;
+    };
+    const explicit = expand(this.settings.aiTitleOpencodePath);
+    const candidates = [];
+    if (explicit) candidates.push(explicit);
+    candidates.push(
+      path.join(os.homedir(), ".local/bin/opencode"),
+      "/opt/homebrew/bin/opencode",
+      "/usr/local/bin/opencode",
+      "/Users/mac/.local/bin/opencode"
+    );
+    try {
+      const nvmDir = path.join(os.homedir(), ".nvm/versions/node");
+      if (fs.existsSync(nvmDir)) {
+        for (const name of fs.readdirSync(nvmDir).sort().reverse()) {
+          candidates.push(path.join(nvmDir, name, "bin/opencode"));
+        }
+      }
+    } catch (e) {}
+    for (const c of candidates) {
+      try {
+        if (c && fs.existsSync(c)) return c;
+      } catch (e) {}
+    }
+    return "opencode";
+  }
+
+  buildAiTitlePrompt(userMd, assistantMd) {
+    const u = String(userMd || "").replace(/\r\n?/g, "\n").trim().slice(0, 500);
+    const a = String(assistantMd || "").replace(/\r\n?/g, "\n").trim().slice(0, 700);
+    return [
+      "请为下面这轮问答提炼一个极简中文大纲跳转标签（供窄侧边栏一眼扫读定位）。",
+      "严格要求：",
+      "1. 长度必须控制在 4 到 10 个字（绝不超过 12 字），越短越准越好，像书签标签而不是句子。",
+      "2. 只保留 1 个核心术语 + 关键焦点，如「Y轴角命名」「NP-FH面角P点」「基托伸展范围」「分段测量法」「II类2分类内倾机制」。",
+      "3. 彻底删掉冗余学科前缀（如「正畸头影测量中」）和虚词尾巴（如「的分析」「解析」「辨析」「原因」「探讨」「机制分析」「关于」「请问」）。",
+      "4. 只输出标题纯文本，不加引号、书名号、序号、标点或解释。",
+      "",
+      "【用户提问】",
+      u || "（空）",
+      "",
+      "【AI 回答摘要】",
+      a || "（暂无）"
+    ].join("\n");
+  }
+
+  runOpencodeTitleOnce(binary, model, prompt, timeoutMs = 45000) {
+    return new Promise((resolve, reject) => {
+      const args = [
+        "run",
+        "--model", model,
+        "--format", "json",
+        "--archived",
+        "--title", "AI标题生成",
+        prompt
+      ];
+      const env = { ...process.env };
+      const binDir = binary && binary.includes(path.sep) ? path.dirname(binary) : "";
+      if (binDir) {
+        const parts = String(env.PATH || "").split(path.delimiter).filter(Boolean);
+        if (!parts.includes(binDir)) env.PATH = `${binDir}${path.delimiter}${env.PATH || ""}`;
+      }
+      try {
+        execFile(
+          binary,
+          args,
+          { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, cwd: os.tmpdir(), env, encoding: "utf8" },
+          (err, stdout, stderr) => {
+            const extractEventError = () => {
+              let msg = "";
+              for (const line of String(stdout || "").split(/\r?\n/)) {
+                const s = line.trim();
+                if (!s) continue;
+                try {
+                  const obj = JSON.parse(s);
+                  if (obj && obj.type === "error") {
+                    const m = obj.error && (obj.error.message || obj.error.type);
+                    if (m) msg = String(m);
+                  }
+                } catch (_) {}
+              }
+              return msg;
+            };
+            if (err) {
+              const evMsg = extractEventError();
+              const extra = evMsg || String(stderr || "").trim().split(/\r?\n/).slice(-2).join(" ").trim();
+              if (err.killed || err.signal === "SIGTERM") {
+                return reject(new Error("本地 opencode 标题生成超时"));
+              }
+              return reject(new Error(`${extra || err.message || "opencode 调用失败"}`.slice(0, 240)));
+            }
+            const textParts = [];
+            let jsonLines = 0;
+            for (const line of String(stdout || "").split(/\r?\n/)) {
+              const s = line.trim();
+              if (!s) continue;
+              try {
+                const obj = JSON.parse(s);
+                jsonLines++;
+                if (obj && obj.type === "text" && obj.part && typeof obj.part.text === "string") {
+                  textParts.push(obj.part.text);
+                }
+              } catch (_) {}
+            }
+            let raw = textParts.join("\n").trim();
+            if (!raw && jsonLines === 0) raw = String(stdout || "").trim();
+            if (!raw) {
+              const extra = extractEventError() || String(stderr || "").trim().slice(0, 200);
+              return reject(new Error(`opencode 未返回标题${extra ? `：${extra}` : ""}`));
+            }
+            resolve(raw);
+          }
+        );
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  async requestAiTitleFromOpencode(prompt) {
+    const binary = this.resolveOpencodeBinary();
+    const primary = String(this.settings.aiTitleOpencodeModel || "").trim() || OPENCODE_FREE_TITLE_MODELS[0];
+    const models = [primary];
+    for (const m of OPENCODE_FREE_TITLE_MODELS) {
+      if (models.length >= 3) break;
+      if (!models.includes(m)) models.push(m);
+    }
+    const errors = [];
+    for (const model of models) {
+      try {
+        const raw = await this.runOpencodeTitleOnce(binary, model, prompt);
+        const firstLine = raw.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || "";
+        const cleaned = this.cleanHeadingCandidate(firstLine.replace(/^(?:标题|主题)[:：]\s*/i, ""), 14);
+        if (cleaned) return cleaned;
+        errors.push(`${model}: 未返回有效标题文本`);
+      } catch (err) {
+        const msg = String((err && err.message) || err).slice(0, 180);
+        errors.push(`${model}: ${msg}`);
+        console.warn(`[ask-gemini] opencode title failed (${model}):`, msg);
+      }
+    }
+    throw new Error(errors.join("；"));
+  }
+
+  async requestAiTitleFromGoogle(userMd, assistantMd, prompt) {
+    const apiKey = String(this.settings.aiTitleApiKey || "").trim();
+    if (!apiKey) throw new Error("未填写 Google AI Studio API Key");
+    let model = String(this.settings.aiTitleModel || "gemini-3.5-flash-lite").trim() || "gemini-3.5-flash-lite";
+    const baseUrl = (String(this.settings.aiTitleBaseUrl || "https://generativelanguage.googleapis.com").trim() || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
+
+    const sendReq = async (targetModel, minimal = false) => {
+      const url = `${baseUrl}/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const bodyObj = minimal
+        ? { contents: [{ parts: [{ text: prompt }] }] }
+        : {
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 256 }
+          };
+      return await requestUrl({
+        url,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+        throw: false
+      });
+    };
+
+    let resp = await sendReq(model, false);
+    if (resp && resp.status === 404) {
+      const recMatch = String(resp.text || "").match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+      if (recMatch && recMatch[1] && recMatch[1] !== model) {
+        model = recMatch[1];
+        this.settings.aiTitleModel = model;
+        void this.saveSettings();
+        resp = await sendReq(model, false);
+      }
+    }
+    if (resp && resp.status === 400) {
+      resp = await sendReq(model, true);
+    }
+    for (const waitMs of [2500, 5000]) {
+      if (!resp || resp.status === 429 || (resp.status >= 500 && resp.status < 600)) {
+        await new Promise((r) => window.setTimeout(r, waitMs));
+        resp = await sendReq(model, false);
+      } else {
+        break;
+      }
+    }
+    if (!resp || resp.status < 200 || resp.status >= 300) {
+      let errMsg = `HTTP ${resp ? resp.status : "unknown"}`;
+      try {
+        const j = resp && resp.json ? resp.json : JSON.parse((resp && resp.text) || "{}");
+        if (j && j.error && j.error.message) errMsg = `${errMsg}: ${j.error.message}`;
+      } catch (_) {}
+      throw new Error(errMsg);
+    }
+    const data = resp.json || JSON.parse(resp.text || "{}");
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const rawText = parts
+      .filter((p) => p && !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join(" ")
+      .trim();
+    const firstLine = rawText.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || "";
+    const cleaned = this.cleanHeadingCandidate(firstLine.replace(/^(?:标题|主题)[:：]\s*/i, ""), 14);
+    if (!cleaned) throw new Error("模型未返回有效标题文本");
+    return cleaned;
+  }
+
+  async requestAiRoundTitle(userMd, assistantMd = "", { throwOnError = false } = {}) {
+    const prompt = this.buildAiTitlePrompt(userMd, assistantMd);
+    const provider = this.getAiTitleProvider();
+    const hasGoogleKey = String(this.settings.aiTitleApiKey || "").trim().length > 0;
+    const backends = provider === "google"
+      ? [hasGoogleKey ? "google" : null, "opencode"]
+      : ["opencode", hasGoogleKey ? "google" : null];
+    const errors = [];
+    for (const backend of backends) {
+      if (!backend) continue;
+      try {
+        const title = backend === "google"
+          ? await this.requestAiTitleFromGoogle(userMd, assistantMd, prompt)
+          : await this.requestAiTitleFromOpencode(prompt);
+        if (title) return title;
+        errors.push(`${backend}: 未返回有效标题文本`);
+      } catch (err) {
+        const msg = String((err && err.message) || err);
+        errors.push(`${backend}: ${msg}`);
+        console.warn(`[ask-gemini] AI title backend ${backend} failed:`, msg);
+      }
+    }
+    const combined = errors.join("；") || "未配置可用的标题生成后端";
+    if (throwOnError) throw new Error(combined);
+    console.warn("[ask-gemini] requestAiRoundTitle error:", combined);
+    return "";
+  }
+
+  async patchRoundTitleInFile(filePath, userHash, newTitle, occurrenceIndex = 0) {
+    if (!filePath || !userHash || !newTitle || !fs.existsSync(filePath)) return false;
+    const safeTitle = String(newTitle).replace(/[\r\n]+/g, " ").trim();
+    if (!safeTitle) return false;
+    const relPath = this.toVaultRelPath(filePath);
+    const tfile = relPath ? this.app.vault.getAbstractFileByPath(relPath) : null;
+    let curText = "";
+    if (tfile && typeof this.app.vault.read === "function") {
+      curText = await this.app.vault.read(tfile);
+    } else {
+      curText = fs.readFileSync(filePath, "utf8");
+    }
+    const escHash = String(userHash).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(<!-- oc-msg:user:${escHash} -->\\n\\n---\\n\\n## )([^\\n]+)`, "g");
+    const targetOcc = Math.max(0, Number(occurrenceIndex) || 0);
+    let seenOcc = 0;
+    let changed = false;
+    const updated = curText.replace(re, (full, prefix, oldTitle) => {
+      const curOcc = seenOcc++;
+      if (curOcc !== targetOcc) return full;
+      if (oldTitle.trim() === safeTitle) return full;
+      changed = true;
+      return prefix + safeTitle;
+    });
+    if (!changed || updated === curText) return false;
+    await this.writeVaultMarkdownPreservingScroll(filePath, updated);
+    return true;
+  }
+
+  extractRoundPairsFromMessages(messages, targetIndices = null) {
+    if (!Array.isArray(messages) || !messages.length) return [];
+    const occByUserIdx = new Map();
+    const hashCounts = new Map();
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!m || m.role !== "user" || !m.markdown) continue;
+      const h = this.localHashMsg("user", m.markdown);
+      const occ = hashCounts.get(h) || 0;
+      hashCounts.set(h, occ + 1);
+      occByUserIdx.set(i, occ);
+    }
+    const targetSet = Array.isArray(targetIndices) && targetIndices.length ? new Set(targetIndices) : null;
+    const pickedUserIdx = new Set();
+    if (targetSet) {
+      for (const idx of targetSet) {
+        const m = messages[idx];
+        if (!m) continue;
+        if (m.role === "user") {
+          pickedUserIdx.add(idx);
+        } else if (idx > 0 && messages[idx - 1] && messages[idx - 1].role === "user") {
+          pickedUserIdx.add(idx - 1);
+        }
+      }
+    } else {
+      for (let i = 0; i < messages.length; i++) {
+        if (messages[i] && messages[i].role === "user") pickedUserIdx.add(i);
+      }
+    }
+    const pairs = [];
+    const sortedIdx = Array.from(pickedUserIdx).sort((a, b) => a - b);
+    for (const uIdx of sortedIdx) {
+      const u = messages[uIdx];
+      if (!u || !u.markdown) continue;
+      const a = (uIdx + 1 < messages.length && messages[uIdx + 1] && messages[uIdx + 1].role === "assistant") ? messages[uIdx + 1] : null;
+      pairs.push({
+        userHash: this.localHashMsg("user", u.markdown),
+        occurrenceIndex: occByUserIdx.get(uIdx) || 0,
+        assistantHash: a ? this.localHashMsg("assistant", a.markdown) : "",
+        userMd: u.markdown,
+        assistantMd: a ? a.markdown : ""
+      });
+    }
+    return pairs;
+  }
+
+  parseRoundPairsFromMarkdown(fileText) {
+    const { msgs } = this.localSplitFileBlocks(fileText);
+    if (!Array.isArray(msgs) || !msgs.length) return [];
+    const pairs = [];
+    const hashCounts = new Map();
+    for (let i = 0; i < msgs.length; i++) {
+      const cur = msgs[i];
+      if (!cur || cur.role !== "user") continue;
+      const occ = hashCounts.get(cur.hash) || 0;
+      hashCounts.set(cur.hash, occ + 1);
+      let uBody = String(cur.markdown || "");
+      uBody = uBody.replace(/^---\s*\n+## [^\n]+\s*\n+/, "").trim();
+      uBody = uBody
+        .split("\n")
+        .map((line, idx) => {
+          let l = line.replace(/^>\s?/, "");
+          if (idx === 0) l = l.replace(/^问[:：]\s*/, "");
+          return l;
+        })
+        .join("\n")
+        .trim();
+      const next = (i + 1 < msgs.length && msgs[i + 1] && msgs[i + 1].role === "assistant") ? msgs[i + 1] : null;
+      pairs.push({
+        userHash: cur.hash,
+        occurrenceIndex: occ,
+        assistantHash: next ? next.hash : "",
+        userMd: uBody,
+        assistantMd: next ? String(next.markdown || "").trim() : ""
+      });
+    }
+    return pairs;
+  }
+
+  enqueueAiTitlePairs(filePath, pairs, { force = false, delayMs = 250 } = {}) {
+    if (!this.isAiTitleConfigured() || !filePath || !Array.isArray(pairs) || !pairs.length) return;
+    for (const pair of pairs) {
+      if (!pair || !pair.userHash || !pair.userMd) continue;
+      if (!force && pair.assistantMd && this.extractAssistantTitleTag(pair.assistantMd).title) continue;
+      const occ = pair.occurrenceIndex || 0;
+      const key = `${filePath}::${pair.userHash}#${occ}::${pair.assistantHash || ""}`;
+      if (!force && this.aiTitleDoneKeys.has(key)) continue;
+      const existIdx = this.aiTitleQueue.findIndex((q) => q.filePath === filePath && q.userHash === pair.userHash && (q.occurrenceIndex || 0) === occ);
+      const item = {
+        filePath,
+        userHash: pair.userHash,
+        occurrenceIndex: occ,
+        assistantHash: pair.assistantHash || "",
+        userMd: pair.userMd,
+        assistantMd: pair.assistantMd || "",
+        key,
+        delayMs
+      };
+      if (existIdx !== -1) this.aiTitleQueue[existIdx] = item;
+      else this.aiTitleQueue.push(item);
+    }
+    void this.processAiTitleQueue();
+  }
+
+  async processAiTitleQueue() {
+    if (this.aiTitleRunning) return;
+    this.aiTitleRunning = true;
+    try {
+      while (this.aiTitleQueue.length > 0) {
+        const item = this.aiTitleQueue.shift();
+        if (!item || !this.isAiTitleConfigured()) break;
+        const title = await this.requestAiRoundTitle(item.userMd, item.assistantMd);
+        if (title) {
+          await this.patchRoundTitleInFile(item.filePath, item.userHash, title, item.occurrenceIndex || 0);
+          this.aiTitleDoneKeys.add(item.key);
+        }
+        if (this.aiTitleQueue.length > 0 && item.delayMs > 0) {
+          await new Promise((r) => window.setTimeout(r, item.delayMs));
+        }
+      }
+    } finally {
+      this.aiTitleRunning = false;
+    }
+  }
+
+  async regenerateAiTitlesForFile(filePath, { showNotice = true, delayMs = 1200 } = {}) {
+    if (!this.isAiTitleConfigured()) {
+      if (showNotice) new Notice("请先在「Ask Gemini」设置中开启功能，并选择本地 opencode 免费模型（或填入 Google AI Studio API Key）", 4000);
+      return { total: 0, updated: 0, failed: 0, failedRounds: [] };
+    }
+    if (!filePath || !fs.existsSync(filePath)) return { total: 0, updated: 0, failed: 0, failedRounds: [] };
+    const relPath = this.toVaultRelPath(filePath);
+    const tfile = relPath ? this.app.vault.getAbstractFileByPath(relPath) : null;
+    const text = (tfile && typeof this.app.vault.read === "function")
+      ? await this.app.vault.read(tfile)
+      : fs.readFileSync(filePath, "utf8");
+    const pairs = this.parseRoundPairsFromMarkdown(text);
+    let updated = 0;
+    let failed = 0;
+    const failedRounds = [];
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      const title = await this.requestAiRoundTitle(pair.userMd, pair.assistantMd);
+      if (title) {
+        const changed = await this.patchRoundTitleInFile(filePath, pair.userHash, title, pair.occurrenceIndex || 0);
+        if (changed) updated++;
+        this.aiTitleDoneKeys.add(`${filePath}::${pair.userHash}#${pair.occurrenceIndex || 0}::${pair.assistantHash || ""}`);
+      } else {
+        failed++;
+        failedRounds.push(i + 1);
+      }
+      if (i + 1 < pairs.length && delayMs > 0) {
+        await new Promise((r) => window.setTimeout(r, delayMs));
+      }
+    }
+    if (showNotice) {
+      const failText = failed ? `（失败 ${failed}：第 ${failedRounds.join("、")} 轮）` : "";
+      new Notice(`已完成《${path.basename(filePath, ".md")}》大纲标题重生成：更新 ${updated}/${pairs.length} 轮${failText}`, 4500);
+    }
+    return { total: pairs.length, updated, failed, failedRounds };
+  }
+
+  async regenerateAiTitlesForActiveFile() {
+    const file = this.app.workspace.getActiveFile();
+    if (!file || (!file.path.startsWith("AI Notes/Gemini/") && !file.path.startsWith("AI Notes/ChatGPT/"))) {
+      new Notice("请先打开一篇 AI Notes/Gemini 或 AI Notes/ChatGPT 下的聊天记录文档", 3500);
+      return;
+    }
+    const base = this.app?.vault?.adapter?.basePath;
+    if (!base) return;
+    const absPath = path.join(base, file.path);
+    new Notice(`正在用 AI 重生成《${file.basename}》的大纲标题…`, 2500);
+    await this.regenerateAiTitlesForFile(absPath, { showNotice: true, delayMs: 1200 });
+  }
+
+  async regenerateAllAiTitles() {
+    if (this.aiTitleBatchRunning) {
+      new Notice("已有历史标题重生成任务在后台运行，请稍候…", 2500);
+      return;
+    }
+    if (!this.isAiTitleConfigured()) {
+      new Notice("请先在「Ask Gemini」设置中开启功能，并选择本地 opencode 免费模型（或填入 Google AI Studio API Key）", 4000);
+      return;
+    }
+    const folders = [this.getLocalSaveDir("gemini"), this.getLocalSaveDir("chatgpt")].filter((d) => d && fs.existsSync(d));
+    const files = [];
+    for (const dir of folders) {
+      for (const name of fs.readdirSync(dir).sort()) {
+        if (name.endsWith(".md") && !name.startsWith(".")) files.push(path.join(dir, name));
+      }
+    }
+    if (!files.length) {
+      new Notice("未找到本地 AI 聊天记录文档", 2800);
+      return;
+    }
+    this.aiTitleBatchRunning = true;
+    new Notice(`开始后台批量重生成 ${files.length} 篇历史聊天记录的大纲标题…`, 3200);
+    let totalRounds = 0;
+    let totalUpdated = 0;
+    let totalFailed = 0;
+    try {
+      for (let idx = 0; idx < files.length; idx++) {
+        const fp = files[idx];
+        const res = await this.regenerateAiTitlesForFile(fp, { showNotice: false, delayMs: 1500 });
+        totalRounds += res.total;
+        totalUpdated += res.updated;
+        totalFailed += res.failed;
+        new Notice(`大纲标题进度 (${idx + 1}/${files.length})：《${path.basename(fp, ".md")}》更新 ${res.updated}/${res.total} 轮${res.failed ? `（失败 ${res.failed}）` : ""}`, 3200);
+      }
+      new Notice(`历史标题批量重生成完成：共处理 ${files.length} 篇、更新 ${totalUpdated}/${totalRounds} 轮${totalFailed ? `（失败 ${totalFailed}）` : ""}`, 5000);
+    } finally {
+      this.aiTitleBatchRunning = false;
+    }
+  }
+
   async saveChatLocally(payload) {
     const rawUrl = String(payload.url || payload.href || "");
     const service = (String(payload.service || "").toLowerCase() === "chatgpt" || /chatgpt\.com|chat\.openai\.com/i.test(rawUrl))
@@ -4023,6 +4564,7 @@ return "OK_KEYS"
         created: iso
       };
       this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+      this.enqueueAiTitlePairs(filePath, this.extractRoundPairsFromMessages(messages, newIndices), { delayMs: 250 });
       return { ok: true, created: true, appended: newMsgs.length, path: filePath, title };
     }
 
@@ -4032,12 +4574,14 @@ return "OK_KEYS"
     const titleChanged = (chat ? chat.title : "") !== title;
     const needsTitleSync = titleChanged || filenameMismatch;
     let newMsgs = [];
+    let touchedIndices = [];
     const { prependIndices, appendIndices, replaceFrom, replaceCurrentStart } = plan;
 
     if (replaceFrom > 0) {
       const prependMsgs = prependIndices.map((i) => messages[i]);
       const tailIndices = [];
       for (let ti = replaceCurrentStart; ti < messages.length; ti++) tailIndices.push(ti);
+      touchedIndices = prependIndices.concat(tailIndices);
       const tailMsgs = tailIndices.map((i) => messages[i]);
       const { header, blocks, msgs: parsedMsgs } = this.localSplitFileBlocks(oldText);
       const parsedHashes = parsedMsgs ? parsedMsgs.map((m) => m.hash || this.localHashMsg(m.role, m.markdown)) : null;
@@ -4071,6 +4615,7 @@ return "OK_KEYS"
     } else if (prependIndices.length || appendIndices.length) {
       const prependMsgs = prependIndices.map((i) => messages[i]);
       const appendMsgs = appendIndices.map((i) => messages[i]);
+      touchedIndices = prependIndices.concat(appendIndices);
       let didNew = false;
       if (prependMsgs.length) {
         const { header, blocks, msgs: parsedMsgs } = this.localSplitFileBlocks(oldText);
@@ -4127,6 +4672,9 @@ return "OK_KEYS"
     if (!chat.created) chat.created = iso;
     state.chats[chatId] = chat;
     this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+    if (touchedIndices.length > 0 && filePath) {
+      this.enqueueAiTitlePairs(filePath, this.extractRoundPairsFromMessages(messages, touchedIndices), { delayMs: 250 });
+    }
     return { ok: true, created: false, appended: newMsgs.length, renamed, path: filePath, title };
   }
 
@@ -4259,6 +4807,16 @@ return "OK_KEYS"
               const rec = await this.reconcileLocalTitleAndFilename(data.chatId, data.title, out.path);
               if (rec.path) out.path = rec.path;
               if (rec.renamed) out.renamed = true;
+              if ((out.created || (out.appended || 0) > 0) && out.path && Array.isArray(data.messages)) {
+                const cleanMsgs = data.messages
+                  .filter((m) => m && typeof m === "object")
+                  .map((m) => ({ role: m.role === "user" ? "user" : "assistant", markdown: this.cleanMessageMarkdown(m.role === "user" ? "user" : "assistant", m.markdown || "") }))
+                  .filter((m) => m.markdown);
+                const startIdx = out.created ? 0 : Math.max(0, cleanMsgs.length - Math.max(2, (out.appended || 0) + 1));
+                const extIndices = [];
+                for (let ei = startIdx; ei < cleanMsgs.length; ei++) extIndices.push(ei);
+                this.enqueueAiTitlePairs(out.path, this.extractRoundPairsFromMessages(cleanMsgs, extIndices), { delayMs: 250 });
+              }
             }
             this.omniSavedFingerprints.set(fpKey, fp);
             if (out.created || (out.appended || 0) > 0 || out.renamed) {
@@ -4471,6 +5029,152 @@ class AskGeminiSettingTab extends PluginSettingTab {
         ta.inputEl.rows = 4;
         ta.inputEl.style.width = "240px";
       });
+
+    containerEl.createEl("h3", { text: "AI 后台自动生成大纲标题（本地 opencode 免费模型 / Google AI Studio）" });
+
+    new Setting(containerEl)
+      .setName("启用后台 AI 自动起标题")
+      .setDesc("每轮问答同步落盘后，在后台静默生成 4–10 字大纲标题并就地更新 ## 标题，完全不往聊天窗口插入提示词（0 污染）。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.aiTitleEnabled !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.aiTitleEnabled = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("起标题后端（优先免费）")
+      .setDesc("推荐「本地 opencode 免费模型」：直接调用本机 opencode CLI 的免费模型，不消耗 Google 配额；免费池偶发 429 限流时会自动切换备用免费模型，若仍失败且已填 Google Key 则回退 Google。反之后端选 Google 时若失败也会回退 opencode。")
+      .addDropdown((dd) =>
+        dd
+          .addOption("opencode", "本地 opencode 免费模型（推荐，无需 API Key）")
+          .addOption("google", "Google AI Studio（Gemini API）")
+          .setValue(this.plugin.getAiTitleProvider())
+          .onChange(async (value) => {
+            this.plugin.settings.aiTitleProvider = value === "google" ? "google" : "opencode";
+            await this.plugin.saveSettings();
+            this.display();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("opencode 免费模型")
+      .setDesc("默认 DeepSeek V4.1 Flash Free（实测标题生成约 3–4 秒、cost=0）；失败时自动依次尝试其他免费模型。")
+      .addDropdown((dd) => {
+        const curModel = this.plugin.settings.aiTitleOpencodeModel || OPENCODE_FREE_TITLE_MODELS[0];
+        const labels = {
+          "opencode/deepseek-v4.1-flash-free": "DeepSeek V4.1 Flash Free（推荐）",
+          "opencode/muse-ember-1.1-free": "Muse Ember 1.1 Free",
+          "opencode/flint-v1.1-free": "Flint 1.1 Free",
+          "opencode/hy4-flash-free": "Hy4 Flash Free",
+          "opencode/mimo-v2.6-flash-free": "MiMo V2.6 Flash Free",
+          "opencode/iceman-free": "Iceman Free",
+          "opencode/nemotron-3.5-lightning-free": "Nemotron 3.5 Lightning Free",
+          "opencode/nemotron-3.5-super-vl-free": "Nemotron 3.5 Super VL Free",
+          "opencode/subq-savant-1.4-free": "SubQ Savant 1.4 Free"
+        };
+        const models = [...OPENCODE_FREE_TITLE_MODELS];
+        if (curModel && !models.includes(curModel)) models.push(curModel);
+        for (const id of models) dd.addOption(id, labels[id] || id);
+        dd.setValue(curModel).onChange(async (value) => {
+          this.plugin.settings.aiTitleOpencodeModel = value;
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("opencode 可执行文件（可选）")
+      .setDesc("留空自动探测 ~/.local/bin/opencode、Homebrew、nvm 等位置；如你的 opencode 装在别处可填绝对路径。")
+      .addText((text) => {
+        text.inputEl.style.width = "300px";
+        text
+          .setPlaceholder("留空自动探测")
+          .setValue(this.plugin.settings.aiTitleOpencodePath || "")
+          .onChange(async (value) => {
+            this.plugin.settings.aiTitleOpencodePath = value.trim();
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Google AI Studio API Key（回退用，可选）")
+      .setDesc("在 aistudio.google.com/apikey 申请并粘贴到此处，仅保存在本机插件配置中，不会上传到任何第三方。")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.inputEl.style.width = "260px";
+        text
+          .setPlaceholder("AIzaSy...")
+          .setValue(this.plugin.settings.aiTitleApiKey || "")
+          .onChange(async (value) => {
+            this.plugin.settings.aiTitleApiKey = value.trim();
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Google 起标题模型")
+      .setDesc("默认使用 Gemini 3.5 Flash-Lite（若模型退役导致 404，将自动切换至官方提示的最新替代模型）。")
+      .addDropdown((dd) => {
+        const curModel = this.plugin.settings.aiTitleModel || "gemini-3.5-flash-lite";
+        const presets = [
+          ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite（推荐，最快）"],
+          ["gemini-3.5-flash", "Gemini 3.5 Flash（均衡）"],
+          ["gemini-2.5-flash", "Gemini 2.5 Flash（旧版兼容）"]
+        ];
+        for (const [id, label] of presets) dd.addOption(id, label);
+        if (!presets.some(([id]) => id === curModel)) dd.addOption(curModel, curModel);
+        dd.setValue(curModel).onChange(async (value) => {
+          this.plugin.settings.aiTitleModel = value;
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("Google API 地址（可选）")
+      .setDesc("默认直连 Google 官方接口（自动走系统代理）；如使用自建反代可填自定义 Base URL。")
+      .addText((text) => {
+        text.inputEl.style.width = "260px";
+        text
+          .setPlaceholder("https://generativelanguage.googleapis.com")
+          .setValue(this.plugin.settings.aiTitleBaseUrl || "https://generativelanguage.googleapis.com")
+          .onChange(async (value) => {
+            this.plugin.settings.aiTitleBaseUrl = value.trim() || "https://generativelanguage.googleapis.com";
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("连接测试与历史标题升级")
+      .setDesc("可先点测试确认当前起标题后端连通（会实际生成一条示例标题），再一键为 AI Notes/Gemini 与 ChatGPT 中的全部历史记录重生成大纲标题。")
+      .addButton((btn) =>
+        btn
+          .setButtonText("测试标题生成连接")
+          .onClick(async () => {
+            btn.setDisabled(true);
+            try {
+              const sample = await this.plugin.requestAiRoundTitle(
+                "安氏II类2分类的典型临床特征与形成机制是什么？",
+                "安氏II类2分类表现为磨牙远中关系，上颌中切牙舌倾、侧切牙唇倾，常伴深覆𬌗与下颌闭口路径受限。",
+                { throwOnError: true }
+              );
+              new Notice(`标题生成连接成功！示例标题：${sample}`, 4500);
+            } catch (err) {
+              new Notice(`标题生成连接失败：${String(err && err.message || err)}`, 5500);
+            } finally {
+              btn.setDisabled(false);
+            }
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("一键重生成全部历史标题")
+          .setCta()
+          .onClick(() => {
+            void this.plugin.regenerateAllAiTitles();
+          })
+      );
 
     containerEl.createEl("h3", { text: "常用收藏对话（显示在 ✨ 二级菜单中）" });
 
