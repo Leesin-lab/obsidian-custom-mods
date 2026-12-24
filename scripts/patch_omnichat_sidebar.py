@@ -52,8 +52,8 @@ MAIN_JS = Path(
 BACKUP_JS = MAIN_JS.with_name("main.js.bak.20261222")
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
 
-SIDEBAR_MARKER = "__omnichat_sidebar_compact_v2_6_2"
-TYPO_MARKER = "__oc_typo_controls_v2_7"
+SIDEBAR_MARKER = "__omnichat_sidebar_compact_v2_9"
+TYPO_MARKER = "__oc_typo_controls_v2_9"
 
 # --- Part A: Blank-screen & stability fixes ---
 PART_A_REPLACEMENTS = [
@@ -105,7 +105,7 @@ OLD_PE_TAIL = """\t\t\t\t\t\tmain, [role="main"] {
 \t\t\t\t\t\t}
 \t\t\t\t\t\\`;"""
 
-NEW_PE_TAIL = """\t\t\t\t\t\t/* __omnichat_sidebar_compact_v2_6_2 */
+NEW_PE_TAIL = """\t\t\t\t\t\t/* __omnichat_sidebar_compact_v2_9 */
 \t\t\t\t\t\thtml, body {
 \t\t\t\t\t\t\tmargin: 0 !important;
 \t\t\t\t\t\t\tpadding: 0 !important;
@@ -126,6 +126,96 @@ NEW_PE_TAIL = """\t\t\t\t\t\t/* __omnichat_sidebar_compact_v2_6_2 */
 \t\t\t\t\t\tupsell-button,
 \t\t\t\t\t\t.get-app-button {
 \t\t\t\t\t\t\tdisplay: none !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\t/* ChatGPT Nord/light surface harmony & complete pitch-black elimination */
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] body,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"].dark,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .dark {
+\t\t\t\t\t\t\t--bg-primary: var(--omnichat-bg, #2e3440) !important;
+\t\t\t\t\t\t\t--bg-secondary: var(--omnichat-bg-secondary, #272c36) !important;
+\t\t\t\t\t\t\t--bg-tertiary: var(--omnichat-bg-alt, #3b4252) !important;
+\t\t\t\t\t\t\t--bg-elevated-primary: var(--omnichat-input-bg, var(--omnichat-bg-secondary, #272c36)) !important;
+\t\t\t\t\t\t\t--bg-elevated-secondary: var(--omnichat-bg-secondary, #272c36) !important;
+\t\t\t\t\t\t\t--main-surface-primary: var(--omnichat-bg, #2e3440) !important;
+\t\t\t\t\t\t\t--main-surface-secondary: var(--omnichat-bg-secondary, #272c36) !important;
+\t\t\t\t\t\t\t--main-surface-tertiary: var(--omnichat-bg-alt, #3b4252) !important;
+\t\t\t\t\t\t\t--main-surface-background: var(--omnichat-bg, #2e3440) !important;
+\t\t\t\t\t\t\t--sidebar-surface-primary: var(--omnichat-bg-secondary, #272c36) !important;
+\t\t\t\t\t\t\t--sidebar-surface-secondary: var(--omnichat-bg-alt, #3b4252) !important;
+\t\t\t\t\t\t\t--sidebar-surface-tertiary: var(--omnichat-bg-alt, #3b4252) !important;
+\t\t\t\t\t\t\t--composer-surface: var(--omnichat-input-bg, var(--omnichat-bg-secondary, #272c36)) !important;
+\t\t\t\t\t\t\t--composer-surface-primary: var(--omnichat-input-bg, var(--omnichat-bg-secondary, #272c36)) !important;
+\t\t\t\t\t\t\t--message-surface: var(--omnichat-bg-alt, #3b4252) !important;
+\t\t\t\t\t\t\t--surface-primary: var(--omnichat-bg, #2e3440) !important;
+\t\t\t\t\t\t\t--surface-secondary: var(--omnichat-bg-secondary, #272c36) !important;
+\t\t\t\t\t\t\t--border-default: var(--omnichat-border, rgba(136, 192, 208, 0.2)) !important;
+\t\t\t\t\t\t\t--border-light: var(--omnichat-border, rgba(136, 192, 208, 0.16)) !important;
+\t\t\t\t\t\t\t--border-medium: var(--omnichat-border, rgba(136, 192, 208, 0.22)) !important;
+\t\t\t\t\t\t\t--text-primary: var(--omnichat-text, #eceff4) !important;
+\t\t\t\t\t\t\t--text-secondary: var(--omnichat-text-muted, #9aa5b1) !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #page-header,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] header,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #thread-bottom-container,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #thread-bottom,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .content-fade,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .bg-token-main-surface-primary,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .bg-token-bg-primary,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-oc-chatgpt-bgfix="1"] {
+\t\t\t\t\t\t\tbackground-color: var(--omnichat-bg, var(--main-surface-primary, #2e3440)) !important;
+\t\t\t\t\t\t\tbackground-image: none !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #thread-bottom-container::before,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #thread-bottom-container::after,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .content-fade::before,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .content-fade::after {
+\t\t\t\t\t\t\tbackground: none !important;
+\t\t\t\t\t\t\tbackground-image: none !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-oc-chatgpt-sidebar-bgfix="1"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] nav[aria-label],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid="left-sidebar"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #stage-slideover-sidebar,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #sidebar-header,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] .bg-token-sidebar-surface-primary {
+\t\t\t\t\t\t\tbackground-color: var(--omnichat-bg-secondary, var(--sidebar-surface-primary, #272c36)) !important;
+\t\t\t\t\t\t\tbackground-image: none !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid="open-sidebar-button"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid="close-sidebar-button"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid="create-new-chat-button"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] header button,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] header a,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #page-header button,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-oc-chatgpt-btnfix="1"] {
+\t\t\t\t\t\t\tbackground-color: transparent !important;
+\t\t\t\t\t\t\tbackground-image: none !important;
+\t\t\t\t\t\t\tbox-shadow: none !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] header button:hover,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #page-header button:hover {
+\t\t\t\t\t\t\tbackground-color: color-mix(in srgb, var(--omnichat-text, #eceff4) 10%, transparent) !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] form[data-type="unified-composer"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid="composer-background"],
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-oc-chatgpt-composer="1"] {
+\t\t\t\t\t\t\tbackground-color: var(--omnichat-input-bg, var(--omnichat-bg-secondary, #272c36)) !important;
+\t\t\t\t\t\t\tbackground-image: none !important;
+\t\t\t\t\t\t\tborder: 1px solid var(--omnichat-border, rgba(136, 192, 208, 0.24)) !important;
+\t\t\t\t\t\t\tborder-radius: 18px !important;
+\t\t\t\t\t\t\tbox-shadow: light-dark(0 2px 10px rgba(15, 23, 42, 0.08), 0 2px 10px rgba(0, 0, 0, 0.2)) !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-oc-chatgpt-composer-inner="1"] {
+\t\t\t\t\t\t\tbackground-color: transparent !important;
+\t\t\t\t\t\t\tbackground-image: none !important;
+\t\t\t\t\t\t\tbox-shadow: none !important;
+\t\t\t\t\t\t}
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] form[data-type="unified-composer"]:focus-within,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid="composer-background"]:focus-within,
+\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-oc-chatgpt-composer="1"]:focus-within {
+\t\t\t\t\t\t\tborder-color: var(--omnichat-accent, rgba(136, 192, 208, 0.55)) !important;
+\t\t\t\t\t\t\tbox-shadow: 0 0 0 2px color-mix(in srgb, var(--omnichat-accent, #5b8ec9) 20%, transparent), light-dark(0 4px 14px rgba(15, 23, 42, 0.1), 0 4px 14px rgba(0, 0, 0, 0.26)) !important;
 \t\t\t\t\t\t}
 \t\t\t\t\t\t@media (max-width: 760px) {
 \t\t\t\t\t\t\t/* Compact Gemini top bar */
@@ -275,9 +365,24 @@ NEW_PE_TAIL = """\t\t\t\t\t\t/* __omnichat_sidebar_compact_v2_6_2 */
 \t\t\t\t\t\t\t\ttransform: scale(0.78) !important;
 \t\t\t\t\t\t\t\topacity: 0.7 !important;
 \t\t\t\t\t\t\t}
+\t\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #page-header {
+\t\t\t\t\t\t\t\tmin-height: 40px !important;
+\t\t\t\t\t\t\t\theight: 40px !important;
+\t\t\t\t\t\t\t\tpadding-left: 8px !important;
+\t\t\t\t\t\t\t\tpadding-right: 8px !important;
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t\thtml[data-oc-host="chatgpt"] [data-testid^="conversation-turn"] {
+\t\t\t\t\t\t\t\tpadding-left: 10px !important;
+\t\t\t\t\t\t\t\tpadding-right: 10px !important;
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t\thtml[data-oc-host="chatgpt"] #thread-bottom-container {
+\t\t\t\t\t\t\t\tpadding-left: 8px !important;
+\t\t\t\t\t\t\t\tpadding-right: 8px !important;
+\t\t\t\t\t\t\t\tpadding-bottom: 8px !important;
+\t\t\t\t\t\t\t}
 \t\t\t\t\t\t}
 \t\t\t\t\t\\`;
-\t\t\t\t\t(function(){try{const isPromo=(s)=>{if(!s||s.length>48)return false;const l=s.toLowerCase();return l.includes('get app')||l.includes('获取应用')||l.includes('下载应用');};let done=false;const hidePromo=()=>{if(done)return true;const nodes=document.querySelectorAll('header a,header button,header [role="button"],[role="banner"] a,[role="banner"] button,top-bar-actions a,top-bar-actions button,boq-header a,boq-header button');for(const el of nodes){if(el.dataset&&el.dataset.ocHiddenPromo==='1'){done=true;continue;}if(isPromo((el.textContent||'').trim())){el.setAttribute('data-oc-hidden-promo','1');el.style.setProperty('display','none','important');done=true;}}return done;};if(!hidePromo()){setTimeout(hidePromo,600);setTimeout(hidePromo,1800);setTimeout(hidePromo,4000);}}catch(_e){}})();"""
+\t\t\t\t\t(function(){try{const h=(location.hostname||'').toLowerCase();const isGPT=/(^|\\\\.)(chatgpt\\\\.com|chat\\\\.openai\\\\.com)$/.test(h);if(isGPT)document.documentElement.setAttribute('data-oc-host','chatgpt');const isPromo=(s)=>{if(!s||s.length>48)return false;const l=s.toLowerCase();return l.includes('get app')||l.includes('获取应用')||l.includes('下载应用');};let done=false;const hidePromo=()=>{if(done)return true;const nodes=document.querySelectorAll('header a,header button,header [role="button"],[role="banner"] a,[role="banner"] button,top-bar-actions a,top-bar-actions button,boq-header a,boq-header button');for(const el of nodes){if(el.dataset&&el.dataset.ocHiddenPromo==='1'){done=true;continue;}if(isPromo((el.textContent||'').trim())){el.setAttribute('data-oc-hidden-promo','1');el.style.setProperty('display','none','important');done=true;}}return done;};if(!isGPT&&!hidePromo()){setTimeout(hidePromo,600);setTimeout(hidePromo,1800);setTimeout(hidePromo,4000);}if(isGPT){const isNeutralDark=(bg)=>{if(!bg||bg==='transparent'||bg==='rgba(0, 0, 0, 0)')return false;const m=bg.match(/^rgba?\\\\((\\\\d+),\\\\s*(\\\\d+),\\\\s*(\\\\d+)(?:,\\\\s*([\\\\d.]+))?\\\\)/);if(!m)return false;const r=+m[1],g=+m[2],b=+m[3],a=m[4]===undefined?1:+m[4];return a>0.45&&r<=38&&g<=38&&b<=38&&Math.abs(r-g)<=6&&Math.abs(g-b)<=6;};const isGptPromo=(s)=>{if(!s||s.length>36)return false;const l=s.toLowerCase();return l==='升级订阅'||l==='升级套餐'||l==='升级'||l==='upgrade'||l==='upgrade plan'||l==='get plus'||l==='get go'||l.includes('升级订阅')||l.includes('upgrade plan')||l.includes('upgrade to plus');};const fixGpt=()=>{try{const btns=document.querySelectorAll('a,button,[role="button"]');for(const el of btns){if(el.dataset&&el.dataset.ocHiddenPromo==='1')continue;const t=(el.textContent||'').replace(/\\\\s+/g,' ').trim();if(isGptPromo(t)){el.setAttribute('data-oc-hidden-promo','1');el.style.setProperty('display','none','important');}}const disc=document.querySelectorAll('#thread-bottom-container div,#thread-bottom-container span,#thread-bottom-container p,footer div,footer span');for(const el of disc){if(el.children&&el.children.length>1)continue;const t=(el.textContent||'').trim();if(t.length>8&&t.length<120&&(/chatgpt.*(犯错|mistakes|important info|重要信息)/i.test(t))){el.setAttribute('data-oc-hidden-promo','1');el.style.setProperty('display','none','important');}}document.querySelectorAll('header button,header a,header [role="button"],#page-header button,#page-header a,[role="banner"] button').forEach(el=>{if(isNeutralDark(getComputedStyle(el).backgroundColor))el.setAttribute('data-oc-chatgpt-btnfix','1');});document.querySelectorAll('header,header div,#page-header,#page-header div,[role="banner"],[role="banner"] div').forEach(el=>{if(el.matches('button,a,[role="button"],[role="tooltip"]'))return;if(isNeutralDark(getComputedStyle(el).backgroundColor))el.setAttribute('data-oc-chatgpt-bgfix','1');});document.querySelectorAll('nav,nav *,aside,aside *,#stage-slideover-sidebar,#stage-slideover-sidebar *,[data-testid="left-sidebar"],[data-testid="left-sidebar"] *,[role="dialog"] nav,[role="dialog"] nav *,[role="dialog"] > div,[role="dialog"] > div > div').forEach(el=>{if(!el||el.nodeType!==1)return;if(el.matches('svg,path,img,input,code,pre,[role="tooltip"],[data-testid="profile-avatar"]'))return;if(isNeutralDark(getComputedStyle(el).backgroundColor)){if(el.matches('button,a,[role="button"]')&&!el.closest('[data-testid="profile-button"]')){el.setAttribute('data-oc-chatgpt-btnfix','1');}else{el.setAttribute('data-oc-chatgpt-sidebar-bgfix','1');}}});const form=document.querySelector('form[data-type="unified-composer"],#thread-bottom-container form,main form');let composerCard=document.querySelector('[data-testid="composer-background"]')||form;if(form&&composerCard===form){const innerCard=form.querySelector('div[class*="rounded-"]');if(innerCard&&innerCard.querySelector('#prompt-textarea,textarea,[contenteditable="true"]'))composerCard=innerCard;}if(composerCard){composerCard.setAttribute('data-oc-chatgpt-composer','1');composerCard.querySelectorAll('div').forEach(d=>{if(d.matches('button,a,[role="button"],[role="tooltip"],code,pre'))return;if(isNeutralDark(getComputedStyle(d).backgroundColor))d.setAttribute('data-oc-chatgpt-composer-inner','1');});let p=composerCard.parentElement;for(let i=0;i<6&&p&&p!==document.body;i++){if(isNeutralDark(getComputedStyle(p).backgroundColor))p.setAttribute('data-oc-chatgpt-bgfix','1');p=p.parentElement;}}document.querySelectorAll('#thread-bottom-container,#thread-bottom-container *,footer,footer *').forEach(el=>{if(!el||el.nodeType!==1)return;if(composerCard&&(el===composerCard||composerCard.contains(el)))return;if(el.matches('button,a,svg,path,code,pre,[role="tooltip"]'))return;if(isNeutralDark(getComputedStyle(el).backgroundColor))el.setAttribute('data-oc-chatgpt-bgfix','1');});}catch(_e){}};fixGpt();setTimeout(fixGpt,400);setTimeout(fixGpt,1200);setTimeout(fixGpt,2800);if(!window.__ocChatGptObserverBound){window.__ocChatGptObserverBound=true;let tm=null;const obs=new MutationObserver(()=>{if(tm)return;tm=setTimeout(()=>{tm=null;fixGpt();},200);});obs.observe(document.documentElement,{childList:true,subtree:true});}}}catch(_e){}})();"""
 
 OLD_ARIA = 'this.browserShellEl.setAttribute("aria-label","Embedded AI browser");'
 NEW_ARIA = 'void "oc_no_aria";'
@@ -348,7 +453,7 @@ OLD_DOM_READY_V26 = (
     'this.pendingText&&this.flushPendingText()})'
 )
 
-NEW_DOM_READY = (
+OLD_DOM_READY_V28 = (
     'e.addEventListener("mouseenter",()=>{activeDocument.activeElement!==e&&e.focus()}),'
     '(this._ocApplyZoom=()=>{try{'
     'let pf=this._ocLoadPrefs?this._ocLoadPrefs():{zoomMode:"auto",zoomManual:.9};'
@@ -381,6 +486,41 @@ NEW_DOM_READY = (
     'this.pendingText&&this.flushPendingText()})'
 )
 
+
+NEW_DOM_READY = (
+    'e.addEventListener("mouseenter",()=>{activeDocument.activeElement!==e&&e.focus()}),'
+    '(this._ocApplyZoom=()=>{try{'
+    'let pf=this._ocLoadPrefs?this._ocLoadPrefs():{zoomMode:"auto",zoomManual:.9};'
+    'let z=1;if(pf.zoomMode==="manual"){z=Math.max(.7,Math.min(1.3,Number(pf.zoomManual)||.9))}'
+    'else{let w=(this.hostEl&&this.hostEl.clientWidth)||0;if(!w)return;z=w<330?.78:w<400?.83:w<480?.88:w<560?.94:1}'
+    'let wvs=new Set();this.webview&&wvs.add(this.webview);'
+    'Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)});'
+    'wvs.forEach(wv=>{try{if((wv._ocReady||(wv===this.webview&&this.webviewReady))&&typeof wv.setZoomFactor=="function")wv.setZoomFactor(z)}catch(_e){}})'
+    '}catch(_err){}}),'
+    '(this._ocSetupExtraWebview=wv=>{if(!wv||wv._ocExtraBound)return;wv._ocExtraBound=!0;'
+    'wv.addEventListener("mouseenter",()=>{activeDocument.activeElement!==wv&&wv.focus()});'
+    'let applyWv=()=>{wv._ocReady=!0;this.lastInteractedAt=Date.now();'
+    'wv.executeJavaScript&&(wv.executeJavaScript(Le()),wv.executeJavaScript(Pe()));'
+    'this.applyWebviewTheme&&this.applyWebviewTheme(wv);'
+    'this._ocApplyTypography&&this._ocApplyTypography(wv);this._ocApplyZoom&&this._ocApplyZoom();'
+    'this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,wv)};'
+    'wv.addEventListener("dom-ready",()=>{if(this.webview===wv){this.webviewReady=!0,this.clearLoadWatchdog(),this.setLoading(!1),this.updateNavButtons()}'
+    'applyWv();setTimeout(()=>{try{applyWv()}catch(_e){}},900)});'
+    'wv.addEventListener("did-finish-load",()=>{applyWv()});'
+    'let onNav=ev=>{if(this.webview===wv&&ev&&typeof ev.url=="string"&&/^https?:\/\//i.test(ev.url))this.activeUrl=ev.url;'
+    'applyWv();this.webview===wv&&this.updateNavButtons&&this.updateNavButtons()};'
+    'wv.addEventListener("did-navigate",onNav),wv.addEventListener("did-navigate-in-page",onNav)}),'
+    '(typeof ResizeObserver!="undefined"&&this.hostEl&&('
+    'this._ocZoomObs&&this._ocZoomObs.disconnect(),'
+    'this._ocZoomObs=new ResizeObserver(()=>this._ocApplyZoom&&this._ocApplyZoom()),'
+    'this._ocZoomObs.observe(this.hostEl))),'
+    'e.addEventListener("dom-ready",()=>{var t;e._ocReady=!0,this.webviewReady=!0,'
+    'this.clearLoadWatchdog(),this.setLoading(!1),(t=this.fallbackEl)==null||t.hide(),'
+    'this.lastInteractedAt=Date.now(),e.executeJavaScript&&(e.executeJavaScript(Le()),'
+    'e.executeJavaScript(Pe())),this.applyWebviewTheme(e),this._ocApplyTypography&&this._ocApplyTypography(e),'
+    'this._ocApplyZoom&&this._ocApplyZoom(),this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,e),this.updateNavButtons(),'
+    'this.pendingText&&this.flushPendingText()})'
+)
 OLD_DID_NAV_RAW = (
     'e.addEventListener("did-navigate",()=>{this.lastInteractedAt=Date.now(),'
     'e.executeJavaScript&&e.executeJavaScript(Pe()),this.applyWebviewTheme(),this.updateNavButtons()}),'
@@ -456,7 +596,7 @@ OLD_SERVICE_ROW_TAIL = (
     'this.openExternalBtnEl.addEventListener("click",()=>{var a,l;let i=((l=(a=this.webview)==null?void 0:a.getURL)==null?void 0:l.call(a))||this.activeUrl;i&&this.getWin().open(i)})}'
 )
 
-TYPO_INJECT_JS = r'''/* __oc_typo_controls_v2_7 */
+TYPO_INJECT_JS = r'''/* __oc_typo_controls_v2_9 */
 (this._ocTypoDefaults={fontPreset:"pingfang",customFont:"",fontSize:14.5,lineHeight:1.72,letterSpacing:.02,pSpacing:.55,fontWeight:400,zoomMode:"auto",zoomManual:.9,applyInput:!0,autoNeonMedium:!0},
 this._ocFontPresets=[
   ["pingfang","苹方简体 (PingFang SC)",'"PingFang SC", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB", sans-serif'],
@@ -479,9 +619,11 @@ this._ocBuildTypoCSS=pf=>{
   let fs=Number(pf.fontSize)||14.5,lh=Number(pf.lineHeight)||1.72,ls=Number(pf.letterSpacing)||0,ps=Number(pf.pSpacing)||.55,fw=Number(pf.fontWeight)||400;
   let ufs=Math.max(12,fs-.5),ulh=Math.max(1.38,+(lh-.12).toFixed(2)),ifs=Math.max(12.5,fs-.5);
   let ffRule=ff?`font-family: ${ff} !important;`:"";
-  let inRule=pf.applyInput?`.ql-editor, rich-textarea .ql-editor, rich-textarea [contenteditable="true"], textarea { ${ffRule} font-size: ${ifs}px !important; line-height: 1.55 !important; letter-spacing: ${ls}em !important; }`:"";
+  let ffVarRule=ff?`--font-sans: ${ff} !important;`:"";
+  let inRule=pf.applyInput?`.ql-editor, rich-textarea .ql-editor, rich-textarea [contenteditable="true"], #prompt-textarea, #prompt-textarea p, #prompt-textarea .ProseMirror, .ProseMirror, textarea { ${ffRule} font-size: ${ifs}px !important; line-height: 1.55 !important; letter-spacing: ${ls}em !important; }`:"";
   return `
-html, body {
+:root, html, body {
+  ${ffVarRule}
   -webkit-font-smoothing: antialiased !important;
   -moz-osx-font-smoothing: grayscale !important;
   text-rendering: optimizeLegibility !important;
@@ -489,17 +631,26 @@ html, body {
 }
 .markdown, .markdown p, .markdown li, .markdown td, .markdown th, .markdown blockquote,
 .markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6,
+.markdown span, .markdown strong, .markdown b, .markdown em, .markdown a,
 message-content, model-response, .model-response-text, .response-content,
-user-query, .query-text, .prose, .prose p, .prose li {
+user-query, .query-text,
+[data-message-author-role="assistant"], [data-message-author-role="assistant"] p, [data-message-author-role="assistant"] li,
+[data-message-author-role="assistant"] td, [data-message-author-role="assistant"] th, [data-message-author-role="assistant"] blockquote,
+[data-message-author-role="assistant"] h1, [data-message-author-role="assistant"] h2, [data-message-author-role="assistant"] h3,
+[data-message-author-role="assistant"] h4, [data-message-author-role="assistant"] h5, [data-message-author-role="assistant"] h6,
+[data-message-author-role="assistant"] span, [data-message-author-role="assistant"] strong, [data-message-author-role="assistant"] b,
+[data-message-author-role="user"], [data-message-author-role="user"] .whitespace-pre-wrap, [data-message-author-role="user"] div, [data-message-author-role="user"] p,
+article[data-testid^="conversation-turn"] .prose, article[data-testid^="conversation-turn"] .prose *,
+.prose, .prose p, .prose li, .prose span, .prose strong, .prose h1, .prose h2, .prose h3, .prose h4 {
   ${ffRule}
 }
-.markdown, message-content, .model-response-text, .response-content, .prose {
+.markdown, message-content, .model-response-text, .response-content, .prose, [data-message-author-role="assistant"] {
   font-size: ${fs}px !important;
   line-height: ${lh} !important;
   letter-spacing: ${ls}em !important;
   font-weight: ${fw} !important;
 }
-.markdown p, message-content p, .prose p {
+.markdown p, message-content p, .prose p, [data-message-author-role="assistant"] p {
   font-size: ${fs}px !important;
   line-height: ${lh} !important;
   letter-spacing: ${ls}em !important;
@@ -507,25 +658,32 @@ user-query, .query-text, .prose, .prose p, .prose li {
   margin-top: ${ps}em !important;
   margin-bottom: ${ps}em !important;
 }
-.markdown li, message-content li, .prose li {
+.markdown li, message-content li, .prose li, [data-message-author-role="assistant"] li {
   font-size: ${fs}px !important;
   line-height: ${lh} !important;
   letter-spacing: ${ls}em !important;
   font-weight: ${fw} !important;
+  margin-top: ${+(ps*0.35).toFixed(2)}em !important;
+  margin-bottom: ${+(ps*0.35).toFixed(2)}em !important;
 }
-.markdown h1, message-content h1 { font-size: 1.32em !important; line-height: 1.38 !important; font-weight: 600 !important; margin-top: 0.9em !important; margin-bottom: 0.38em !important; }
-.markdown h2, message-content h2 { font-size: 1.18em !important; line-height: 1.42 !important; font-weight: 600 !important; margin-top: 0.85em !important; margin-bottom: 0.34em !important; }
-.markdown h3, message-content h3 { font-size: 1.08em !important; line-height: 1.46 !important; font-weight: 600 !important; margin-top: 0.72em !important; margin-bottom: 0.28em !important; }
-.markdown blockquote, message-content blockquote {
+.markdown li > p, .prose li > p, [data-message-author-role="assistant"] li > p {
+  margin-top: ${+(ps*0.25).toFixed(2)}em !important;
+  margin-bottom: ${+(ps*0.25).toFixed(2)}em !important;
+}
+.markdown h1, message-content h1, .prose h1, [data-message-author-role="assistant"] h1 { font-size: 1.32em !important; line-height: 1.38 !important; font-weight: 600 !important; margin-top: 0.9em !important; margin-bottom: 0.38em !important; }
+.markdown h2, message-content h2, .prose h2, [data-message-author-role="assistant"] h2 { font-size: 1.18em !important; line-height: 1.42 !important; font-weight: 600 !important; margin-top: 0.85em !important; margin-bottom: 0.34em !important; }
+.markdown h3, message-content h3, .prose h3, [data-message-author-role="assistant"] h3 { font-size: 1.08em !important; line-height: 1.46 !important; font-weight: 600 !important; margin-top: 0.72em !important; margin-bottom: 0.28em !important; }
+.markdown blockquote, message-content blockquote, .prose blockquote, [data-message-author-role="assistant"] blockquote {
   border-left: 3px solid rgba(136, 192, 208, 0.55) !important;
   padding-left: 0.85em !important;
   margin: 0.55em 0 !important;
   opacity: 0.92;
 }
-user-query, .query-text {
+user-query, .query-text, [data-message-author-role="user"], [data-message-author-role="user"] .whitespace-pre-wrap, [data-message-author-role="user"] p {
   font-size: ${ufs}px !important;
   line-height: ${ulh} !important;
   letter-spacing: ${ls}em !important;
+  font-weight: ${fw} !important;
 }
 ${inRule}
 pre, pre code, code, .code-block, .code-block * {
@@ -538,7 +696,7 @@ pre, pre code, code, .code-block, .code-block * {
 }
 `;
 },
-this._ocApplyTypography=(targetWv)=>{try{let css=this._ocBuildTypoCSS(this._ocLoadPrefs());let js=`(function(){try{let id='oc-typo-style',el=document.getElementById(id);if(!el){el=document.createElement('style');el.id=id;(document.head||document.documentElement).appendChild(el);}el.textContent=${JSON.stringify(css)};}catch(_e){}})();`;let wvs=new Set();if(targetWv){wvs.add(targetWv)}else{this.webview&&wvs.add(this.webview);Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)})}wvs.forEach(wv=>{try{if((wv._ocReady||(wv===this.webview&&this.webviewReady))&&typeof wv.executeJavaScript=="function")wv.executeJavaScript(js)}catch(_e){}})}catch(_e){}},
+this._ocApplyTypography=(targetWv)=>{try{let css=this._ocBuildTypoCSS(this._ocLoadPrefs());let js=`(function(){try{let id='oc-typo-style',el=document.getElementById(id);if(!el){el=document.createElement('style');el.id=id;}(document.head||document.documentElement).appendChild(el);el.textContent=${JSON.stringify(css)};}catch(_e){}})();`;let wvs=new Set();if(targetWv){wvs.add(targetWv)}else{this.webview&&wvs.add(this.webview);Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)})}wvs.forEach(wv=>{try{if(wv&&typeof wv.executeJavaScript=="function")wv.executeJavaScript(js)}catch(_e){}})}catch(_e){}},
 this._ocEnsureNeonMedium=(force,targetWv)=>{try{
   let wv=targetWv||this.webview;
   if(!wv||!(wv._ocReady||(wv===this.webview&&this.webviewReady))||typeof wv.executeJavaScript!="function")return;
@@ -723,20 +881,29 @@ NEW_SERVICE_ROW_TAIL = (
     + "}"
 )
 
+OLD_APPLY_THEME = (
+    'applyWebviewTheme(){var t;if(!((t=this.webview)!=null&&t.executeJavaScript)||!this.webviewReady||this.currentMode!=="browser"||F(this.activeUrl)==="ollama")return;let e=this.plugin.settings.adaptWebviewTheme?jt(Kt(this.plugin.settings.theme)):zt();this.webview.executeJavaScript(e)}'
+)
+
+NEW_APPLY_THEME = (
+    'applyWebviewTheme(targetWv){if(this.currentMode!=="browser"||F(this.activeUrl)==="ollama")return;let e=this.plugin.settings.adaptWebviewTheme?jt(Kt(this.plugin.settings.theme)):zt();let wvs=new Set();if(targetWv){wvs.add(targetWv)}else{this.webview&&wvs.add(this.webview);Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)})}wvs.forEach(wv=>{try{if(wv&&typeof wv.executeJavaScript=="function"&&(wv._ocReady||(wv===this.webview&&this.webviewReady)))wv.executeJavaScript(e)}catch(_e){}})}'
+)
+
 PART_B_SIMPLE_REPLACEMENTS = [
     ("browserShellEl aria-label tooltip", OLD_ARIA, NEW_ARIA),
     ("applyModeUI same-service guard", OLD_APPLY_MODE, NEW_APPLY_MODE),
     ("activateView reveal-only when leaf exists", OLD_ACTIVATE_VIEW, NEW_ACTIVATE_VIEW),
     ("toggleView keep-alive collapse instead of detach", OLD_TOGGLE_VIEW, NEW_TOGGLE_VIEW),
+    ("applyWebviewTheme multi-tab support", OLD_APPLY_THEME, NEW_APPLY_THEME),
 ]
 
 V_OLD_PE_RE = re.compile(
-    r"\t\t\t\t\t\t/\* __omnichat_sidebar_compact_v(?:1|2|2_1|2_2|2_3|2_4|2_5|2_6) \*/.*?(?:\\`;\n\t\t\t\t\t\(function\(\)\{.*?\}\)\(\);|\\`;)",
+    r"\t\t\t\t\t\t/\* __omnichat_sidebar_compact_v(?:1|2|2_1|2_2|2_3|2_4|2_5|2_6|2_6_2|2_7|2_8|2_8_1) \*/.*?(?:\\`;\n\t\t\t\t\t\(function\(\)\{.*?\}\)\(\);|\\`;)",
     re.DOTALL,
 )
 
 V_OLD_TYPO_RE = re.compile(
-    r'this\.openExternalBtnEl\.addEventListener\("click",\(\)=>\{var a,l;let i=\(\(l=\(a=this\.webview\)==null\?void 0:a\.getURL\)==null\?void 0:l\.call\(a\)\)\|\|this\.activeUrl;i&&this\.getWin\(\)\.open\(i\)\}\),/\* __oc_typo_controls_v(?:2_5|2_6|2_6_1) \*/.*?this\.(?:typoBtnEl|typoQuickBtnEl)\.addEventListener\("click",ev=>\{ev\.stopPropagation\(\),this\._ocToggleTypoPanel\(\)\}\)\)\}',
+    r'this\.openExternalBtnEl\.addEventListener\("click",\(\)=>\{var a,l;let i=\(\(l=\(a=this\.webview\)==null\?void 0:a\.getURL\)==null\?void 0:l\.call\(a\)\)\|\|this\.activeUrl;i&&this\.getWin\(\)\.open\(i\)\}\),/\* __oc_typo_controls_v(?:2_5|2_6|2_6_1|2_7|2_8) \*/.*?this\.(?:typoBtnEl|typoQuickBtnEl)\.addEventListener\("click",ev=>\{ev\.stopPropagation\(\),this\._ocToggleTypoPanel\(\)\}\)\)\}',
     re.DOTALL,
 )
 
@@ -787,9 +954,11 @@ def main() -> int:
         else:
             missing.append("destroyWebview block (count!=1)")
 
-    # Handle dom-ready upgrade from raw, v2.4, v2.5, or v2.6
+    # Handle dom-ready upgrade from raw, v2.4, v2.5, v2.6, or v2.8
     if NEW_DOM_READY not in text:
-        if text.count(OLD_DOM_READY_V26) == 1:
+        if text.count(OLD_DOM_READY_V28) == 1:
+            pending.append(("mountWebview dom-ready + multi-tab hooks (from v2.8)", OLD_DOM_READY_V28, NEW_DOM_READY))
+        elif text.count(OLD_DOM_READY_V26) == 1:
             pending.append(("mountWebview dom-ready + multi-tab hooks (from v2.6)", OLD_DOM_READY_V26, NEW_DOM_READY))
         elif text.count(OLD_DOM_READY_V25) == 1:
             pending.append(("mountWebview dom-ready + multi-tab hooks (from v2.5)", OLD_DOM_READY_V25, NEW_DOM_READY))

@@ -7,6 +7,7 @@ const fs = require("fs");
 
 const GEMINI_HOST = "gemini." + "google." + "com";
 const GEMINI_APP_URL = "https://" + GEMINI_HOST + "/app";
+const CHATGPT_APP_URL = "https://chatgpt.com/";
 
 const DEFAULT_SETTINGS = {
   targetKeyword: "",
@@ -905,9 +906,9 @@ return outLines
       try {
         if (${hydrateFlag}) {
           if (document.readyState !== "complete") return "NOT_READY";
-          var isExistingChat = /\\/app\\/[a-zA-Z0-9_-]{6,}/.test(location.pathname || "");
+          var isExistingChat = /\\/(?:app|c)\\/[a-zA-Z0-9_-]{6,}/.test(location.pathname || "");
           if (isExistingChat) {
-            var hasHistory = !!document.querySelector('message-content, user-query, model-response, .conversation-container, infinite-scroller');
+            var hasHistory = !!document.querySelector('message-content, user-query, model-response, .conversation-container, infinite-scroller, [data-message-author-role]');
             if (!hasHistory) return "NOT_READY";
           }
         }
@@ -915,7 +916,7 @@ return outLines
         var bytes = new Uint8Array(bin.length);
         for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         var text = new TextDecoder("utf-8").decode(bytes);
-        var SEL = 'rich-textarea div.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"], textarea';
+        var SEL = 'rich-textarea div.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], #prompt-textarea[contenteditable="true"], #prompt-textarea, [role="textbox"][contenteditable="true"], textarea';
         function findEl() { return document.querySelector(SEL); }
         function insertInto(el) {
           if (!el) return false;
@@ -969,7 +970,7 @@ return outLines
         if (${submitFlag}) {
           setTimeout(function(){
             var cur = findEl() || el;
-            var btn = document.querySelector('button.send-button:not([disabled]), button[aria-label*="发送"]:not([disabled]), button[aria-label*="Send"]:not([disabled]), button[data-mat-icon-name="send"]');
+            var btn = document.querySelector('button.send-button:not([disabled]), button[data-testid="send-button"]:not([disabled]), button[aria-label*="发送"]:not([disabled]), button[aria-label*="Send"]:not([disabled]), button[data-mat-icon-name="send"]');
             if (btn) {
               btn.click();
             } else if (cur) {
@@ -1495,16 +1496,20 @@ return "OK_KEYS"
   }
 
   cleanOmniTabTitle(rawTitle, url, fallback = "新对话") {
+    const urlStr = String(url || "");
+    const isGPT = /(?:^|\.|\/\/)(?:chatgpt\.com|chat\.openai\.com)/i.test(urlStr);
     let t = String(rawTitle || "").trim();
-    t = t.replace(/\s*[-–—|]\s*Google\s+Gemini\s*$/i, "").trim();
-    t = t.replace(/^Google\s+Gemini\s*[-–—|]?\s*/i, "").trim();
-    if (!t || /^(Gemini|Google Gemini|New chat|新对话)$/i.test(t)) {
-      if (fallback && !/^(Gemini|Google Gemini|New chat|新对话)$/i.test(fallback)) {
-        const m = String(url || "").match(/\/(?:app|gem\/[^/]+)\/([a-zA-Z0-9_-]+)/);
+    t = t.replace(/\s*[-–—|]\s*(?:Google\s+Gemini|ChatGPT)\s*$/i, "").trim();
+    t = t.replace(/^(?:Google\s+Gemini|ChatGPT)\s*[-–—|]?\s*/i, "").trim();
+    const genericRe = /^(Gemini|Google Gemini|ChatGPT|New chat|新对话)$/i;
+    const chatIdRe = /\/(?:app|gem\/[^/]+|g\/[^/]+\/c|c)\/([a-zA-Z0-9_-]+)/;
+    if (!t || genericRe.test(t)) {
+      if (fallback && !genericRe.test(fallback)) {
+        const m = urlStr.match(chatIdRe);
         if (m) return fallback;
       }
-      const m = String(url || "").match(/\/(?:app|gem\/[^/]+)\/([a-zA-Z0-9_-]+)/);
-      return m ? `对话 ${m[1].slice(0, 6)}` : "新对话";
+      const m = urlStr.match(chatIdRe);
+      return m ? `${isGPT ? "GPT" : "对话"} ${m[1].slice(0, 6)}` : (isGPT ? "ChatGPT" : "新对话");
     }
     return t;
   }
@@ -1641,10 +1646,27 @@ return "OK_KEYS"
     view._ocTabs = ctrl.tabs;
     this.omniTabControllers.set(host, ctrl);
 
+    addBtn.title = "新建 Gemini 标签页（右键可新建 ChatGPT）";
     addBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       this.createOmniTab(ctrl, GEMINI_APP_URL, { activate: true, title: "新对话" });
+    });
+    addBtn.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const menu = new Menu();
+      menu.addItem((item) => {
+        item.setTitle("新建 Gemini 标签页").setIcon("sparkles").onClick(() => {
+          this.createOmniTab(ctrl, GEMINI_APP_URL, { activate: true, title: "新对话" });
+        });
+      });
+      menu.addItem((item) => {
+        item.setTitle("新建 ChatGPT 标签页").setIcon("message-square").onClick(() => {
+          this.createOmniTab(ctrl, CHATGPT_APP_URL, { activate: true, title: "ChatGPT" });
+        });
+      });
+      menu.showAtMouseEvent(ev);
     });
     tabsScroll.addEventListener("dblclick", (ev) => {
       if (ev.target === tabsScroll) {
@@ -1663,8 +1685,8 @@ return "OK_KEYS"
     const saved = this.loadSavedOmniTabs();
     if (saved && saved.tabs.length > 0) {
       const firstSaved = saved.tabs[0];
-      const initHasChat = /\/(?:app|gem\/[^/]+)\/[a-zA-Z0-9_-]+/.test(initUrl);
-      const savedHasChat = /\/(?:app|gem\/[^/]+)\/[a-zA-Z0-9_-]+/.test(firstSaved.url || "");
+      const initHasChat = /\/(?:app|gem\/[^/]+|g\/[^/]+\/c|c)\/[a-zA-Z0-9_-]+/.test(initUrl);
+      const savedHasChat = /\/(?:app|gem\/[^/]+|g\/[^/]+\/c|c)\/[a-zA-Z0-9_-]+/.test(firstSaved.url || "");
       const tab1Url = (!initHasChat && savedHasChat) ? firstSaved.url : initUrl;
       if (!initHasChat && savedHasChat && initWv.getAttribute("src") !== firstSaved.url) {
         try { initWv.src = firstSaved.url; } catch (e) {}
@@ -1837,6 +1859,12 @@ return "OK_KEYS"
     if (typeof ctrl.view._ocApplyZoom === "function") {
       try { ctrl.view._ocApplyZoom(); } catch (e) {}
     }
+    if (typeof ctrl.view.applyWebviewTheme === "function") {
+      try { ctrl.view.applyWebviewTheme(tab.webview); } catch (e) {}
+    }
+    if (typeof ctrl.view._ocApplyTypography === "function") {
+      try { ctrl.view._ocApplyTypography(tab.webview); } catch (e) {}
+    }
     if (!skipFocus && typeof tab.webview.focus === "function") {
       try { tab.webview.focus(); } catch (e) {}
     }
@@ -1845,6 +1873,7 @@ return "OK_KEYS"
     }
     this.saveOmniTabsState(ctrl);
     void this.updateOmniSuggestPositions();
+    this.scheduleOmniSync(600);
   }
 
   closeOmniTab(ctrl, tabId) {
@@ -1885,8 +1914,13 @@ return "OK_KEYS"
   openOmniTabContextMenu(ctrl, tab, ev) {
     const menu = new Menu();
     menu.addItem((item) => {
-      item.setTitle("新建标签页").setIcon("plus").onClick(() => {
+      item.setTitle("新建 Gemini 标签页").setIcon("plus").onClick(() => {
         this.createOmniTab(ctrl, GEMINI_APP_URL, { activate: true, title: "新对话" });
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle("新建 ChatGPT 标签页").setIcon("message-square").onClick(() => {
+        this.createOmniTab(ctrl, CHATGPT_APP_URL, { activate: true, title: "ChatGPT" });
       });
     });
     menu.addItem((item) => {
@@ -2088,7 +2122,7 @@ return "OK_KEYS"
     if (visibleEntries.length === 0) return;
 
     this._updatingOmniPos = true;
-    const measureJS = "(function(){try{var s=['input-area-v2','fieldset.input-area','.input-area-container','rich-textarea'];var bt=null;for(var i=0;i<s.length;i++){var e=document.querySelector(s[i]);if(!e)continue;var r=e.getBoundingClientRect();if(r.width>40&&r.height>20&&r.bottom>0){bt=(bt===null)?r.top:Math.min(bt,r.top);}}if(bt===null)return null;return {gap:Math.max(0,window.innerHeight-bt),vh:window.innerHeight||0};}catch(e){return null;}})()";
+    const measureJS = "(function(){try{var s=['input-area-v2','fieldset.input-area','.input-area-container','rich-textarea','form[data-type=\"unified-composer\"]','#thread-bottom-container form','#prompt-textarea'];var bt=null;for(var i=0;i<s.length;i++){var e=document.querySelector(s[i]);if(!e)continue;var r=e.getBoundingClientRect();if(r.width>40&&r.height>20&&r.bottom>0){bt=(bt===null)?r.top:Math.min(bt,r.top);}}if(bt===null)return null;return {gap:Math.max(0,window.innerHeight-bt),vh:window.innerHeight||0};}catch(e){return null;}})()";
     try {
       for (const [host, entry] of visibleEntries) {
         const hostRect = host.getBoundingClientRect();
@@ -2274,24 +2308,77 @@ return "OK_KEYS"
   buildOmniExtractConversationJS(forceFull = false) {
     function omniExtractConversationInPage(FORCE_FULL) {
       try {
-        if (!/gemini\.google\.com$/i.test(location.hostname || "")) {
-          return { ok: false, skip: "not_gemini" };
+        const host = String(location.hostname || "").toLowerCase();
+        const isGemini = /gemini\.google\.com$/i.test(host);
+        const isChatGPT = /(^|\.)(chatgpt\.com|chat\.openai\.com)$/i.test(host);
+        if (!isGemini && !isChatGPT) {
+          return { ok: false, skip: "not_supported" };
         }
+        const service = isChatGPT ? "chatgpt" : "gemini";
         function getChatId() {
-          const m = (location.pathname || "").match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+          const p = location.pathname || "";
+          if (isChatGPT) {
+            const m = p.match(/\/c\/([A-Za-z0-9_-]+)/) || p.match(/\/(?:chat|share|s)\/([A-Za-z0-9_-]+)/);
+            if (m) return m[1];
+            try {
+              const sp = new URLSearchParams(location.search || "");
+              const qid = sp.get("conversationId") || sp.get("chatId") || sp.get("c");
+              if (qid && /^[A-Za-z0-9_-]{4,128}$/.test(qid)) return qid;
+            } catch (_e) {}
+            const canon = document.querySelector('link[rel="canonical"]');
+            const chref = canon ? String(canon.getAttribute("href") || "") : "";
+            const cm = chref.match(/\/c\/([A-Za-z0-9_-]+)/);
+            if (cm) return cm[1];
+            const navCur = document.querySelector('nav a[aria-current="page"][href*="/c/"], aside a[aria-current="page"][href*="/c/"]');
+            const nhref = navCur ? String(navCur.getAttribute("href") || "") : "";
+            const nm = nhref.match(/\/c\/([A-Za-z0-9_-]+)/);
+            if (nm) return nm[1];
+            return "";
+          }
+          const m = p.match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
           return m ? m[1] : "";
         }
         const chatId = getChatId();
-        if (!chatId) return { ok: false, skip: "no_chat_id" };
+        if (!chatId) return { ok: false, skip: "no_chat_id", debug: { service: service, href: location.href, pathname: location.pathname, title: document.title || "" } };
+
+        function isVisibleEl(el) {
+          if (!el || !el.isConnected) return false;
+          try {
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 2 && r.height > 2;
+          } catch (_e) {
+            return false;
+          }
+        }
 
         function isStreaming() {
-          if (document.querySelector('.stop-icon, [data-testid="stop-button"]')) return true;
+          if (isChatGPT) {
+            const stopNodes = document.querySelectorAll('button[data-testid="stop-button"], [data-testid="stop-button"], .result-streaming');
+            for (let i = 0; i < stopNodes.length; i++) {
+              if (isVisibleEl(stopNodes[i])) return true;
+            }
+            const composerBtns = document.querySelectorAll('form button, #thread-bottom-container button');
+            for (let i = 0; i < composerBtns.length; i++) {
+              const b = composerBtns[i];
+              if (!isVisibleEl(b)) continue;
+              const aria = String(b.getAttribute('aria-label') || '').trim();
+              if (!aria) continue;
+              if (/stop\s*(streaming|generating|response)|停止生成|停止响应|停止回答|中止/i.test(aria)) {
+                return true;
+              }
+            }
+            return false;
+          }
+          const gemStop = document.querySelector('.stop-icon');
+          if (gemStop && isVisibleEl(gemStop)) return true;
           const buttons = document.querySelectorAll('button');
           for (let i = 0; i < buttons.length; i++) {
             const b = buttons[i];
-            const label = String(b.getAttribute('aria-label') || '') + ' ' + String(b.className || '');
-            if (!b.getAttribute('aria-label')) continue;
-            if (/(^|[^a-z])stop([^a-z]|$)/i.test(label) || label.indexOf('停止') !== -1 || label.indexOf('中止') !== -1) {
+            const aria = String(b.getAttribute('aria-label') || '');
+            if (!aria || !isVisibleEl(b)) continue;
+            if (/(^|[^a-z])stop([^a-z]|$)/i.test(aria) || aria.indexOf('停止') !== -1 || aria.indexOf('中止') !== -1) {
               return true;
             }
           }
@@ -2310,21 +2397,47 @@ return "OK_KEYS"
         function skipEl(el) {
           if (!el || el.nodeType !== 1) return false;
           const tag = el.tagName;
-          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'BUTTON' || tag === 'MAT-ICON' || tag === 'SVG' || tag === 'SOURCE-FOOTNOTE' || tag === 'SOURCES-CAROUSEL' || tag === 'RESPONSE-FOOTER' || tag === 'MESSAGE-ACTIONS' || tag === 'CODE-BLOCK-DECORATION' || tag === 'TOOL-DRAWER' || tag === 'THINKING-ICON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+          if (tag === 'BUTTON') {
+            if (el.querySelector && el.querySelector('img[src^="http"]')) return false;
+            return true;
+          }
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'MAT-ICON' || tag === 'SVG' || tag === 'SOURCE-FOOTNOTE' || tag === 'SOURCES-CAROUSEL' || tag === 'RESPONSE-FOOTER' || tag === 'MESSAGE-ACTIONS' || tag === 'CODE-BLOCK-DECORATION' || tag === 'TOOL-DRAWER' || tag === 'THINKING-ICON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
           const cls = typeof el.className === 'string' ? el.className : '';
-          if (/\b(copy-button|response-footer|sources-carousel|source-footnote|message-actions|code-block-decoration|mat-icon|avatar|tooltip|feedback|disclaimer|factuality|thinking|model-thoughts|thoughts|shimmer|loading-indicator)\b/i.test(cls)) return true;
+          if (/\b(copy-button|response-footer|sources-carousel|source-footnote|message-actions|code-block-decoration|mat-icon|avatar|tooltip|feedback|disclaimer|factuality|thinking|model-thoughts|thoughts|shimmer|loading-indicator|sr-only)\b/i.test(cls)) return true;
+          const tid = el.getAttribute ? String(el.getAttribute('data-testid') || '') : '';
+          if (tid && /(copy-turn|good-response|bad-response|voice-play|turn-action)/i.test(tid)) return true;
           if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
           return false;
+        }
+
+        function stripAsterisksInLine(line) {
+          if (line.indexOf('*') === -1) return line;
+          let src = line.replace(/^(\s*)\*(\s+)/, '$1-$2');
+          if (src.indexOf('*') === -1) return src;
+          const parts = src.split(/(`+[^`]*?`+|\$\$[^$]*?\$\$|\$(?:\\.|[^$\n])+?\$)/g);
+          for (let p = 0; p < parts.length; p += 2) {
+            let seg = parts[p];
+            if (!seg || seg.indexOf('*') === -1) continue;
+            seg = seg.replace(/\*{2,}/g, '');
+            let prev;
+            do {
+              prev = seg;
+              seg = seg.replace(/\*([^\s*](?:[^*\n]*?[^\s*])?)\*/g, '$1');
+            } while (seg !== prev);
+            parts[p] = seg;
+          }
+          return parts.join('');
         }
 
         function cleanMd(md) {
           const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
           const out = [];
           let inFence = false;
+          let inMath = false;
           let blank = 0;
           for (let i = 0; i < lines.length; i++) {
             let line = lines[i];
-            if (/^\s*```/.test(line)) {
+            if (/^\s*(?:```|~~~)/.test(line)) {
               inFence = !inFence;
               blank = 0;
               out.push(line);
@@ -2334,7 +2447,17 @@ return "OK_KEYS"
               out.push(line);
               continue;
             }
-            line = line.replace(/[ \t]+$/, '');
+            if (/^\s*\$\$\s*$/.test(line)) {
+              inMath = !inMath;
+              blank = 0;
+              out.push(line);
+              continue;
+            }
+            if (inMath) {
+              out.push(line);
+              continue;
+            }
+            line = stripAsterisksInLine(line).replace(/[ \t]+$/, '');
             if (line === '') {
               blank++;
               if (blank <= 1) out.push('');
@@ -2421,6 +2544,16 @@ return "OK_KEYS"
             return '\n\n```' + lang + '\n' + code.replace(/\n+$/, '') + '\n```\n\n';
           }
           if (skipEl(node)) return '';
+          if (tag === 'BUTTON') {
+            const imgs = node.querySelectorAll('img');
+            let outImg = '';
+            for (let im = 0; im < imgs.length; im++) {
+              const isrc = imgs[im].getAttribute('src') || '';
+              const ialt = imgs[im].getAttribute('alt') || '';
+              if (/^https?:/i.test(isrc)) outImg += '\n\n![' + ialt + '](' + isrc + ')\n\n';
+            }
+            return outImg;
+          }
           if (tag === 'BR') return '\n';
           if (tag === 'HR') return '\n\n---\n\n';
           if (tag === 'PRE') {
@@ -2479,12 +2612,10 @@ return "OK_KEYS"
             return alt;
           }
           if (tag === 'STRONG' || tag === 'B') {
-            const btext = children(node).trim();
-            return btext ? '**' + btext + '**' : '';
+            return children(node);
           }
           if (tag === 'EM' || tag === 'I') {
-            const etext = children(node).trim();
-            return etext ? '*' + etext + '*' : '';
+            return children(node);
           }
           if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') {
             const dtext = children(node).trim();
@@ -2514,8 +2645,137 @@ return "OK_KEYS"
           return t.length + ':' + t.slice(0, 32) + ':' + t.slice(-32);
         }
 
+        function isChatGPTChromeNode(el) {
+          if (!el || el.nodeType !== 1) return true;
+          if (el.closest && el.closest('form, #thread-bottom-container, header, nav, aside, [data-testid="composer"]')) return true;
+          return false;
+        }
+
+        function queryMessageNodes() {
+          if (isChatGPT) {
+            const primary = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"]');
+            if (primary && primary.length) return primary;
+            const byTurn = document.querySelectorAll('[data-turn="user"], [data-turn="assistant"]');
+            if (byTurn && byTurn.length) return byTurn;
+            const byTestId = document.querySelectorAll('[data-testid^="conversation-turn"]');
+            if (byTestId && byTestId.length) return byTestId;
+            const byMsgId = document.querySelectorAll('[data-message-id]');
+            if (byMsgId && byMsgId.length) return byMsgId;
+            const mainEl = document.querySelector('main, [role="main"]') || document.body;
+            if (mainEl) {
+              const articles = Array.from(mainEl.querySelectorAll('article')).filter(function (el) { return !isChatGPTChromeNode(el); });
+              if (articles.length) return articles;
+              const turnDivs = Array.from(mainEl.querySelectorAll('[data-testid*="turn"], [data-testid*="message"]')).filter(function (el) {
+                if (isChatGPTChromeNode(el)) return false;
+                const tid = String(el.getAttribute('data-testid') || '');
+                if (/copy|good|bad|voice|action|send|stop|composer|input/i.test(tid)) return false;
+                return (el.innerText || el.textContent || '').trim().length > 0;
+              });
+              if (turnDivs.length) return turnDivs;
+              const rawHeads = Array.from(mainEl.querySelectorAll('h1, h2, h3, h4, h5, h6, [class*="sr-only"]')).filter(function (el) {
+                if (isChatGPTChromeNode(el)) return false;
+                const t = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+                return /^(you said|chatgpt said|你说|你說|chatgpt\s*说|chatgpt\s*說)[:：]?$/i.test(t);
+              });
+              const speakerHeads = rawHeads.filter(function (el) {
+                return !rawHeads.some(function (other) { return other !== el && other.contains(el); });
+              });
+              if (speakerHeads.length) {
+                const seenTurns = [];
+                for (let i = 0; i < speakerHeads.length; i++) {
+                  const head = speakerHeads[i];
+                  let cur = head.parentElement;
+                  while (cur && cur.parentElement && cur.parentElement !== mainEl && cur.parentElement !== document.body) {
+                    const parent = cur.parentElement;
+                    if (isChatGPTChromeNode(parent)) break;
+                    if (parent.querySelector('form, #thread-bottom-container, header, nav')) break;
+                    let headCount = 0;
+                    for (let h = 0; h < speakerHeads.length; h++) {
+                      if (parent.contains(speakerHeads[h])) {
+                        headCount++;
+                        if (headCount > 1) break;
+                      }
+                    }
+                    if (headCount > 1) break;
+                    cur = parent;
+                  }
+                  if (cur && !isChatGPTChromeNode(cur) && seenTurns.indexOf(cur) === -1) seenTurns.push(cur);
+                }
+                if (seenTurns.length) return seenTurns;
+              }
+              const mdFallback = Array.from(mainEl.querySelectorAll('.markdown, .prose')).filter(function (el) { return !isChatGPTChromeNode(el); });
+              if (mdFallback.length) return mdFallback;
+            }
+            return [];
+          }
+          return document.querySelectorAll('user-query, model-response');
+        }
+
+        function probeMainDom() {
+          const mainEl = document.querySelector('main, [role="main"]');
+          if (!mainEl) return { hasMain: false };
+          const testIds = [];
+          const seenTid = Object.create(null);
+          const tidEls = mainEl.querySelectorAll('[data-testid]');
+          for (let i = 0; i < tidEls.length && testIds.length < 20; i++) {
+            const v = String(tidEls[i].getAttribute('data-testid') || '');
+            if (v && !seenTid[v]) { seenTid[v] = true; testIds.push(v); }
+          }
+          const dataAttrs = [];
+          const seenAttr = Object.create(null);
+          const allEls = mainEl.querySelectorAll('*');
+          for (let i = 0; i < allEls.length && i < 400 && dataAttrs.length < 25; i++) {
+            const attrs = allEls[i].attributes;
+            if (!attrs) continue;
+            for (let a = 0; a < attrs.length; a++) {
+              const name = attrs[a].name;
+              if (name && name.indexOf('data-') === 0 && !seenAttr[name]) {
+                seenAttr[name] = true;
+                dataAttrs.push(name);
+              }
+            }
+          }
+          function summarize(el, depth) {
+            if (!el || el.nodeType !== 1) return null;
+            const cls = typeof el.className === 'string' ? el.className.slice(0, 60) : '';
+            const obj = {
+              tag: el.tagName,
+              id: el.id || '',
+              cls: cls,
+              tid: el.getAttribute ? (el.getAttribute('data-testid') || '') : '',
+              textLen: (el.innerText || el.textContent || '').trim().length,
+              childCount: el.children ? el.children.length : 0
+            };
+            if (depth > 0 && el.children && el.children.length) {
+              obj.children = [];
+              for (let c = 0; c < el.children.length && c < 6; c++) {
+                obj.children.push(summarize(el.children[c], depth - 1));
+              }
+            }
+            return obj;
+          }
+          return {
+            hasMain: true,
+            articles: mainEl.querySelectorAll('article').length,
+            sections: mainEl.querySelectorAll('section').length,
+            iframes: document.querySelectorAll('iframe').length,
+            testIds: testIds,
+            dataAttrs: dataAttrs,
+            tree: summarize(mainEl, 3)
+          };
+        }
+
+        function isInsideSkipped(el, stopAt) {
+          let cur = el;
+          while (cur && cur !== stopAt && cur.nodeType === 1) {
+            if (skipEl(cur)) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        }
+
         function computeQuickPageSig(cid, titleStr) {
-          const nodes = document.querySelectorAll('user-query, model-response');
+          const nodes = queryMessageNodes();
           const len = nodes.length;
           const tapeLen = (window.__ocChatTapes[cid] || []).length;
           if (len === 0) return cid + '|' + titleStr + '|0|' + tapeLen;
@@ -2527,15 +2787,60 @@ return "OK_KEYS"
           return parts.join('|');
         }
 
+        function detectChatGPTIsUser(n) {
+          const roleAttr = n.getAttribute('data-message-author-role') || n.getAttribute('data-turn') || (n.querySelector('[data-message-author-role]') ? n.querySelector('[data-message-author-role]').getAttribute('data-message-author-role') : '');
+          if (roleAttr === 'user') return true;
+          if (roleAttr === 'assistant') return false;
+          const srEls = n.querySelectorAll('h1, h2, h3, h4, h5, h6, [class*="sr-only"]');
+          for (let s = 0; s < srEls.length; s++) {
+            const st = String(srEls[s].textContent || '').replace(/\s+/g, ' ').trim();
+            if (/^(you said|你说|你說)[:：]?$/i.test(st)) return true;
+            if (/^(chatgpt said|chatgpt\s*说|chatgpt\s*說)[:：]?$/i.test(st)) return false;
+          }
+          if (n.querySelector('button[data-testid*="good-response"], button[data-testid*="bad-response"], button[aria-label*="Good response"], button[aria-label*="Read aloud"], button[aria-label*="朗读"], button[aria-label*="赞"], button[aria-label*="踩"]')) {
+            return false;
+          }
+          if (n.querySelector('.markdown, .prose')) return false;
+          if (n.querySelector('.whitespace-pre-wrap, [class*="user-message"]')) return true;
+          const cls = typeof n.className === 'string' ? n.className : '';
+          if (/\b(justify-end|items-end)\b/.test(cls)) return true;
+          return false;
+        }
+
         function extractDomMessages() {
-          const nodes = document.querySelectorAll('user-query, model-response');
+          const nodes = queryMessageNodes();
           const msgs = [];
           const cache = window.__ocNodeMdCache;
           for (let i = 0; i < nodes.length; i++) {
             const n = nodes[i];
-            const isUser = n.tagName === 'USER-QUERY';
-            let root;
-            if (isUser) {
+            const isUser = isChatGPT ? detectChatGPTIsUser(n) : (n.tagName === 'USER-QUERY');
+            let root = n;
+            let extraRoots = null;
+            if (isChatGPT) {
+              if (isUser) {
+                root = n.querySelector('.whitespace-pre-wrap') || n;
+              } else if (n.matches && n.matches('.markdown, .prose')) {
+                root = n;
+              } else {
+                const mdBlocks = Array.from(n.querySelectorAll('.markdown, .prose')).filter(function (el) {
+                  if (isInsideSkipped(el, n)) return false;
+                  let p = el.parentElement;
+                  while (p && p !== n) {
+                    if (p.matches && p.matches('.markdown, .prose')) return false;
+                    p = p.parentElement;
+                  }
+                  return true;
+                });
+                if (mdBlocks.length === 1) {
+                  root = mdBlocks[0];
+                } else if (mdBlocks.length > 1) {
+                  root = n;
+                  extraRoots = mdBlocks;
+                } else {
+                  root = n;
+                }
+              }
+            } else if (isUser) {
               root = n.querySelector('.query-text') || n;
             } else {
               root = n.querySelector('message-content .markdown') || n.querySelector('.model-response-text .markdown') || n.querySelector('.markdown') || n.querySelector('message-content') || n;
@@ -2546,7 +2851,19 @@ return "OK_KEYS"
             if (cached && cached.sig === sig) {
               md = cached.md;
             } else {
-              md = cleanMd(convert(root));
+              if (extraRoots && extraRoots.length) {
+                md = cleanMd(extraRoots.map(function (el) { return convert(el); }).filter(Boolean).join('\n\n'));
+              } else {
+                md = cleanMd(convert(root));
+              }
+              if (!md && isChatGPT) {
+                const rawFallback = String(root.innerText || root.textContent || '').trim();
+                if (rawFallback) md = cleanMd(rawFallback);
+              }
+              if (isChatGPT && md) {
+                md = md.replace(/^(?:#{1,6}\s+)?(?:You said|ChatGPT said|你说|你說|ChatGPT\s*说|ChatGPT\s*說)[:：]?(?:\s*(?:You|你|ChatGPT))?(?:\s*\n+|$)/i, '').trim();
+                md = md.replace(/^(?:你|You|ChatGPT)\s*\n+/i, '').trim();
+              }
               cache.set(root, { sig: sig, md: md });
             }
             if (md) msgs.push({ role: isUser ? 'user' : 'assistant', markdown: md, k: (isUser ? 'u:' : 'a:') + md });
@@ -2617,7 +2934,13 @@ return "OK_KEYS"
           }, { capture: true, passive: true });
         }
 
-        const title = String(document.title || '').replace(/\s*[-–—|]\s*Google Gemini.*$/i, '').trim();
+        let title = String(document.title || '').replace(/\s*[-–—|]\s*(?:Google Gemini|ChatGPT).*$/i, '').replace(/^(?:Google Gemini|ChatGPT)\s*[-–—|]?\s*/i, '').trim();
+        if (isChatGPT && (!title || /^chatgpt$/i.test(title))) {
+          const navCur = document.querySelector('nav a[aria-current="page"], aside a[aria-current="page"]');
+          const hdrBtn = document.querySelector('#page-header button[aria-haspopup], header h1');
+          const cand = ((navCur && navCur.textContent) || (hdrBtn && hdrBtn.textContent) || '').replace(/\s+/g, ' ').trim();
+          if (cand && cand.length <= 80 && !/^chatgpt$/i.test(cand)) title = cand;
+        }
         const quickSig = computeQuickPageSig(chatId, title);
         if (!FORCE_FULL && window.__ocLastExtractedSig[chatId] === quickSig) {
           return { ok: false, skip: "unchanged" };
@@ -2625,11 +2948,27 @@ return "OK_KEYS"
 
         const stitched = captureNow() || [];
         const messages = stitched.map(function (m) { return { role: m.role, markdown: m.markdown }; });
-        if (!messages.length) return { ok: false, skip: "no_messages" };
+        if (!messages.length) {
+          const rawNodes = queryMessageNodes();
+          return {
+            ok: false,
+            skip: "no_messages",
+            debug: {
+              service: service,
+              href: location.href,
+              chatId: chatId,
+              title: title,
+              nodeCount: rawNodes ? rawNodes.length : 0,
+              mainTextLen: (document.querySelector('main') ? String(document.querySelector('main').innerText || '').trim().length : -1),
+              domProbe: isChatGPT ? probeMainDom() : null
+            }
+          };
+        }
         window.__ocLastExtractedSig[chatId] = computeQuickPageSig(chatId, title);
         return {
           ok: true,
           data: {
+            service: service,
             chatId: chatId,
             title: title,
             url: location.href,
@@ -2637,7 +2976,7 @@ return "OK_KEYS"
           }
         };
       } catch (err) {
-        return { ok: false, skip: "error", error: String(err) };
+        return { ok: false, skip: "error", error: String(err), debug: { href: location.href } };
       }
     }
     return `(${omniExtractConversationInPage.toString()})(${forceFull ? "true" : "false"});`;
@@ -2690,10 +3029,15 @@ return "OK_KEYS"
     });
   }
 
-  getLocalGeminiSaveDir() {
+  getLocalSaveDir(service = "gemini") {
     const base = this.app?.vault?.adapter?.basePath;
     if (!base) return "";
-    return path.join(base, "AI Notes", "Gemini");
+    const sub = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
+    return path.join(base, "AI Notes", sub);
+  }
+
+  getLocalGeminiSaveDir() {
+    return this.getLocalSaveDir("gemini");
   }
 
   getExcludeConfigPath() {
@@ -2730,7 +3074,7 @@ return "OK_KEYS"
     const cid = String(chatId || "").trim().toLowerCase();
     if (cid) {
       for (const item of cfg.chat_ids) {
-        const m = String(item).match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+        const m = String(item).match(/\/(?:app|gem\/[^/]+|g\/[^/]+\/c|c)\/([A-Za-z0-9_-]+)/);
         const norm = (m ? m[1] : String(item)).trim().toLowerCase();
         if (norm && cid === norm) return true;
       }
@@ -2756,9 +3100,9 @@ return "OK_KEYS"
     try {
       curUrl = (typeof view.webview.getURL === "function" ? view.webview.getURL() : "") || view.webview.src || "";
     } catch (e) {}
-    const m = String(curUrl).match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
+    const m = String(curUrl).match(/\/(?:app|gem\/[^/]+|g\/[^/]+\/c|c)\/([A-Za-z0-9_-]+)/);
     if (!m) {
-      new Notice("当前 OmniChat 页面没有可识别的 Gemini 对话 ID");
+      new Notice("当前 OmniChat 页面没有可识别的对话 ID");
       return;
     }
     const chatId = m[1];
@@ -2792,9 +3136,9 @@ return "OK_KEYS"
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 
-  localSanitizeTitle(rawTitle, messages) {
+  localSanitizeTitle(rawTitle, messages, service = "gemini") {
     let t = String(rawTitle || "").replace(/\s+/g, " ").trim();
-    if (!t || /^(Google Gemini|Gemini|New chat|新对话)$/i.test(t)) {
+    if (!t || /^(Google Gemini|Gemini|ChatGPT|New chat|新对话)$/i.test(t)) {
       for (const m of messages) {
         if (m.role === "user") {
           let s = String(m.markdown || "")
@@ -2811,7 +3155,7 @@ return "OK_KEYS"
         }
       }
     }
-    return t || "Gemini Chat";
+    return t || (String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat");
   }
 
   localSanitizeFilenamePart(s, maxLen = 40) {
@@ -2823,18 +3167,19 @@ return "OK_KEYS"
     return t;
   }
 
-  localBuildFrontmatter(title, href, chatId, iso) {
+  localBuildFrontmatter(title, href, chatId, iso, service = "gemini") {
+    const svc = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
     return [
       "---",
       "title: " + JSON.stringify(title),
       "source: " + JSON.stringify(href),
-      "service: Gemini",
+      "service: " + svc,
       "chat_id: " + JSON.stringify(chatId),
       "created: " + JSON.stringify(iso),
       "updated: " + JSON.stringify(iso),
       "tags:",
       "  - AI聊天",
-      "  - Gemini",
+      "  - " + svc,
       "---",
       ""
     ].join("\n");
@@ -2866,8 +3211,9 @@ return "OK_KEYS"
     return md;
   }
 
-  localBuildDesiredFilename(currentFilename, createdIso, title, chatId) {
-    const titlePart = this.localSanitizeFilenamePart(title, 40) || "Gemini Chat";
+  localBuildDesiredFilename(currentFilename, createdIso, title, chatId, service = "gemini") {
+    const fallback = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat";
+    const titlePart = this.localSanitizeFilenamePart(title, 40) || fallback;
     return `${titlePart}.md`;
   }
 
@@ -2946,19 +3292,20 @@ return "OK_KEYS"
     }
   }
 
-  localFormatMessageBlock(m) {
-    const label = m.role === "user" ? "You" : "Gemini";
+  localFormatMessageBlock(m, service = "gemini") {
+    const aiLabel = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
+    const label = m.role === "user" ? "You" : aiLabel;
     return "\n\n---\n\n## " + label + "\n\n" + String(m.markdown || "").trim() + "\n";
   }
 
   localParseSeenFromFile(text) {
     let body = String(text || "").replace(/^---\n[\s\S]*?\n---\n/, "");
     body = body.replace(/^\s*# [^\n]*\n/, "");
-    const parts = body.split(/\n\n---\n\n(?=## (?:You|Gemini)\n\n)/);
+    const parts = body.split(/\n\n---\n\n(?=## (?:You|Gemini|ChatGPT)\n\n)/);
     const out = [];
     for (const part of parts) {
       const p = part.replace(/^\n+|\n+$/g, "");
-      const m = p.match(/^## (You|Gemini)\n\n([\s\S]*)$/);
+      const m = p.match(/^## (You|Gemini|ChatGPT)\n\n([\s\S]*)$/);
       if (!m) continue;
       const role = m[1] === "You" ? "user" : "assistant";
       const md = m[2].trim();
@@ -2968,12 +3315,12 @@ return "OK_KEYS"
   }
 
   localSplitFileBlocks(text) {
-    const parts = String(text || "").split(/(?=\n\n---\n\n## (?:You|Gemini)\n\n)/);
+    const parts = String(text || "").split(/(?=\n\n---\n\n## (?:You|Gemini|ChatGPT)\n\n)/);
     const header = parts[0] || "";
     const blocks = parts.slice(1);
     const msgs = [];
     for (const block of blocks) {
-      const m = block.match(/^\n\n---\n\n## (You|Gemini)\n\n([\s\S]*)$/);
+      const m = block.match(/^\n\n---\n\n## (You|Gemini|ChatGPT)\n\n([\s\S]*)$/);
       if (!m) return { header, blocks, msgs: null };
       const role = m[1] === "You" ? "user" : "assistant";
       const md = m[2].trim();
@@ -3193,7 +3540,7 @@ return "OK_KEYS"
   setupGeminiScrollGuard() {
     const recordView = (view) => {
       if (!view || !(view instanceof MarkdownView) || !view.file) return;
-      if (!view.file.path.startsWith("AI Notes/Gemini/")) return;
+      if (!view.file.path.startsWith("AI Notes/Gemini/") && !view.file.path.startsWith("AI Notes/ChatGPT/")) return;
       const snap = this.snapshotSingleMarkdownView(view);
       if (!snap) return;
       const curTop = snap.mode === "preview" ? (snap.previewTop || 0) : (snap.cmTop || (snap.editorScroll && snap.editorScroll.top) || 0);
@@ -3225,7 +3572,7 @@ return "OK_KEYS"
     }));
 
     this.registerEvent(this.app.vault.on("modify", (file) => {
-      if (!file || !file.path || !file.path.startsWith("AI Notes/Gemini/") || !file.path.endsWith(".md")) return;
+      if (!file || !file.path || (!file.path.startsWith("AI Notes/Gemini/") && !file.path.startsWith("AI Notes/ChatGPT/")) || !file.path.endsWith(".md")) return;
       if (Date.now() < (this.geminiScrollGuardUntil.get(file.path) || 0)) return;
       const leaves = this.app.workspace.getLeavesOfType("markdown") || [];
       const snaps = [];
@@ -3262,8 +3609,47 @@ return "OK_KEYS"
     }
   }
 
+  stripMarkdownAsterisks(md) {
+    const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let inMath = false;
+    const out = lines.map((line) => {
+      if (/^\s*(?:```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      if (/^\s*\$\$\s*$/.test(line)) {
+        inMath = !inMath;
+        return line;
+      }
+      if (inMath) return line;
+      if (line.indexOf("*") === -1) return line;
+      const src = line.replace(/^(\s*)\*(\s+)/, "$1-$2");
+      if (src.indexOf("*") === -1) return src;
+      const parts = src.split(/(`+[^`]*?`+|\$\$[^$]*?\$\$|\$(?:\\.|[^$\n])+?\$)/g);
+      for (let p = 0; p < parts.length; p += 2) {
+        let seg = parts[p];
+        if (!seg || seg.indexOf("*") === -1) continue;
+        seg = seg.replace(/\*{2,}/g, "");
+        let prev;
+        do {
+          prev = seg;
+          seg = seg.replace(/\*([^\s*](?:[^*\n]*?[^\s*])?)\*/g, "$1");
+        } while (seg !== prev);
+        parts[p] = seg;
+      }
+      return parts.join("");
+    });
+    return out.join("\n").trim();
+  }
+
   async saveChatLocally(payload) {
-    const folder = this.getLocalGeminiSaveDir();
+    const rawUrl = String(payload.url || payload.href || "");
+    const service = (String(payload.service || "").toLowerCase() === "chatgpt" || /chatgpt\.com|chat\.openai\.com/i.test(rawUrl))
+      ? "chatgpt"
+      : "gemini";
+    const folder = this.getLocalSaveDir(service);
     if (!folder) return { ok: false, error: "vault path unavailable" };
     fs.mkdirSync(folder, { recursive: true });
 
@@ -3274,18 +3660,19 @@ return "OK_KEYS"
     for (const m of rawMessages) {
       if (!m || typeof m !== "object") continue;
       const role = m.role === "user" ? "user" : "assistant";
-      const md = String(m.markdown || "").trim();
+      const md = this.stripMarkdownAsterisks(m.markdown || "");
       if (md) messages.push({ role, markdown: md });
     }
     if (!messages.length) return { ok: false, error: "no non-empty messages" };
 
-    const title = this.localSanitizeTitle(payload.title || "", messages);
+    const title = this.localSanitizeTitle(payload.title || "", messages, service);
     if (this.isChatExcluded(chatId, title)) {
       return { ok: true, created: false, appended: 0, skipped: true, reason: "excluded", path: null, title };
     }
-    const href = String(payload.url || payload.href || ("https://gemini.google.com/app/" + chatId));
+    const defaultHref = service === "chatgpt" ? ("https://chatgpt.com/c/" + chatId) : ("https://gemini.google.com/app/" + chatId);
+    const href = String(payload.url || payload.href || defaultHref);
 
-    const statePath = path.join(folder, ".gemini-md-saver-state.json");
+    const statePath = path.join(folder, service === "chatgpt" ? ".chatgpt-md-saver-state.json" : ".gemini-md-saver-state.json");
     let state = { version: 1, chats: {} };
     try {
       const obj = JSON.parse(fs.readFileSync(statePath, "utf8"));
@@ -3331,14 +3718,14 @@ return "OK_KEYS"
     if (!filePath) {
       const newIndices = plan.appendIndices;
       if (!newIndices.length) return { ok: true, created: false, appended: 0, path: null, title };
-      const titlePart = this.localSanitizeFilenamePart(title, 40) || "Gemini Chat";
+      const titlePart = this.localSanitizeFilenamePart(title, 40) || (service === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat");
       const filename = `${titlePart}.md`;
       filePath = this.localUniquePath(folder, filename);
       const newMsgs = newIndices.map((i) => messages[i]);
       const content =
-        this.localBuildFrontmatter(title, href, chatId, iso) +
+        this.localBuildFrontmatter(title, href, chatId, iso, service) +
         "\n# " + title.replace(/\n/g, " ") + "\n" +
-        newMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + "\n";
+        newMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + "\n";
       this.localWriteAtomic(filePath, content);
       state.chats[chatId] = {
         path: path.basename(filePath),
@@ -3352,7 +3739,7 @@ return "OK_KEYS"
     }
 
     const oldText = fs.readFileSync(filePath, "utf8");
-    const desiredFilename = this.localBuildDesiredFilename(path.basename(filePath), (chat && chat.created) || "", title, chatId);
+    const desiredFilename = this.localBuildDesiredFilename(path.basename(filePath), (chat && chat.created) || "", title, chatId, service);
     const filenameMismatch = !this.localIsMatchingFilename(folder, path.basename(filePath), desiredFilename);
     const titleChanged = (chat ? chat.title : "") !== title;
     const needsTitleSync = titleChanged || filenameMismatch;
@@ -3375,15 +3762,15 @@ return "OK_KEYS"
         h = this.localSetH1Title(h, title);
         const out =
           h +
-          prependMsgs.map((m) => this.localFormatMessageBlock(m)).join("") +
+          prependMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") +
           blocks.slice(0, replaceFrom).join("") +
-          tailMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + "\n";
+          tailMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + "\n";
         await this.writeVaultMarkdownPreservingScroll(filePath, out);
         stored = prependIndices.map((i) => current[i]).concat(stored.slice(0, replaceFrom), current.slice(replaceCurrentStart));
         newMsgs = prependMsgs.concat(tailMsgs);
       } else {
         newMsgs = tailMsgs;
-        const addition = newMsgs.map((m) => this.localFormatMessageBlock(m)).join("");
+        const addition = newMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("");
         let out = this.localSetFrontmatterField(oldText, "title", title);
         out = this.localSetFrontmatterField(out, "updated", iso);
         out = this.localSetH1Title(out, title);
@@ -3401,9 +3788,9 @@ return "OK_KEYS"
           let h = this.localSetFrontmatterField(header, "title", title);
           h = this.localSetFrontmatterField(h, "updated", iso);
           h = this.localSetH1Title(h, title);
-          let out = h + prependMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + blocks.join("");
+          let out = h + prependMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + blocks.join("");
           if (appendMsgs.length) {
-            out = out.replace(/\s+$/, "") + appendMsgs.map((m) => this.localFormatMessageBlock(m)).join("") + "\n";
+            out = out.replace(/\s+$/, "") + appendMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + "\n";
           }
           await this.writeVaultMarkdownPreservingScroll(filePath, out);
           stored = prependIndices.map((i) => current[i]).concat(stored, appendIndices.map((i) => current[i]));
@@ -3412,7 +3799,7 @@ return "OK_KEYS"
         }
       }
       if (appendMsgs.length && !didNew) {
-        const addition = appendMsgs.map((m) => this.localFormatMessageBlock(m)).join("");
+        const addition = appendMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("");
         let out = this.localSetFrontmatterField(oldText, "title", title);
         out = this.localSetFrontmatterField(out, "updated", iso);
         out = this.localSetH1Title(out, title);
@@ -3453,6 +3840,18 @@ return "OK_KEYS"
     return { ok: true, created: false, appended: newMsgs.length, renamed, path: filePath, title };
   }
 
+  writeChatGPTDebugTrace(info, force = false) {
+    try {
+      const now = Date.now();
+      if (!force && this._lastGptDebugTs && now - this._lastGptDebugTs < 8000) return;
+      this._lastGptDebugTs = now;
+      const base = this.app?.vault?.adapter?.basePath;
+      if (!base) return;
+      const p = path.join(base, ".obsidian", "plugins", "ask-gemini", ".chatgpt-sync-debug.json");
+      fs.writeFileSync(p, JSON.stringify(Object.assign({ ts: this.localIsoNow() }, info || {}), null, 2), "utf8");
+    } catch (_e) {}
+  }
+
   async syncOmniChatHistory({ manual = false } = {}) {
     if (this.omniAutoSaving) return;
     const leaves = this.getOmniChatLeaves();
@@ -3464,6 +3863,7 @@ return "OK_KEYS"
     this.omniAutoSaving = true;
     let handledAny = false;
     let sawStreaming = false;
+    let lastSkipDiag = "";
     try {
       const extractJS = this.buildOmniExtractConversationJS(manual);
       for (const leaf of leaves) {
@@ -3480,7 +3880,8 @@ return "OK_KEYS"
           try {
             curUrl = (typeof wv.getURL === "function" ? wv.getURL() : "") || wv.src || "";
           } catch (e) {}
-          if (curUrl && !curUrl.includes("gemini.google.com")) {
+          const isGptUrl = /chatgpt\.com|chat\.openai\.com/i.test(curUrl);
+          if (curUrl && !/gemini\.google\.com|chatgpt\.com|chat\.openai\.com/i.test(curUrl)) {
             this.setOmniTabStreaming(view, wv, false);
             continue;
           }
@@ -3489,6 +3890,12 @@ return "OK_KEYS"
           try {
             res = await wv.executeJavaScript(extractJS);
           } catch (e) {
+            const errMsg = String(e && e.message || e);
+            if (isGptUrl || manual) {
+              console.warn("[ask-gemini] executeJavaScript error:", curUrl, errMsg);
+              lastSkipDiag = `脚本执行失败 (${errMsg.slice(0, 60)})`;
+              if (isGptUrl) this.writeChatGPTDebugTrace({ stage: "executeJavaScript", url: curUrl, error: errMsg }, manual);
+            }
             continue;
           }
           if (!res || !res.ok || !res.data) {
@@ -3496,11 +3903,19 @@ return "OK_KEYS"
               this.setOmniTabStreaming(view, wv, true);
               sawStreaming = true;
               if (manual) {
-                new Notice("Gemini 正在生成回复，完成后将立即自动保存");
+                new Notice("AI 正在生成回复，完成后将立即自动保存");
                 handledAny = true;
               }
             } else {
               this.setOmniTabStreaming(view, wv, false);
+              const skipReason = res ? (res.skip || "unknown") : "empty_result";
+              if (skipReason !== "unchanged" && (isGptUrl || manual)) {
+                lastSkipDiag = `${skipReason}${res && res.error ? ": " + String(res.error).slice(0, 60) : ""}`;
+                if (isGptUrl) {
+                  console.warn("[ask-gemini] ChatGPT sync skipped:", skipReason, res && res.debug, res && res.error);
+                  this.writeChatGPTDebugTrace({ stage: "extract", url: curUrl, skip: skipReason, error: res && res.error || "", debug: res && res.debug || null }, manual);
+                }
+              }
             }
             continue;
           }
@@ -3517,15 +3932,18 @@ return "OK_KEYS"
             }
             continue;
           }
+          const svc = data.service === "chatgpt" ? "chatgpt" : "gemini";
+          const svcLabel = svc === "chatgpt" ? "ChatGPT" : "Gemini";
+          const fpKey = `${svc}:${data.chatId}`;
           const fp = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 16);
-          if (!manual && this.omniSavedFingerprints.get(data.chatId) === fp) {
+          if (!manual && this.omniSavedFingerprints.get(fpKey) === fp) {
             continue;
           }
 
           handledAny = true;
           let out = null;
           let usedExternal = false;
-          const tryExternal = manual || Date.now() >= (this.externalSaverDownUntil || 0);
+          const tryExternal = svc === "gemini" && (manual || Date.now() >= (this.externalSaverDownUntil || 0));
           if (tryExternal) {
             try {
               out = await this.postToGeminiMdSaver(this.settings.omniAutoSaveEndpoint, data);
@@ -3536,11 +3954,12 @@ return "OK_KEYS"
             }
           }
           if (!out) {
-            // Local Python receiver not running: write directly from Obsidian in 0ms
+            // Write directly from Obsidian in 0ms (always used for ChatGPT -> AI Notes/ChatGPT/)
             try {
               out = await this.saveChatLocally(data);
             } catch (localErr) {
               console.error("[ask-gemini] saveChatLocally error:", localErr);
+              if (svc === "chatgpt") this.writeChatGPTDebugTrace({ stage: "saveChatLocally_throw", url: data.url, chatId: data.chatId, error: String(localErr && localErr.message || localErr) }, true);
               if (manual) new Notice("本地保存失败：" + String(localErr && localErr.message || localErr), 4500);
               continue;
             }
@@ -3551,7 +3970,7 @@ return "OK_KEYS"
               if (rec.path) out.path = rec.path;
               if (rec.renamed) out.renamed = true;
             }
-            this.omniSavedFingerprints.set(data.chatId, fp);
+            this.omniSavedFingerprints.set(fpKey, fp);
             if (out.created || (out.appended || 0) > 0 || out.renamed) {
               const fname = out.path ? path.basename(out.path) : data.title;
               const action = out.created
@@ -3559,15 +3978,19 @@ return "OK_KEYS"
                 : ((out.appended || 0) > 0
                   ? (out.renamed ? `已追加 +${out.appended} 条并同步改名` : `已追加 +${out.appended} 条`)
                   : "已同步改名");
-              new Notice(`OmniChat ${action} → ${fname}`, 3200);
+              new Notice(`${svcLabel} ${action} → ${fname}`, 3200);
             } else if (manual) {
-              new Notice("当前 OmniChat 对话已是最新，无需追加", 2500);
+              new Notice(`当前 ${svcLabel} 对话已是最新，无需追加`, 2500);
             }
+          } else if (out && !out.ok) {
+            console.warn("[ask-gemini] saveChatLocally returned not ok:", out);
+            if (svc === "chatgpt") this.writeChatGPTDebugTrace({ stage: "saveChatLocally_fail", url: data.url, chatId: data.chatId, error: out.error || "unknown" }, true);
+            if (manual) new Notice(`${svcLabel} 保存未成功：${out.error || "未知原因"}`, 4000);
           }
         }
       }
       if (manual && !handledAny) {
-        new Notice("当前 OmniChat 未打开可保存的 Gemini 对话页", 3000);
+        new Notice(lastSkipDiag ? `当前对话未保存（${lastSkipDiag}）` : "当前 OmniChat 未打开可保存的 Gemini 或 ChatGPT 对话页", 4000);
       }
     } finally {
       this.omniAutoSaving = false;

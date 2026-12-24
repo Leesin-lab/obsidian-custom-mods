@@ -57,6 +57,80 @@ REPLACEMENTS = [
           }
         ]''',
     ),
+    (
+        "TreeRenderer track needsRepaint and lastPaintedH for hidden-tab updates",
+        '  resizeObserver;\n  filterText = "";',
+        '  resizeObserver;\n  filterText = "";\n  needsRepaint = false;\n  lastPaintedH = 0;',
+    ),
+    (
+        "TreeRenderer.paint() skip zero-height paint and mark needsRepaint",
+        '''  paint() {
+    const { rows } = this;
+    const viewH = this.container.clientHeight;
+    const start = Math.max(0, Math.floor(this.container.scrollTop / this.rowHeight) - OVERSCAN);''',
+        '''  paint() {
+    const { rows } = this;
+    const viewH = this.container.clientHeight;
+    if (viewH <= 0) {
+      this.needsRepaint = true;
+      this.lastPaintedH = 0;
+      this.viewport.style.height = `${Math.max(rows.length * this.rowHeight, 1)}px`;
+      return;
+    }
+    this.needsRepaint = false;
+    this.lastPaintedH = viewH;
+    const start = Math.max(0, Math.floor(this.container.scrollTop / this.rowHeight) - OVERSCAN);''',
+    ),
+    (
+        "TreeRenderer.remeasureIfNeeded() repaint when becoming visible after hidden update",
+        '''  remeasureIfNeeded(force = false) {
+    if (this.container.clientHeight <= 0) {
+      if (force) this.measured = false;
+      return;
+    }
+    if (!force && this.measured && this.fontSignature() === this.measuredFont) return;
+    if (this.measureRow()) this.render();
+  }''',
+        '''  remeasureIfNeeded(force = false) {
+    if (this.container.clientHeight <= 0) {
+      this.needsRepaint = true;
+      if (force) this.measured = false;
+      return;
+    }
+    if (!force && this.measured && this.fontSignature() === this.measuredFont) {
+      if (this.needsRepaint || this.container.clientHeight !== this.lastPaintedH || (this.rows.length > 0 && this.rowEls.size === 0)) {
+        this.paint();
+      }
+      return;
+    }
+    if (this.measureRow()) this.render();
+  }''',
+    ),
+    (
+        "active-leaf-change repaint and re-sync when switching back to OutlineView",
+        '''      this.app.workspace.on("active-leaf-change", async (leaf) => {
+        if (!leaf) return;
+        const activeFileView = this.app.workspace.getActiveFileView();
+        if (!activeFileView) {''',
+        '''      this.app.workspace.on("active-leaf-change", async (leaf) => {
+        if (!leaf) return;
+        const activeFileView = this.app.workspace.getActiveFileView();
+        if (leaf.view instanceof OutlineView) {
+          window.requestAnimationFrame(() => {
+            if (!leaf.view.renderer) return;
+            leaf.view.renderer.needsRepaint = true;
+            leaf.view.renderer.remeasureIfNeeded();
+            leaf.view.renderer.paint();
+          });
+          if (activeFileView && activeFileView.file && (store.headers.length === 0 || !this.navigator.handlesFile(activeFileView.file))) {
+            this.prevActiveFileView = activeFileView;
+            this.prevActiveFile = activeFileView.file;
+            eventBus.trigger("active-fileview-change", activeFileView);
+          }
+          return;
+        }
+        if (!activeFileView) {''',
+    ),
 ]
 
 

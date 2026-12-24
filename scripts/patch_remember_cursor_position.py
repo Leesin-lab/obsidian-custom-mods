@@ -167,6 +167,72 @@ PATCHES = [
         }
     }""",
     ),
+    (
+        "add beforeunload flush and mark V2",
+        "            this.registerDomEvent(window, 'pagehide', () => this.flushState());",
+        """            /* RCP_CUSTOM_FIX_PATCH_V2 */
+            this.registerDomEvent(window, 'pagehide', () => this.flushState());
+            this.registerDomEvent(window, 'beforeunload', () => this.flushState());""",
+    ),
+    (
+        "avoid poisoning shownFiles on reload and run scheduleStateCheck after restore",
+        """                    // Panes visible at startup count as already shown, except the
+                    // active one, so the forced restore below still runs for it.
+                    this.rememberShownFiles((_c = (_b = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView)) === null || _b === void 0 ? void 0 : _b.leaf) !== null && _c !== void 0 ? _c : null);
+                    // Startup is no longer pending: allow restoration and tracking.
+                    this.startupPending = false;
+                    this.scheduleStateCheck();
+                    if (activeFile && this.lastRestoredLeafFile !== guardKey) {
+                        yield this.restoreEphemeralState();
+                    }""",
+        """                    // Startup is no longer pending: allow restoration and tracking.
+                    // Do not pre-mark other reloaded tabs as alreadyShown so they restore on first focus.
+                    this.startupPending = false;
+                    if (activeFile && this.lastRestoredLeafFile !== guardKey) {
+                        yield this.restoreEphemeralState();
+                    }
+                    this.scheduleStateCheck();""",
+    ),
+    (
+        "flush state in onunload",
+        """    onunload() {
+        this.unloaded = true;
+        window.clearTimeout(this.layoutChangeTimer);
+        window.clearTimeout(this.layoutReadyTimer);
+        window.clearTimeout(this.stateCheckTimer);
+    }""",
+        """    onunload() {
+        try {
+            if (!this.startupPending && !this.loadingFile) {
+                this.flushState();
+            }
+        }
+        catch (_e) { }
+        this.unloaded = true;
+        window.clearTimeout(this.layoutChangeTimer);
+        window.clearTimeout(this.layoutReadyTimer);
+        window.clearTimeout(this.stateCheckTimer);
+    }""",
+    ),
+    (
+        "skip rememberShownFiles while startupPending",
+        """    rememberShownFiles(except) {
+        this.app.workspace.iterateAllLeaves((leaf) => {""",
+        """    rememberShownFiles(except) {
+        if (this.startupPending)
+            return;
+        this.app.workspace.iterateAllLeaves((leaf) => {""",
+    ),
+    (
+        "suppress auto-save during restore delay to prevent scroll:0 overwrite",
+        """                    if (st) {
+                        //waiting for load note
+                        yield this.delay(this.settings.delayAfterFileOpening);""",
+        """                    if (st) {
+                        this.suppressSaveUntil = Date.now() + this.settings.delayAfterFileOpening + 600;
+                        //waiting for load note
+                        yield this.delay(this.settings.delayAfterFileOpening);""",
+    ),
 ]
 
 

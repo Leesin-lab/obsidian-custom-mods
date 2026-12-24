@@ -47,25 +47,43 @@ function buildLivePreviewHideStyleTagsExtension() {
     const visitedLines = new Set();
     const tagRe = /(`+)|<font\b([^>\n]*)>|<\/font>|<u(?:\s[^>\n]*)?>|<\/u>/gi;
 
+    const updateFenceState = (lineText, state) => {
+      const trimmed = lineText.trimStart();
+      if (!trimmed) return false;
+      const ch = trimmed[0];
+      if (ch !== '`' && ch !== '~') return false;
+      const m = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+      if (!m) return false;
+      const ticks = m[1];
+      const rest = m[2];
+      if (!state.char) {
+        if (ch === '`' && rest.indexOf('`') !== -1) return false;
+        state.char = ch;
+        state.len = ticks.length;
+        return true;
+      }
+      if (ch === state.char && ticks.length >= state.len && /^\s*$/.test(rest)) {
+        state.char = '';
+        state.len = 0;
+        return true;
+      }
+      return false;
+    };
+
     for (const { from, to } of view.visibleRanges) {
       const startLine = doc.lineAt(from).number;
       const endLine = doc.lineAt(to).number;
-      let inFence = false;
-      // Check fence parity above startLine (lightweight scan within 200 lines)
-      const scanFrom = Math.max(1, startLine - 200);
-      for (let ln = scanFrom; ln < startLine; ln++) {
-        if (/^\s*(?:```|~~~)/.test(doc.line(ln).text)) inFence = !inFence;
+      const fenceState = { char: '', len: 0 };
+      for (let ln = 1; ln < startLine; ln++) {
+        updateFenceState(doc.line(ln).text, fenceState);
       }
       for (let ln = startLine; ln <= endLine; ln++) {
         if (visitedLines.has(ln)) continue;
         visitedLines.add(ln);
         const line = doc.line(ln);
         const text = line.text;
-        if (/^\s*(?:```|~~~)/.test(text)) {
-          inFence = !inFence;
-          continue;
-        }
-        if (inFence) continue;
+        if (updateFenceState(text, fenceState)) continue;
+        if (fenceState.char) continue;
         if (text.indexOf('<') === -1) continue;
         if (!/<\/?(?:font|u)\b/i.test(text)) continue;
 
