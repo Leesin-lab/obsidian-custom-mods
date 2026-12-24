@@ -2860,9 +2860,29 @@ return "OK_KEYS"
                 const rawFallback = String(root.innerText || root.textContent || '').trim();
                 if (rawFallback) md = cleanMd(rawFallback);
               }
-              if (isChatGPT && md) {
-                md = md.replace(/^(?:#{1,6}\s+)?(?:You said|ChatGPT said|你说|你說|ChatGPT\s*说|ChatGPT\s*說)[:：]?(?:\s*(?:You|你|ChatGPT))?(?:\s*\n+|$)/i, '').trim();
-                md = md.replace(/^(?:你|You|ChatGPT)\s*\n+/i, '').trim();
+              if (md) {
+                if (isUser) {
+                  const uLines = md.split('\n');
+                  const uMatch = uLines[0].match(/^(?:#{1,6}\s+)?(?:You said|你说|你說)[:：]?\s*(.*)$/i);
+                  if (uMatch) {
+                    const head = String(uMatch[1] || '').trim();
+                    const rest = uLines.slice(1).join('\n').trim();
+                    if (!rest) {
+                      md = head;
+                    } else if (!head || /^(?:You|你)$/i.test(head)) {
+                      md = rest;
+                    } else {
+                      const normH = head.replace(/(?:…|\.\.\.)$/, '').replace(/[\s「」"'`#>*_~]/g, '');
+                      const normR = rest.replace(/[\s「」"'`#>*_~]/g, '');
+                      const probe = normH.slice(0, Math.min(normH.length, 14));
+                      md = (probe && normR.indexOf(probe) === 0) ? rest : (head + '\n\n' + rest);
+                    }
+                  }
+                  md = md.replace(/^(?:你|You)\s*\n+/i, '').trim();
+                } else {
+                  md = md.replace(/^(?:#{1,6}\s+)?(?:ChatGPT said|Gemini said|ChatGPT\s*说|ChatGPT\s*說|Gemini\s*说|Gemini\s*說)[:：]?(?:\s*(?:ChatGPT|Gemini))?(?:\s*\n+|$)/i, '').trim();
+                  md = md.replace(/^(?:ChatGPT|Gemini)\s*\n+/i, '').trim();
+                }
               }
               cache.set(root, { sig: sig, md: md });
             }
@@ -3292,14 +3312,269 @@ return "OK_KEYS"
     }
   }
 
-  localFormatMessageBlock(m, service = "gemini") {
-    const aiLabel = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
-    const label = m.role === "user" ? "You" : aiLabel;
-    return "\n\n---\n\n## " + label + "\n\n" + String(m.markdown || "").trim() + "\n";
+  cleanSpeakerPrefix(role, md) {
+    let s = String(md || "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return "";
+    if (role === "user") {
+      const lines = s.split("\n");
+      const m = lines[0].match(/^(?:#{1,6}\s+)?(?:You said|你说|你說)[:：]?\s*(.*)$/i);
+      if (m) {
+        const head = String(m[1] || "").trim();
+        const rest = lines.slice(1).join("\n").trim();
+        if (!rest) {
+          s = head;
+        } else if (!head || /^(?:You|你)$/i.test(head)) {
+          s = rest;
+        } else {
+          const normH = head.replace(/(?:…|\.\.\.)$/, "").replace(/[\s「」"'`#>*_~]/g, "");
+          const normR = rest.replace(/[\s「」"'`#>*_~]/g, "");
+          const probe = normH.slice(0, Math.min(normH.length, 14));
+          s = (probe && normR.startsWith(probe)) ? rest : (head + "\n\n" + rest);
+        }
+      }
+      s = s.replace(/^(?:You|你)\s*\n+/i, "").trim();
+    } else {
+      s = s.replace(/^(?:#{1,6}\s+)?(?:ChatGPT said|Gemini said|ChatGPT\s*说|ChatGPT\s*說|Gemini\s*说|Gemini\s*說)[:：]?(?:\s*(?:ChatGPT|Gemini))?(?:\s*\n+|$)/i, "").trim();
+      s = s.replace(/^(?:ChatGPT|Gemini)\s*\n+/i, "").trim();
+    }
+    return s;
+  }
+
+  cleanMessageMarkdown(role, md) {
+    return this.cleanSpeakerPrefix(role, this.stripMarkdownAsterisks(md || ""));
+  }
+
+  cleanHeadingCandidate(raw, maxLen = 24) {
+    let s = String(raw || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/https?:\/\/\S+/g, " ")
+      .replace(/[#>*_`~|\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    s = s.replace(/^[：:，,。.？?！!、\-—「」"'（）()【】\[\]\s]+/, "");
+    s = s.replace(/[：:，,。.？?！!、\-—「」"'\s]+$/, "");
+    if (!s) return "";
+    if (s.length > maxLen) {
+      s = s.slice(0, maxLen).replace(/[，,、：:；;\-—\s]+$/, "") + "…";
+    }
+    return s;
+  }
+
+  extractAssistantTitleTag(md) {
+    const raw = String(md || "").replace(/\r\n?/g, "\n").trim();
+    if (!raw) return { title: "", body: "" };
+    const lines = raw.split("\n");
+    const lineTagRe = /^(?:#{1,6}\s+)?[【\[]\s*(?:标题|主题|主題|大纲标题|Title)\s*[:：]\s*([^】\]\n]{2,48}?)\s*[】\]]\s*$/i;
+    const inlineTagRe = /^[【\[]\s*(?:标题|主题|主題|大纲标题|Title)\s*[:：]\s*([^】\]\n]{2,48}?)\s*[】\]]\s*/i;
+    const nonEmpty = [];
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*(?:```|~~~)/.test(lines[i])) {
+        inFence = !inFence;
+        continue;
+      }
+      if (!inFence && lines[i].trim()) nonEmpty.push(i);
+    }
+    const checkIdx = Array.from(new Set([...nonEmpty.slice(0, 3), ...nonEmpty.slice(-2)]));
+    for (const idx of checkIdx) {
+      const m = lines[idx].trim().match(lineTagRe);
+      if (m) {
+        const title = this.cleanHeadingCandidate(m[1], 28);
+        const nextLines = lines.slice(0, idx).concat(lines.slice(idx + 1));
+        const body = nextLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+        if (title) return { title, body };
+      }
+    }
+    if (nonEmpty.length > 0) {
+      const firstIdx = nonEmpty[0];
+      const m2 = lines[firstIdx].match(inlineTagRe);
+      if (m2) {
+        const title = this.cleanHeadingCandidate(m2[1], 28);
+        lines[firstIdx] = lines[firstIdx].slice(m2[0].length).trim();
+        const body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+        if (title) return { title, body };
+      }
+    }
+    return { title: "", body: raw };
+  }
+
+  demoteHeadingsToH3(md) {
+    const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let minLvl = null;
+    for (const line of lines) {
+      if (/^\s*(?:```|~~~)/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = line.match(/^(#{1,6})\s+\S/);
+      if (m) {
+        const lvl = m[1].length;
+        if (minLvl === null || lvl < minLvl) minLvl = lvl;
+      }
+    }
+    if (minLvl === null || minLvl >= 3) return lines.join("\n");
+    const shift = 3 - minLvl;
+    inFence = false;
+    return lines.map((line) => {
+      if (/^\s*(?:```|~~~)/.test(line)) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      return line.replace(/^(#{1,6})(\s+\S)/, (_, hashes, rest) => "#".repeat(Math.min(6, hashes.length + shift)) + rest);
+    }).join("\n");
+  }
+
+  extractTitleFromAssistantBody(assistantMd) {
+    const raw = String(assistantMd || "").replace(/\r\n?/g, "\n").trim();
+    if (!raw) return "";
+    const lines = raw.split("\n");
+    let inFence = false;
+    for (const line of lines) {
+      if (/^\s*(?:```|~~~)/.test(line)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const hm = line.match(/^#{1,6}\s+(.+)$/);
+      if (hm) {
+        const stripped = hm[1].replace(/^(?:[一二三四五六七八九十]+、|\d+[.、)）]\s*)/, "").trim();
+        const cand = this.cleanHeadingCandidate(stripped, 24);
+        if (cand.length >= 3) return cand;
+      }
+    }
+    inFence = false;
+    for (const line of lines) {
+      if (/^\s*(?:```|~~~)/.test(line)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const t = line.trim();
+      if (!t || t === "---" || t.startsWith("|") || t.startsWith("![") || t.startsWith("$$")) continue;
+      let s = t.replace(/^[-*+]\s+/, "").replace(/^\d+[.、]\s+/, "");
+      s = s.replace(/^(?:好的|没问题|当然|可以|明白|是的|对的|下面|这里|我们|我已|已将|已把|已经)[，,：:\s]*/i, "");
+      const firstClause = s.split(/[。！？!?\n]/)[0] || s;
+      const cand = this.cleanHeadingCandidate(firstClause, 24);
+      if (cand.length >= 3) return cand;
+    }
+    return "";
+  }
+
+  deriveSmartRoundTitle(userMd, assistantMd = "") {
+    const tagRes = this.extractAssistantTitleTag(assistantMd);
+    if (tagRes.title) return tagRes.title;
+    const u = String(userMd || "").replace(/\r\n?/g, "\n").trim();
+    if (!u) return this.extractTitleFromAssistantBody(tagRes.body) || "对话记录";
+
+    // Context-injected question: 来自《...》...
+    if (/^来自《[^》]+》/.test(u)) {
+      const lines = u.split("\n");
+      const headerLine = lines[0] || "";
+      const restAll = lines.slice(1).join("\n").trim();
+      let quoted = "";
+      let afterQuote = "";
+      const qStart = restAll.indexOf("「");
+      if (qStart !== -1) {
+        const qEnd = restAll.lastIndexOf("」");
+        if (qEnd > qStart) {
+          quoted = restAll.slice(qStart + 1, qEnd).trim();
+          afterQuote = restAll.slice(qEnd + 1).trim();
+        }
+      }
+      let quotedTerm = "";
+      if (quoted) {
+        const qFirst = quoted.split(/\n/)[0].trim();
+        const qSeg = qFirst.split(/[。！？!?]/)[0].trim();
+        const qHead = qSeg.length > 14 ? qSeg.split(/[：:，,（(]/)[0].trim() : qSeg;
+        quotedTerm = this.cleanHeadingCandidate(qHead, 14);
+      }
+      if (!quotedTerm) {
+        const bcParts = headerLine.replace(/（[^）]*）\s*$/, "").split(">").map((x) => x.trim()).filter(Boolean);
+        const lastBc = bcParts.length > 1 ? bcParts[bcParts.length - 1] : headerLine.replace(/^来自《|》.*$/g, "");
+        quotedTerm = this.cleanHeadingCandidate(lastBc.replace(/^(?:[一二三四五六七八九十]+、|\d+[.、]\s*)/, ""), 14);
+      }
+      if (afterQuote) {
+        let aq = afterQuote.split(/\n/)[0].trim();
+        aq = aq.replace(/^(?:请问|请帮我|帮我|请你|请|麻烦|我想问一下|问一下|能不能)[，,\s]*/i, "");
+        const refersDeictic = /这段|这个|这句|这些|上面|此处|它|这里/.test(aq) || aq.length <= 8;
+        if (!refersDeictic && aq.length >= 6) {
+          const direct = this.cleanHeadingCandidate(aq.split(/[。！？!?]/)[0], 24);
+          if (direct) return direct;
+        }
+        let action = "";
+        if (/底层机制|机制/.test(aq)) action = "底层机制";
+        else if (/对比|区别|鉴别/.test(aq)) action = "易混对比";
+        else if (/什么意思|含义|解释|理解/.test(aq)) action = "含义解析";
+        else if (/为什么|原因|为啥/.test(aq)) action = "原因解析";
+        else if (/怎么记|记忆|口诀/.test(aq)) action = "记忆梳理";
+        else action = this.cleanHeadingCandidate(aq.replace(/这段|这个|这句/g, "").split(/[。！？!?，,]/)[0], 10);
+        if (quotedTerm && action) return this.cleanHeadingCandidate(`${quotedTerm}：${action}`, 26);
+        if (quotedTerm) return quotedTerm;
+        if (action) return action;
+      }
+      if (quotedTerm) return quotedTerm;
+    }
+
+    const firstLine = u.split(/\n/).map((l) => l.trim()).find(Boolean) || u;
+    const shortFollowUpRe = /^(?:1|继续|好的|好|行|可以|需要|不需要|为什么|为啥|怎么|展开|详细|举例|扫一遍|再说|然后呢|还有吗|明白|懂了|收到|是的|对|嗯|ok|yes|continue|more|why)$/i;
+    const cleanFirst = this.cleanHeadingCandidate(firstLine, 26);
+    if ((cleanFirst.length <= 6 || shortFollowUpRe.test(cleanFirst)) && tagRes.body) {
+      const fromAi = this.extractTitleFromAssistantBody(tagRes.body);
+      if (fromAi) return fromAi;
+    }
+    let q = firstLine.replace(/^(?:请问|请帮我|帮我|请你|请|麻烦|我想问一下|问一下|给我|能不能)[，,\s]*/i, "");
+    const qClause = q.split(/[。！？!?\n]/)[0] || q;
+    q = qClause.replace(/[吗呢啊呀吧嘛]+$/, "").trim();
+    const finalTitle = this.cleanHeadingCandidate(q || cleanFirst, 24);
+    return finalTitle || this.extractTitleFromAssistantBody(tagRes.body) || "对话记录";
+  }
+
+  formatUserQuoteBlock(userMd) {
+    const lines = String(userMd || "").replace(/\r\n?/g, "\n").trim().split("\n");
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const safeLine = lines[i].replace(/^#{1,6}\s+/, "");
+      if (i === 0) out.push("> 问：" + safeLine);
+      else if (safeLine.trim() === "") out.push(">");
+      else out.push("> " + safeLine);
+    }
+    return out.join("\n");
+  }
+
+  localFormatMessageBlock(m, service = "gemini", pairedAssistant = null) {
+    const h = this.localHashMsg(m.role, m.markdown);
+    if (m.role === "user") {
+      const roundTitle = this.deriveSmartRoundTitle(m.markdown, pairedAssistant ? pairedAssistant.markdown : "");
+      const quoted = this.formatUserQuoteBlock(m.markdown);
+      return `\n\n<!-- oc-msg:user:${h} -->\n\n---\n\n## ${roundTitle}\n\n${quoted}\n`;
+    }
+    const { body } = this.extractAssistantTitleTag(m.markdown);
+    const demoted = this.demoteHeadingsToH3(body).trim();
+    return `\n\n<!-- oc-msg:assistant:${h} -->\n\n${demoted}\n`;
+  }
+
+  localFormatMessageSequence(allMessages, indices, service = "gemini") {
+    let out = "";
+    for (const idx of indices) {
+      const m = allMessages[idx];
+      if (!m) continue;
+      const pairedAssistant = (m.role === "user" && idx + 1 < allMessages.length && allMessages[idx + 1].role === "assistant")
+        ? allMessages[idx + 1]
+        : null;
+      out += this.localFormatMessageBlock(m, service, pairedAssistant);
+    }
+    return out;
   }
 
   localParseSeenFromFile(text) {
-    let body = String(text || "").replace(/^---\n[\s\S]*?\n---\n/, "");
+    const raw = String(text || "");
+    if (raw.includes("<!-- oc-msg:")) {
+      const out = [];
+      const re = /<!-- oc-msg:(?:user|assistant):([0-9a-f]{16}) -->/g;
+      let m;
+      while ((m = re.exec(raw)) !== null) out.push(m[1]);
+      return out;
+    }
+    let body = raw.replace(/^---\n[\s\S]*?\n---\n/, "");
     body = body.replace(/^\s*# [^\n]*\n/, "");
     const parts = body.split(/\n\n---\n\n(?=## (?:You|Gemini|ChatGPT)\n\n)/);
     const out = [];
@@ -3308,14 +3583,27 @@ return "OK_KEYS"
       const m = p.match(/^## (You|Gemini|ChatGPT)\n\n([\s\S]*)$/);
       if (!m) continue;
       const role = m[1] === "You" ? "user" : "assistant";
-      const md = m[2].trim();
+      const md = this.cleanMessageMarkdown(role, m[2]);
       if (md) out.push(this.localHashMsg(role, md));
     }
     return out;
   }
 
   localSplitFileBlocks(text) {
-    const parts = String(text || "").split(/(?=\n\n---\n\n## (?:You|Gemini|ChatGPT)\n\n)/);
+    const raw = String(text || "");
+    if (raw.includes("<!-- oc-msg:")) {
+      const parts = raw.split(/(?=\n\n<!-- oc-msg:(?:user|assistant):[0-9a-f]{16} -->\n\n)/);
+      const header = parts[0] || "";
+      const blocks = parts.slice(1);
+      const msgs = [];
+      for (const block of blocks) {
+        const m = block.match(/^\n\n<!-- oc-msg:(user|assistant):([0-9a-f]{16}) -->\n\n([\s\S]*)$/);
+        if (!m) return { header, blocks, msgs: null };
+        msgs.push({ role: m[1], hash: m[2], markdown: m[3].trim() });
+      }
+      return { header, blocks, msgs };
+    }
+    const parts = raw.split(/(?=\n\n---\n\n## (?:You|Gemini|ChatGPT)\n\n)/);
     const header = parts[0] || "";
     const blocks = parts.slice(1);
     const msgs = [];
@@ -3323,9 +3611,9 @@ return "OK_KEYS"
       const m = block.match(/^\n\n---\n\n## (You|Gemini|ChatGPT)\n\n([\s\S]*)$/);
       if (!m) return { header, blocks, msgs: null };
       const role = m[1] === "You" ? "user" : "assistant";
-      const md = m[2].trim();
+      const md = this.cleanMessageMarkdown(role, m[2]);
       if (!md) return { header, blocks, msgs: null };
-      msgs.push({ role, markdown: md });
+      msgs.push({ role, hash: this.localHashMsg(role, md), markdown: md });
     }
     return { header, blocks, msgs };
   }
@@ -3660,7 +3948,7 @@ return "OK_KEYS"
     for (const m of rawMessages) {
       if (!m || typeof m !== "object") continue;
       const role = m.role === "user" ? "user" : "assistant";
-      const md = this.stripMarkdownAsterisks(m.markdown || "");
+      const md = this.cleanMessageMarkdown(role, m.markdown || "");
       if (md) messages.push({ role, markdown: md });
     }
     if (!messages.length) return { ok: false, error: "no non-empty messages" };
@@ -3725,7 +4013,7 @@ return "OK_KEYS"
       const content =
         this.localBuildFrontmatter(title, href, chatId, iso, service) +
         "\n# " + title.replace(/\n/g, " ") + "\n" +
-        newMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + "\n";
+        this.localFormatMessageSequence(messages, newIndices, service) + "\n";
       this.localWriteAtomic(filePath, content);
       state.chats[chatId] = {
         path: path.basename(filePath),
@@ -3748,9 +4036,11 @@ return "OK_KEYS"
 
     if (replaceFrom > 0) {
       const prependMsgs = prependIndices.map((i) => messages[i]);
-      const tailMsgs = messages.slice(replaceCurrentStart);
+      const tailIndices = [];
+      for (let ti = replaceCurrentStart; ti < messages.length; ti++) tailIndices.push(ti);
+      const tailMsgs = tailIndices.map((i) => messages[i]);
       const { header, blocks, msgs: parsedMsgs } = this.localSplitFileBlocks(oldText);
-      const parsedHashes = parsedMsgs ? parsedMsgs.map((m) => this.localHashMsg(m.role, m.markdown)) : null;
+      const parsedHashes = parsedMsgs ? parsedMsgs.map((m) => m.hash || this.localHashMsg(m.role, m.markdown)) : null;
       const canRewrite =
         parsedHashes &&
         parsedHashes.length === stored.length &&
@@ -3762,15 +4052,15 @@ return "OK_KEYS"
         h = this.localSetH1Title(h, title);
         const out =
           h +
-          prependMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") +
+          this.localFormatMessageSequence(messages, prependIndices, service) +
           blocks.slice(0, replaceFrom).join("") +
-          tailMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + "\n";
+          this.localFormatMessageSequence(messages, tailIndices, service) + "\n";
         await this.writeVaultMarkdownPreservingScroll(filePath, out);
         stored = prependIndices.map((i) => current[i]).concat(stored.slice(0, replaceFrom), current.slice(replaceCurrentStart));
         newMsgs = prependMsgs.concat(tailMsgs);
       } else {
         newMsgs = tailMsgs;
-        const addition = newMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("");
+        const addition = this.localFormatMessageSequence(messages, tailIndices, service);
         let out = this.localSetFrontmatterField(oldText, "title", title);
         out = this.localSetFrontmatterField(out, "updated", iso);
         out = this.localSetH1Title(out, title);
@@ -3788,9 +4078,9 @@ return "OK_KEYS"
           let h = this.localSetFrontmatterField(header, "title", title);
           h = this.localSetFrontmatterField(h, "updated", iso);
           h = this.localSetH1Title(h, title);
-          let out = h + prependMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + blocks.join("");
+          let out = h + this.localFormatMessageSequence(messages, prependIndices, service) + blocks.join("");
           if (appendMsgs.length) {
-            out = out.replace(/\s+$/, "") + appendMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("") + "\n";
+            out = out.replace(/\s+$/, "") + this.localFormatMessageSequence(messages, appendIndices, service) + "\n";
           }
           await this.writeVaultMarkdownPreservingScroll(filePath, out);
           stored = prependIndices.map((i) => current[i]).concat(stored, appendIndices.map((i) => current[i]));
@@ -3799,7 +4089,7 @@ return "OK_KEYS"
         }
       }
       if (appendMsgs.length && !didNew) {
-        const addition = appendMsgs.map((m) => this.localFormatMessageBlock(m, service)).join("");
+        const addition = this.localFormatMessageSequence(messages, appendIndices, service);
         let out = this.localSetFrontmatterField(oldText, "title", title);
         out = this.localSetFrontmatterField(out, "updated", iso);
         out = this.localSetH1Title(out, title);

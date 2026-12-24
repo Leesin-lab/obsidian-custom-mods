@@ -569,8 +569,34 @@ OLD_TOGGLE_VIEW = (
     'async toggleView(){let e=this.app.workspace.getLeavesOfType(_)[0];if(e){e.detach();return}await this.activateView()}'
 )
 
-NEW_TOGGLE_VIEW = (
+OLD_TOGGLE_VIEW_V29 = (
     'async toggleView(){let e=this.app.workspace.getLeavesOfType(_)[0];if(e){let r=this.app.workspace.rightSplit,p=e.parent,v=!!(r&&!r.collapsed&&p&&Array.isArray(p.children)&&p.children[p.currentTab]===e);if(v){r.collapse();return}r&&r.collapsed&&r.expand(),this.app.workspace.revealLeaf(e);return}await this.activateView()}'
+)
+
+NEW_TOGGLE_VIEW = (
+    'async toggleView(){let e=this.app.workspace.getLeavesOfType(_)[0];if(e){let r=this.app.workspace.rightSplit,p=e.parent,v=!!(r&&!r.collapsed&&p&&Array.isArray(p.children)&&p.children[p.currentTab]===e);if(v){r.collapse(),window.requestAnimationFrame(()=>{this._ocSyncHeaderButtons&&this._ocSyncHeaderButtons()});return}r&&r.collapsed&&r.expand(),this.app.workspace.revealLeaf(e),window.requestAnimationFrame(()=>{this._ocSyncHeaderButtons&&this._ocSyncHeaderButtons()});return}await this.activateView(),window.requestAnimationFrame(()=>{this._ocSyncHeaderButtons&&this._ocSyncHeaderButtons()})}'
+)
+
+OLD_ONLOAD_TAIL = (
+    'this.app.workspace.onLayoutReady(()=>{this.showInstallOrUpdateModal()})}'
+)
+
+NEW_ONLOAD_TAIL = (
+    'this.app.workspace.onLayoutReady(()=>{this.showInstallOrUpdateModal()}),'
+    'this.registerEvent(this.app.workspace.on("layout-change",()=>{this._ocSyncHeaderButtons()})),'
+    'this.registerEvent(this.app.workspace.on("active-leaf-change",()=>{this._ocSyncHeaderButtons()})),'
+    'this.app.workspace.onLayoutReady(()=>{this._ocSyncHeaderButtons()})}'
+)
+
+OLD_ONUNLOAD = (
+    'onunload(){var e;this.pluginActive=!1,(e=this.chatHistory)==null||e.saveStoreNow()}'
+)
+
+NEW_ONUNLOAD = (
+    'onunload(){var e;this.pluginActive=!1,this._ocRemoveHeaderButtons(),(e=this.chatHistory)==null||e.saveStoreNow()}'
+    '_ocIsViewVisible(){let r=this.app.workspace.rightSplit;return this.app.workspace.getLeavesOfType(_).some(l=>!(l.getRoot()===r&&r&&r.collapsed)&&Boolean(l.view&&l.view.containerEl&&l.view.containerEl.offsetParent))}'
+    '_ocSyncHeaderButtons(){let active=this._ocIsViewVisible(),root=this.app.workspace.rootSplit;this.app.workspace.iterateAllLeaves(leaf=>{if(leaf.getRoot()!==root)return;if(!(leaf.view instanceof Z.FileView))return;let actionsEl=leaf.view.containerEl&&leaf.view.containerEl.querySelector(".view-header > .view-actions");if(!actionsEl)return;let btn=actionsEl.querySelector(".oc-header-toggle-btn");if(!btn){btn=actionsEl.ownerDocument.createElement("button"),btn.type="button",btn.className="clickable-icon view-action oc-header-toggle-btn",btn.setAttribute("aria-label","打开/切换 OmniChat"),Z.setIcon(btn,"messages-square"),btn.addEventListener("click",ev=>{ev.preventDefault(),ev.stopPropagation(),void this.toggleView()});let readingBtn=Array.from(actionsEl.children).find(el=>{let lbl=(el.getAttribute("aria-label")||"").toLowerCase();return/阅读|编辑|reading|editing|preview|source/.test(lbl)});readingBtn?actionsEl.insertBefore(btn,readingBtn):actionsEl.firstChild?actionsEl.insertBefore(btn,actionsEl.firstChild):actionsEl.appendChild(btn)}btn.classList.toggle("is-active",active)})}'
+    '_ocRemoveHeaderButtons(){let seen=new Set,rm=doc=>{if(!doc||seen.has(doc))return;seen.add(doc);for(let el of doc.querySelectorAll(".oc-header-toggle-btn"))el.remove()};rm(document),this.app.workspace.iterateAllLeaves(leaf=>{rm(leaf.view&&leaf.view.containerEl&&leaf.view.containerEl.ownerDocument)})}'
 )
 
 OLD_DESTROY = (
@@ -893,8 +919,9 @@ PART_B_SIMPLE_REPLACEMENTS = [
     ("browserShellEl aria-label tooltip", OLD_ARIA, NEW_ARIA),
     ("applyModeUI same-service guard", OLD_APPLY_MODE, NEW_APPLY_MODE),
     ("activateView reveal-only when leaf exists", OLD_ACTIVATE_VIEW, NEW_ACTIVATE_VIEW),
-    ("toggleView keep-alive collapse instead of detach", OLD_TOGGLE_VIEW, NEW_TOGGLE_VIEW),
     ("applyWebviewTheme multi-tab support", OLD_APPLY_THEME, NEW_APPLY_THEME),
+    ("onload register note-header OmniChat button listeners", OLD_ONLOAD_TAIL, NEW_ONLOAD_TAIL),
+    ("onunload clean up note-header OmniChat buttons + helpers", OLD_ONUNLOAD, NEW_ONUNLOAD),
 ]
 
 V_OLD_PE_RE = re.compile(
@@ -944,6 +971,15 @@ def main() -> int:
             pending.append((label, old, new))
         else:
             missing.append(f"{label} (count={cnt})")
+
+    # Handle toggleView upgrade from raw or v2.9
+    if NEW_TOGGLE_VIEW not in text:
+        if text.count(OLD_TOGGLE_VIEW_V29) == 1:
+            pending.append(("toggleView sync header button state (from v2.9)", OLD_TOGGLE_VIEW_V29, NEW_TOGGLE_VIEW))
+        elif text.count(OLD_TOGGLE_VIEW) == 1:
+            pending.append(("toggleView keep-alive + header button state (from raw)", OLD_TOGGLE_VIEW, NEW_TOGGLE_VIEW))
+        else:
+            missing.append("toggleView block (count!=1)")
 
     # Handle destroyWebview upgrade from raw or v2.6
     if NEW_DESTROY not in text:
