@@ -1,0 +1,12 @@
+{
+  "cn-study-typography@@cn-letter-spacing": 0.06,
+  "nord-highlight-underline@@nh-hl-border-style": "dotted",
+  "cn-study-typography@@cn-line-height": 1.8,
+  "left-sidebar-tabs-visibility@@hide-left-tab-file-explorer": false,
+  "left-sidebar-tabs-visibility@@hide-left-tab-bookmarks": true,
+  "left-sidebar-tabs-visibility@@hide-left-tab-search": true,
+  "left-sidebar-tabs-visibility@@hide-left-tab-easy-sync": false,
+  "minimal-advanced@@cursor": "crosshair",
+  "left-sidebar-autohide-bars@@autohide-left-ribbon": true,
+  "left-sidebar-tabs-visibility@@hide-left-tab-bar-all": false
+}

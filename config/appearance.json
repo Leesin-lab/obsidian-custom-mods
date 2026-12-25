@@ -1,0 +1,27 @@
+{
+  "showRibbon": true,
+  "enabledCssSnippets": [
+    "properties-at-bottom",
+    "nord-highlight-fix",
+    "oms-textbook",
+    "nord-bold-fix",
+    "mucosa-textbook",
+    "hide-formatting",
+    "ggt-highlight-fix",
+    "hide-right-sidebar-tabs",
+    "fakelink-underline-only",
+    "omnichat-autohide-and-clean-ui",
+    "chinese-typography",
+    "lawlist-ggt-fix",
+    "pdf-immersive-and-compact-outline",
+    "left-sidebar-tabs-visibility",
+    "left-sidebar-autohide-bars"
+  ],
+  "cssTheme": "Minimal",
+  "textFontFamily": "Source Han Serif SC",
+  "translucency": false,
+  "theme": "system",
+  "accentColor": "#4757a9",
+  "interfaceFontFamily": "Source Han Serif SC",
+  "nativeMenus": false
+}

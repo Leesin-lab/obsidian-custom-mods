@@ -1,0 +1,54 @@
+{
+  "enabled": true,
+  "preset": "default",
+  "zebra": false,
+  "density": "compact",
+  "crosshair": "select",
+  "formatBar": true,
+  "richEdit": true,
+  "smartDate": true,
+  "clickEdit": true,
+  "readingReadonly": true,
+  "fullWidth": true,
+  "fitCols": false,
+  "center": false,
+  "capAlign": "left",
+  "hideBlankAbove": true,
+  "strictStyle": true,
+  "headBold": true,
+  "addTop": true,
+  "addBottom": true,
+  "addLeft": true,
+  "addRight": true,
+  "cellPadX": 10,
+  "fontSize": 0.85,
+  "align": "left",
+  "whatsNew": true,
+  "optionPresets": [],
+  "secretLock": 15,
+  "secretKeychain": "",
+  "lastSeenVersion": "0.61.1",
+  "colorMemory": {
+    "last": {
+      "bg": "#d6336c99",
+      "text": "#C2185B"
+    },
+    "recent": {
+      "bg": [
+        "#d6336c99",
+        "#ffe06699",
+        "#ffffff99",
+        "#ffd43b99",
+        "#e03e3e99",
+        "#74c0fc99"
+      ],
+      "text": [
+        "#C2185B",
+        "#1D63DC",
+        "#7C3AED",
+        "#0F766E",
+        "#0E7490"
+      ]
+    }
+  }
+}
