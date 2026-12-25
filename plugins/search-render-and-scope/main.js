@@ -1,4 +1,65 @@
-const { Plugin, MarkdownRenderer, Component, MarkdownView, Notice, TFolder } = require("obsidian");
+const { Plugin, MarkdownRenderer, Component, MarkdownView, Notice, TFolder, TFile } = require("obsidian");
+
+const EXCLUDED_SOURCE_TYPES = new Set([
+  "textbook_zero_diff_beautified",
+  "textbook_toc",
+]);
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|avif|heic)(?:[?#].*)?$/i;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml|bmp|avif);/i;
+
+function normalizeVaultPath(baseFilePath, rawRelPath) {
+  const cleanRel = String(rawRelPath || "").split(/[?#]/)[0].trim();
+  if (!cleanRel) return "";
+  let decoded = cleanRel;
+  try {
+    decoded = decodeURIComponent(cleanRel);
+  } catch (_) {}
+  const baseParts =
+    decoded.startsWith("/") || !baseFilePath
+      ? []
+      : String(baseFilePath).split("/").slice(0, -1);
+  const segs = baseParts.concat(decoded.replace(/^\/+/, "").split("/"));
+  const out = [];
+  for (const s of segs) {
+    if (!s || s === ".") continue;
+    if (s === "..") {
+      if (out.length) out.pop();
+    } else {
+      out.push(s);
+    }
+  }
+  return out.join("/");
+}
+
+function createImageBadgeEl(text, extraCls = "") {
+  const badge = document.createElement("span");
+  badge.className = extraCls ? `srs-img-badge ${extraCls}` : "srs-img-badge";
+  badge.textContent = text;
+  return badge;
+}
+
+function createImageThumbEl(info, sourcePath, inTable) {
+  const wrap = document.createElement("span");
+  wrap.className = inTable ? "srs-img-thumb-wrap is-in-table" : "srs-img-thumb-wrap";
+  wrap.dataset.srsImgSrc = info.src;
+  wrap.dataset.srsImgLabel = info.label || "图片";
+  wrap.dataset.srsImgNote = sourcePath || "";
+  if (info.vaultPath) wrap.dataset.srsImgFile = info.vaultPath;
+  wrap.title = `${info.label || "图片"}（悬停放大，点击全屏查看）`;
+
+  const img = document.createElement("img");
+  img.className = "srs-img-thumb";
+  img.src = info.src;
+  img.alt = info.label || "图片";
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.draggable = false;
+  if (info.isRemote) {
+    img.referrerPolicy = "no-referrer";
+  }
+  wrap.appendChild(img);
+  return wrap;
+}
 
 const PATH_PREFIX_RE = /^\s*path:"([^"]+)"\s*/i;
 const RECENT_FOLDERS_KEY = "srs_recent_folders_v1";
@@ -108,7 +169,7 @@ const INLINE_TOKEN_RE = new RegExp(
   "gi"
 );
 
-function renderInlineMarkdownTo(parent, text, depth = 0) {
+function renderInlineMarkdownTo(parent, text, depth = 0, ctx = null) {
   if (!text) return;
   if (depth > 6) {
     parent.appendChild(document.createTextNode(text));
@@ -129,10 +190,31 @@ function renderInlineMarkdownTo(parent, text, depth = 0) {
       code.textContent = m[1];
       parent.appendChild(code);
     } else if (m[2] !== undefined || m[3] !== undefined) {
-      const badge = document.createElement("span");
-      badge.className = "srs-img-badge";
-      badge.textContent = "[图片]";
-      parent.appendChild(badge);
+      const plugin = ctx?.plugin || null;
+      const sourcePath = ctx?.sourcePath || "";
+      const inTable = Boolean(ctx?.inTable);
+      if (plugin && typeof plugin.resolveImageInfo === "function") {
+        const isWiki = m[2] !== undefined;
+        const info = plugin.resolveImageInfo(
+          isWiki ? m[2] : m[4] || "",
+          isWiki ? "" : m[3] || "",
+          sourcePath,
+          isWiki
+        );
+        if (info.kind === "image") {
+          parent.appendChild(createImageThumbEl(info, sourcePath, inTable));
+        } else if (info.kind === "missing") {
+          parent.appendChild(
+            createImageBadgeEl(`[图片未找到: ${info.label || "图片"}]`, "srs-img-missing")
+          );
+        } else {
+          parent.appendChild(
+            createImageBadgeEl(`[嵌入: ${info.label || "内容"}]`, "srs-embed-badge")
+          );
+        }
+      } else {
+        parent.appendChild(createImageBadgeEl("[图片]"));
+      }
     } else if (m[5] !== undefined) {
       const span = document.createElement("span");
       span.className = "srs-wikilink";
@@ -153,55 +235,55 @@ function renderInlineMarkdownTo(parent, text, depth = 0) {
     } else if (m[9] !== undefined) {
       const mark = document.createElement("mark");
       mark.className = "srs-md-hl";
-      renderInlineMarkdownTo(mark, m[9], depth + 1);
+      renderInlineMarkdownTo(mark, m[9], depth + 1, ctx);
       parent.appendChild(mark);
     } else if (m[10] !== undefined || m[11] !== undefined) {
       const strong = document.createElement("strong");
-      renderInlineMarkdownTo(strong, m[10] !== undefined ? m[10] : m[11], depth + 1);
+      renderInlineMarkdownTo(strong, m[10] !== undefined ? m[10] : m[11], depth + 1, ctx);
       parent.appendChild(strong);
     } else if (m[12] !== undefined) {
       const del = document.createElement("del");
-      renderInlineMarkdownTo(del, m[12], depth + 1);
+      renderInlineMarkdownTo(del, m[12], depth + 1, ctx);
       parent.appendChild(del);
     } else if (m[13] !== undefined) {
       const em = document.createElement("em");
-      renderInlineMarkdownTo(em, m[13], depth + 1);
+      renderInlineMarkdownTo(em, m[13], depth + 1, ctx);
       parent.appendChild(em);
     } else if (m[14] !== undefined) {
       const span = document.createElement("span");
       if (SAFE_COLOR_RE.test(m[14].trim())) {
         span.style.color = m[14].trim();
       }
-      renderInlineMarkdownTo(span, m[15], depth + 1);
+      renderInlineMarkdownTo(span, m[15], depth + 1, ctx);
       parent.appendChild(span);
     } else if (m[16] !== undefined) {
       const span = document.createElement("span");
       const safe = sanitizeInlineStyle(m[16]);
       if (safe) span.setAttribute("style", safe);
-      renderInlineMarkdownTo(span, m[17], depth + 1);
+      renderInlineMarkdownTo(span, m[17], depth + 1, ctx);
       parent.appendChild(span);
     } else if (m[18] !== undefined) {
       const mark = document.createElement("mark");
       const safe = sanitizeInlineStyle(m[18]);
       if (safe) mark.setAttribute("style", safe);
-      renderInlineMarkdownTo(mark, m[19], depth + 1);
+      renderInlineMarkdownTo(mark, m[19], depth + 1, ctx);
       parent.appendChild(mark);
     } else if (m[20] !== undefined) {
       const mark = document.createElement("mark");
       mark.className = "srs-md-hl";
-      renderInlineMarkdownTo(mark, m[20], depth + 1);
+      renderInlineMarkdownTo(mark, m[20], depth + 1, ctx);
       parent.appendChild(mark);
     } else if (m[21] !== undefined) {
       const u = document.createElement("u");
-      renderInlineMarkdownTo(u, m[21], depth + 1);
+      renderInlineMarkdownTo(u, m[21], depth + 1, ctx);
       parent.appendChild(u);
     } else if (m[22] !== undefined) {
       const sub = document.createElement("sub");
-      renderInlineMarkdownTo(sub, m[22], depth + 1);
+      renderInlineMarkdownTo(sub, m[22], depth + 1, ctx);
       parent.appendChild(sub);
     } else if (m[23] !== undefined) {
       const sup = document.createElement("sup");
-      renderInlineMarkdownTo(sup, m[23], depth + 1);
+      renderInlineMarkdownTo(sup, m[23], depth + 1, ctx);
       parent.appendChild(sup);
     } else if (m[24] !== undefined) {
       parent.appendChild(document.createElement("br"));
@@ -233,6 +315,12 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.anchorCleanups = new Set();
     this.isApplyingRender = false;
     this.lastSearchPointerMoveTs = 0;
+    this.imgHoverEl = null;
+    this.imgHoverTimer = 0;
+    this.imgHoverAnchor = null;
+    this.imgLightboxEl = null;
+    this.imgLightboxCleanup = null;
+    this.imgLightboxState = null;
 
     this.lastMainLeaf = null;
     this.registerEvent(
@@ -318,8 +406,77 @@ class SearchRenderAndScopePlugin extends Plugin {
           const sv = this.getFloatSearchView();
           if (sv) this.patchFloatSearchHoverFocus(sv);
         }
+        if (this.imgHoverEl) this.hideImgHoverPreview();
       },
       { capture: true, passive: true }
+    );
+    this.registerDomEvent(
+      document,
+      "mouseover",
+      (ev) => {
+        const target = ev.target;
+        if (!(target instanceof Element)) return;
+        const wrap = target.closest(".srs-img-thumb-wrap");
+        if (
+          !wrap ||
+          (!wrap.closest(".float-search-modal") &&
+            !wrap.closest('.workspace-leaf-content[data-type="search"]'))
+        ) {
+          return;
+        }
+        if (ev.relatedTarget instanceof Node && wrap.contains(ev.relatedTarget)) return;
+        this.scheduleImgHoverPreview(wrap);
+      },
+      { capture: true, passive: true }
+    );
+    this.registerDomEvent(
+      document,
+      "mouseout",
+      (ev) => {
+        const target = ev.target;
+        if (!(target instanceof Element)) return;
+        const wrap = target.closest(".srs-img-thumb-wrap");
+        if (!wrap) return;
+        if (ev.relatedTarget instanceof Node && wrap.contains(ev.relatedTarget)) return;
+        if (this.imgHoverAnchor === wrap) this.hideImgHoverPreview();
+      },
+      { capture: true, passive: true }
+    );
+    this.registerDomEvent(
+      document,
+      "scroll",
+      () => {
+        if (this.imgHoverEl || this.imgHoverTimer) this.hideImgHoverPreview();
+      },
+      { capture: true, passive: true }
+    );
+    this.registerDomEvent(
+      document,
+      "load",
+      (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLImageElement) || !target.classList.contains("srs-img-thumb")) return;
+        const matchEl = target.closest(".search-result-file-match");
+        if (!matchEl) return;
+        this.syncVirtualChildHeight(matchEl);
+        const scroller = matchEl.closest(".search-result-container");
+        if (scroller) this.reconcileScrollAnchor(scroller, false);
+      },
+      { capture: true }
+    );
+    this.registerDomEvent(
+      document,
+      "error",
+      (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLImageElement) || !target.classList.contains("srs-img-thumb")) return;
+        const wrap = target.closest(".srs-img-thumb-wrap");
+        if (!wrap || !wrap.parentNode) return;
+        const label = wrap.dataset.srsImgLabel || target.alt || "图片";
+        if (this.imgHoverAnchor === wrap) this.hideImgHoverPreview();
+        wrap.replaceWith(createImageBadgeEl(`[图片加载失败: ${label}]`, "srs-img-missing"));
+      },
+      { capture: true }
     );
 
     this.intersectionObs = new IntersectionObserver(
@@ -372,6 +529,7 @@ class SearchRenderAndScopePlugin extends Plugin {
           for (const node of m.removedNodes) {
             if (node instanceof HTMLElement && (node.matches(".float-search-modal, .float-search-modal-container") || node.querySelector?.(".float-search-modal"))) {
               checkNativeSuggest = true;
+              if (this.imgHoverEl || this.imgHoverTimer) this.hideImgHoverPreview();
             }
           }
         }
@@ -424,6 +582,8 @@ class SearchRenderAndScopePlugin extends Plugin {
 
   onunload() {
     this.closeFolderPopover();
+    this.hideImgHoverPreview();
+    this.closeImgLightbox();
     this.cancelActiveJump();
     document.body.classList.remove("srs-suppress-native-suggest");
     if (this.mutationObs) this.mutationObs.disconnect();
@@ -445,6 +605,7 @@ class SearchRenderAndScopePlugin extends Plugin {
     });
     document.querySelectorAll(".search-result").forEach((el) => {
       delete el.dataset.srsFilePath;
+      el.classList.remove("srs-excluded-result");
     });
     document.querySelectorAll(".srs-controls-bar").forEach((el) => el.remove());
     if (this.renderComp) this.renderComp.unload();
@@ -802,6 +963,10 @@ class SearchRenderAndScopePlugin extends Plugin {
     }
   }
 
+  getMatchCacheKey(sourcePath, raw, terms) {
+    return `${sourcePath || ""}\u0000${raw}\u0000${terms.join("|")}`;
+  }
+
   renderMountedMatchesSync(scroller) {
     if (!this.renderEnabled || !scroller) return;
     const matches = scroller.querySelectorAll(".search-result-file-match");
@@ -809,7 +974,8 @@ class SearchRenderAndScopePlugin extends Plugin {
       if (matchEl.dataset.srsRenderedSig && matchEl.querySelector(":scope > .srs-rendered")) continue;
       const { raw, terms } = this.extractRawAndTerms(matchEl);
       if (!raw.trim()) continue;
-      const sig = raw + "\u0000" + terms.join("|");
+      const sourcePath = this.getSourcePathForMatch(matchEl);
+      const sig = this.getMatchCacheKey(sourcePath, raw, terms);
       const cachedHtml = this.renderCache.get(sig);
       if (cachedHtml !== undefined) {
         const tmpBox = document.createElement("div");
@@ -818,7 +984,7 @@ class SearchRenderAndScopePlugin extends Plugin {
         this.applyRenderedBox(matchEl, sig, tmpBox, true);
         continue;
       }
-      this.tryRenderSyncMatch(matchEl, raw, terms, sig, true);
+      this.tryRenderSyncMatch(matchEl, raw, terms, sig, true, sourcePath);
     }
   }
 
@@ -842,7 +1008,8 @@ class SearchRenderAndScopePlugin extends Plugin {
               if (plugin.renderEnabled && this.el instanceof HTMLElement && this.el.classList.contains("search-result-file-match")) {
                 const { raw, terms } = plugin.extractRawAndTerms(this.el);
                 if (raw.trim()) {
-                  const sig = raw + "\u0000" + terms.join("|");
+                  const sourcePath = this.parent?.file?.path || plugin.getSourcePathForMatch(this.el);
+                  const sig = plugin.getMatchCacheKey(sourcePath, raw, terms);
                   const cachedHtml = plugin.renderCache.get(sig);
                   if (cachedHtml !== undefined) {
                     const tmpBox = document.createElement("div");
@@ -850,7 +1017,7 @@ class SearchRenderAndScopePlugin extends Plugin {
                     tmpBox.innerHTML = cachedHtml;
                     plugin.applyRenderedBox(this.el, sig, tmpBox, true);
                   } else {
-                    plugin.tryRenderSyncMatch(this.el, raw, terms, sig, true);
+                    plugin.tryRenderSyncMatch(this.el, raw, terms, sig, true, sourcePath);
                   }
                 }
               }
@@ -1841,7 +2008,8 @@ class SearchRenderAndScopePlugin extends Plugin {
     if (sv) this.patchSearchVirtualScroll(sv);
     const { raw, terms } = this.extractRawAndTerms(matchEl);
     if (!raw.trim()) return;
-    const sig = raw + "\u0000" + terms.join("|");
+    const sourcePath = this.getSourcePathForMatch(matchEl);
+    const sig = this.getMatchCacheKey(sourcePath, raw, terms);
     const cachedHtml = this.renderCache.get(sig);
     if (cachedHtml !== undefined) {
       const tmpBox = document.createElement("div");
@@ -1850,7 +2018,7 @@ class SearchRenderAndScopePlugin extends Plugin {
       this.applyRenderedBox(matchEl, sig, tmpBox);
       return;
     }
-    if (this.tryRenderSyncMatch(matchEl, raw, terms, sig)) {
+    if (this.tryRenderSyncMatch(matchEl, raw, terms, sig, false, sourcePath)) {
       return;
     }
     const scroller = matchEl.closest(".search-result-container");
@@ -1964,6 +2132,18 @@ class SearchRenderAndScopePlugin extends Plugin {
     return parts.reverse().join(" / ");
   }
 
+  shouldExcludeFilePath(filePath) {
+    if (!filePath) return false;
+    try {
+      const f = this.app.vault.getAbstractFileByPath(filePath);
+      if (!(f instanceof TFile) || f.extension !== "md") return false;
+      const st = this.app.metadataCache?.getFileCache(f)?.frontmatter?.source_type;
+      return typeof st === "string" && EXCLUDED_SOURCE_TYPES.has(st.trim());
+    } catch (_) {
+      return false;
+    }
+  }
+
   decorateFileTitle(titleEl) {
     if (!(titleEl instanceof HTMLElement) || !titleEl.isConnected) return;
     if (
@@ -1981,6 +2161,11 @@ class SearchRenderAndScopePlugin extends Plugin {
     if (filePath) {
       resultBlock.dataset.srsFilePath = filePath;
     }
+    const excluded = Boolean(filePath && this.shouldExcludeFilePath(filePath));
+    if (resultBlock.classList.contains("srs-excluded-result") !== excluded) {
+      resultBlock.classList.toggle("srs-excluded-result", excluded);
+    }
+    if (excluded) return;
     const reversed = this.formatReversedFolderPath(filePath);
     const existing = titleEl.querySelector(":scope > .srs-file-path");
 
@@ -2075,7 +2260,7 @@ class SearchRenderAndScopePlugin extends Plugin {
     return blocks;
   }
 
-  buildStaticTable(tableLines) {
+  buildStaticTable(tableLines, sourcePath = "") {
     const parsedRows = tableLines.map(splitTableCells);
     if (!parsedRows.length) return null;
 
@@ -2090,13 +2275,14 @@ class SearchRenderAndScopePlugin extends Plugin {
 
     const table = document.createElement("table");
     table.className = "srs-plain-table";
+    const ctx = { plugin: this, sourcePath, inTable: true };
 
     if (headerRow) {
       const thead = document.createElement("thead");
       const tr = document.createElement("tr");
       for (let c = 0; c < maxCols; c++) {
         const th = document.createElement("th");
-        renderInlineMarkdownTo(th, headerRow[c] || "");
+        renderInlineMarkdownTo(th, headerRow[c] || "", 0, ctx);
         tr.appendChild(th);
       }
       thead.appendChild(tr);
@@ -2109,7 +2295,7 @@ class SearchRenderAndScopePlugin extends Plugin {
         const tr = document.createElement("tr");
         for (let c = 0; c < maxCols; c++) {
           const td = document.createElement("td");
-          renderInlineMarkdownTo(td, row[c] || "");
+          renderInlineMarkdownTo(td, row[c] || "", 0, ctx);
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -2131,9 +2317,10 @@ class SearchRenderAndScopePlugin extends Plugin {
     return false;
   }
 
-  buildSyncMarkdownBlock(text) {
+  buildSyncMarkdownBlock(text, sourcePath = "") {
     const seg = document.createElement("div");
     seg.className = "srs-md-seg markdown-rendered";
+    const ctx = { plugin: this, sourcePath, inTable: false };
     const lines = String(text || "").split(/\r?\n/);
     let i = 0;
     while (i < lines.length) {
@@ -2149,7 +2336,7 @@ class SearchRenderAndScopePlugin extends Plugin {
           const m = lines[i].match(/^\s*[-*+]\s+(.*)$/);
           if (!m) break;
           const li = document.createElement("li");
-          renderInlineMarkdownTo(li, m[1]);
+          renderInlineMarkdownTo(li, m[1], 0, ctx);
           ul.appendChild(li);
           i++;
         }
@@ -2165,7 +2352,7 @@ class SearchRenderAndScopePlugin extends Plugin {
           const m = lines[i].match(/^\s*(\d+)[.)]\s+(.*)$/);
           if (!m) break;
           const li = document.createElement("li");
-          renderInlineMarkdownTo(li, m[2]);
+          renderInlineMarkdownTo(li, m[2], 0, ctx);
           ol.appendChild(li);
           i++;
         }
@@ -2179,7 +2366,7 @@ class SearchRenderAndScopePlugin extends Plugin {
           const m = lines[i].match(/^\s*>\s?(.*)$/);
           if (!m) break;
           const p = document.createElement("p");
-          renderInlineMarkdownTo(p, m[1]);
+          renderInlineMarkdownTo(p, m[1], 0, ctx);
           bq.appendChild(p);
           i++;
         }
@@ -2190,7 +2377,7 @@ class SearchRenderAndScopePlugin extends Plugin {
       if (hMatch) {
         const p = document.createElement("p");
         const strong = document.createElement("strong");
-        renderInlineMarkdownTo(strong, hMatch[2]);
+        renderInlineMarkdownTo(strong, hMatch[2], 0, ctx);
         p.appendChild(strong);
         seg.appendChild(p);
         i++;
@@ -2203,7 +2390,7 @@ class SearchRenderAndScopePlugin extends Plugin {
         if (!cur.trim()) break;
         if (/^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s?|#{1,6}\s+)/.test(cur)) break;
         if (!first) p.appendChild(document.createElement("br"));
-        renderInlineMarkdownTo(p, cur);
+        renderInlineMarkdownTo(p, cur, 0, ctx);
         first = false;
         i++;
       }
@@ -2212,22 +2399,23 @@ class SearchRenderAndScopePlugin extends Plugin {
     return seg;
   }
 
-  tryRenderSyncMatch(matchEl, raw, terms, sig, skipScrollComp = false) {
+  tryRenderSyncMatch(matchEl, raw, terms, sig, skipScrollComp = false, sourcePath = "") {
     const blocks = this.splitIntoBlocks(raw);
     for (const blk of blocks) {
       if (blk.type === "markdown" && this.needsAsyncMarkdownRender(blk.text)) {
         return false;
       }
     }
+    const resolvedSource = sourcePath || this.getSourcePathForMatch(matchEl);
     const tmpBox = document.createElement("div");
     tmpBox.className = "srs-rendered";
     for (const blk of blocks) {
       if (blk.type === "table") {
-        const tableWrap = this.buildStaticTable(blk.lines);
+        const tableWrap = this.buildStaticTable(blk.lines, resolvedSource);
         if (tableWrap) tmpBox.appendChild(tableWrap);
       } else {
         const safeText = blk.text.replace(/<\/?table\b[^>]*>/gi, "");
-        tmpBox.appendChild(this.buildSyncMarkdownBlock(safeText));
+        tmpBox.appendChild(this.buildSyncMarkdownBlock(safeText, resolvedSource));
       }
     }
     if (terms.length > 0) {
@@ -2329,7 +2517,8 @@ class SearchRenderAndScopePlugin extends Plugin {
     const { raw, terms } = this.extractRawAndTerms(matchEl);
     if (!raw.trim()) return;
 
-    const sig = raw + "\u0000" + terms.join("|");
+    const sourcePath = this.getSourcePathForMatch(matchEl);
+    const sig = this.getMatchCacheKey(sourcePath, raw, terms);
     if (matchEl.dataset.srsRenderedSig === sig && matchEl.querySelector(":scope > .srs-rendered")) {
       return;
     }
@@ -2349,14 +2538,13 @@ class SearchRenderAndScopePlugin extends Plugin {
     }
 
     const blocks = this.splitIntoBlocks(raw);
-    const sourcePath = this.getSourcePathForMatch(matchEl);
     const tmpBox = document.createElement("div");
     tmpBox.className = "srs-rendered";
 
     try {
       for (const blk of blocks) {
         if (blk.type === "table") {
-          const tableWrap = this.buildStaticTable(blk.lines);
+          const tableWrap = this.buildStaticTable(blk.lines, sourcePath);
           if (tableWrap) tmpBox.appendChild(tableWrap);
         } else {
           const seg = document.createElement("div");
@@ -2366,6 +2554,8 @@ class SearchRenderAndScopePlugin extends Plugin {
           await MarkdownRenderer.render(this.app, safeText, seg, sourcePath, this.renderComp);
         }
       }
+
+      this.upgradeRenderedImages(tmpBox, sourcePath);
 
       if (terms.length > 0) {
         this.highlightTermsInElement(tmpBox, terms);
@@ -2580,6 +2770,18 @@ class SearchRenderAndScopePlugin extends Plugin {
     if (ev.button !== 0) return;
     const target = ev.target;
     if (!(target instanceof Element)) return;
+    const imgWrap = target.closest(".srs-img-thumb-wrap");
+    if (
+      imgWrap &&
+      (imgWrap.closest(".float-search-modal") ||
+        imgWrap.closest('.workspace-leaf-content[data-type="search"]'))
+    ) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.hideImgHoverPreview();
+      this.openImgLightboxFromEl(imgWrap);
+      return;
+    }
     if (
       target.closest(
         ".tree-item-icon, .search-result-hover-button, .collapse-icon, .search-result-file-match-tweak, .search-result-file-match-replace-btn"
@@ -2874,6 +3076,480 @@ class SearchRenderAndScopePlugin extends Plugin {
       const isFirst = delay === 70;
       timers.push(window.setTimeout(() => void runTick(isFirst), delay));
     }
+  }
+
+  /* ======================== Image Preview, Hover Zoom & Lightbox ======================== */
+
+  resolveImageInfo(rawRef, altText, sourcePath, isWiki) {
+    if (isWiki) {
+      const cleaned = String(rawRef || "").replace(/\\\|/g, "|").trim();
+      const parts = cleaned.split("|");
+      const target = (parts[0] || "").split("#")[0].trim();
+      if (!target) return { kind: "missing", label: "图片" };
+      let file = this.app.metadataCache?.getFirstLinkpathDest?.(target, sourcePath || "");
+      if (!(file instanceof TFile)) {
+        const rel = normalizeVaultPath(sourcePath, target);
+        const abs = rel ? this.app.vault.getAbstractFileByPath(rel) : null;
+        if (abs instanceof TFile) file = abs;
+      }
+      if (file instanceof TFile) {
+        if (!IMAGE_EXT_RE.test(file.path)) {
+          return { kind: "embed", label: file.basename || target };
+        }
+        return {
+          kind: "image",
+          src: this.app.vault.getResourcePath(file),
+          label: file.name,
+          vaultPath: file.path,
+          isRemote: false,
+        };
+      }
+      if (IMAGE_EXT_RE.test(target)) {
+        return { kind: "missing", label: target.split("/").pop() || target };
+      }
+      return { kind: "embed", label: target };
+    }
+
+    const rawUrl = String(rawRef || "").trim().replace(/^<|>$/g, "");
+    const fallbackLabel = String(altText || "").trim() || rawUrl.split("/").pop() || "图片";
+    if (!rawUrl) return { kind: "missing", label: fallbackLabel };
+
+    if (/^https?:\/\//i.test(rawUrl) || SAFE_DATA_IMAGE_RE.test(rawUrl)) {
+      return {
+        kind: "image",
+        src: rawUrl,
+        label: fallbackLabel,
+        vaultPath: "",
+        isRemote: /^https?:\/\//i.test(rawUrl),
+      };
+    }
+
+    const norm = normalizeVaultPath(sourcePath, rawUrl);
+    let file = norm ? this.app.vault.getAbstractFileByPath(norm) : null;
+    if (!(file instanceof TFile)) {
+      let decoded = rawUrl;
+      try {
+        decoded = decodeURIComponent(rawUrl);
+      } catch (_) {}
+      file = this.app.metadataCache?.getFirstLinkpathDest?.(
+        decoded.replace(/^\/+/, "").split(/[?#]/)[0],
+        sourcePath || ""
+      );
+    }
+    if (file instanceof TFile && IMAGE_EXT_RE.test(file.path)) {
+      return {
+        kind: "image",
+        src: this.app.vault.getResourcePath(file),
+        label: String(altText || "").trim() || file.name,
+        vaultPath: file.path,
+        isRemote: false,
+      };
+    }
+    return { kind: "missing", label: fallbackLabel };
+  }
+
+  upgradeRenderedImages(rootEl, sourcePath) {
+    if (!rootEl) return;
+    const embeds = Array.from(rootEl.querySelectorAll("span.internal-embed, div.internal-embed"));
+    for (const el of embeds) {
+      if (!el.isConnected || el.closest(".srs-img-thumb-wrap")) continue;
+      const srcAttr = el.getAttribute("src") || "";
+      const altAttr = el.getAttribute("alt") || "";
+      if (!srcAttr) continue;
+      const info = this.resolveImageInfo(
+        altAttr && !/^\d+(?:x\d+)?$/.test(altAttr) ? `${srcAttr}|${altAttr}` : srcAttr,
+        "",
+        sourcePath,
+        true
+      );
+      if (info.kind === "image") {
+        el.replaceWith(createImageThumbEl(info, sourcePath, Boolean(el.closest("table"))));
+      } else if (info.kind === "missing" && (el.classList.contains("image-embed") || IMAGE_EXT_RE.test(srcAttr))) {
+        el.replaceWith(createImageBadgeEl(`[图片未找到: ${info.label || "图片"}]`, "srs-img-missing"));
+      }
+    }
+
+    const imgs = Array.from(rootEl.querySelectorAll("img"));
+    for (const img of imgs) {
+      if (img.classList.contains("srs-img-thumb") || img.closest(".srs-img-thumb-wrap")) continue;
+      const src = img.getAttribute("src") || "";
+      if (!src) continue;
+      const isRemote = /^https?:\/\//i.test(src);
+      const info = {
+        kind: "image",
+        src,
+        label: img.getAttribute("alt") || "图片",
+        vaultPath: "",
+        isRemote,
+      };
+      img.replaceWith(createImageThumbEl(info, sourcePath, Boolean(img.closest("table"))));
+    }
+  }
+
+  scheduleImgHoverPreview(wrap) {
+    this.hideImgHoverPreview();
+    this.imgHoverAnchor = wrap;
+    this.imgHoverTimer = window.setTimeout(() => {
+      this.imgHoverTimer = 0;
+      if (!wrap.isConnected || this.imgHoverAnchor !== wrap || this.imgLightboxEl) return;
+      this.showImgHoverPreview(wrap);
+    }, 110);
+  }
+
+  showImgHoverPreview(wrap) {
+    const src = wrap.dataset.srsImgSrc || "";
+    if (!src) return;
+    const label = wrap.dataset.srsImgLabel || "图片";
+
+    const card = document.createElement("div");
+    card.className = "srs-img-hover-preview";
+
+    const img = document.createElement("img");
+    img.className = "srs-img-hover-img";
+    img.src = src;
+    img.alt = label;
+    if (/^https?:\/\//i.test(src)) img.referrerPolicy = "no-referrer";
+    card.appendChild(img);
+
+    const footer = document.createElement("div");
+    footer.className = "srs-img-hover-footer";
+    const cap = document.createElement("span");
+    cap.className = "srs-img-hover-cap";
+    cap.textContent = label;
+    const hint = document.createElement("span");
+    hint.className = "srs-img-hover-hint";
+    hint.textContent = "点击放大";
+    footer.appendChild(cap);
+    footer.appendChild(hint);
+    card.appendChild(footer);
+
+    document.body.appendChild(card);
+    this.imgHoverEl = card;
+
+    const place = () => {
+      if (this.imgHoverEl !== card || !wrap.isConnected) return;
+      const rect = wrap.getBoundingClientRect();
+      const cw = card.offsetWidth || 320;
+      const ch = card.offsetHeight || 240;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const gap = 12;
+
+      let left = rect.right + gap;
+      if (left + cw > vw - 12) {
+        const altLeft = rect.left - cw - gap;
+        left = altLeft >= 12 ? altLeft : Math.max(12, Math.min(vw - cw - 12, rect.left));
+      }
+      let top = rect.top + rect.height / 2 - ch / 2;
+      top = Math.max(12, Math.min(vh - ch - 12, top));
+      card.style.left = `${Math.round(left)}px`;
+      card.style.top = `${Math.round(top)}px`;
+      card.classList.add("is-visible");
+    };
+
+    place();
+    img.addEventListener("load", place, { once: true });
+  }
+
+  hideImgHoverPreview() {
+    if (this.imgHoverTimer) {
+      window.clearTimeout(this.imgHoverTimer);
+      this.imgHoverTimer = 0;
+    }
+    this.imgHoverAnchor = null;
+    if (this.imgHoverEl) {
+      this.imgHoverEl.remove();
+      this.imgHoverEl = null;
+    }
+  }
+
+  openImgLightboxFromEl(wrap) {
+    const scope = wrap.closest(".search-result") || wrap.closest(".search-result-file-match") || document;
+    const wraps = Array.from(scope.querySelectorAll(".srs-img-thumb-wrap")).filter(
+      (el) => Boolean(el.dataset.srsImgSrc)
+    );
+    const items = wraps.map((el) => ({
+      src: el.dataset.srsImgSrc || "",
+      label: el.dataset.srsImgLabel || "图片",
+      notePath: el.dataset.srsImgNote || "",
+      vaultPath: el.dataset.srsImgFile || "",
+    }));
+    const startIdx = Math.max(0, wraps.indexOf(wrap));
+    if (!items.length) return;
+    this.openImgLightbox(items, startIdx);
+  }
+
+  openImgLightbox(items, startIdx) {
+    this.closeImgLightbox();
+    this.hideImgHoverPreview();
+
+    const state = {
+      items,
+      index: Math.max(0, Math.min(items.length - 1, startIdx)),
+      scale: 1,
+      tx: 0,
+      ty: 0,
+      dragging: false,
+      dragX: 0,
+      dragY: 0,
+      baseTx: 0,
+      baseTy: 0,
+    };
+    this.imgLightboxState = state;
+
+    const overlay = document.createElement("div");
+    overlay.className = "srs-img-lightbox";
+
+    const stage = document.createElement("div");
+    stage.className = "srs-img-lb-stage";
+    const imgEl = document.createElement("img");
+    imgEl.className = "srs-img-lb-img";
+    imgEl.draggable = false;
+    stage.appendChild(imgEl);
+    overlay.appendChild(stage);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "srs-img-lb-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = "关闭预览 (Esc)";
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this.closeImgLightbox();
+    });
+    overlay.appendChild(closeBtn);
+
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.className = "srs-img-lb-nav srs-img-lb-prev";
+    prevBtn.textContent = "‹";
+    prevBtn.title = "上一张 (←)";
+
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "srs-img-lb-nav srs-img-lb-next";
+    nextBtn.textContent = "›";
+    nextBtn.title = "下一张 (→)";
+
+    if (items.length > 1) {
+      overlay.appendChild(prevBtn);
+      overlay.appendChild(nextBtn);
+    }
+
+    const bar = document.createElement("div");
+    bar.className = "srs-img-lb-bar";
+    const capEl = document.createElement("div");
+    capEl.className = "srs-img-lb-cap";
+    const ctrls = document.createElement("div");
+    ctrls.className = "srs-img-lb-controls";
+
+    const zoomOutBtn = document.createElement("button");
+    zoomOutBtn.type = "button";
+    zoomOutBtn.className = "srs-img-lb-btn";
+    zoomOutBtn.textContent = "－";
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "srs-img-lb-btn";
+    resetBtn.textContent = "100%";
+
+    const zoomInBtn = document.createElement("button");
+    zoomInBtn.type = "button";
+    zoomInBtn.className = "srs-img-lb-btn";
+    zoomInBtn.textContent = "＋";
+
+    const openNoteBtn = document.createElement("button");
+    openNoteBtn.type = "button";
+    openNoteBtn.className = "srs-img-lb-btn srs-img-lb-primary";
+    openNoteBtn.textContent = "打开所在笔记";
+
+    ctrls.appendChild(zoomOutBtn);
+    ctrls.appendChild(resetBtn);
+    ctrls.appendChild(zoomInBtn);
+    ctrls.appendChild(openNoteBtn);
+    bar.appendChild(capEl);
+    bar.appendChild(ctrls);
+    overlay.appendChild(bar);
+
+    const applyTransform = () => {
+      imgEl.style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
+      resetBtn.textContent = `${Math.round(state.scale * 100)}%`;
+      stage.classList.toggle("is-zoomed", state.scale > 1.02);
+    };
+
+    const resetTransform = () => {
+      state.scale = 1;
+      state.tx = 0;
+      state.ty = 0;
+      applyTransform();
+    };
+
+    const zoomBy = (factor) => {
+      const next = Math.max(0.25, Math.min(5, state.scale * factor));
+      state.scale = next;
+      if (next <= 1.02) {
+        state.tx = 0;
+        state.ty = 0;
+      }
+      applyTransform();
+    };
+
+    const renderCurrent = () => {
+      const item = state.items[state.index];
+      if (!item) return;
+      imgEl.src = item.src;
+      imgEl.alt = item.label || "图片";
+      if (/^https?:\/\//i.test(item.src)) imgEl.referrerPolicy = "no-referrer";
+      else imgEl.removeAttribute("referrerpolicy");
+      const counter = state.items.length > 1 ? ` (${state.index + 1}/${state.items.length})` : "";
+      const noteName = item.notePath ? ` · ${item.notePath.split("/").pop().replace(/\.md$/i, "")}` : "";
+      capEl.textContent = `${item.label || "图片"}${counter}${noteName}`;
+      openNoteBtn.style.display = item.notePath ? "" : "none";
+      resetTransform();
+    };
+
+    const step = (delta) => {
+      if (state.items.length <= 1) return;
+      state.index = (state.index + delta + state.items.length) % state.items.length;
+      renderCurrent();
+    };
+
+    prevBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      step(-1);
+    });
+    nextBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      step(1);
+    });
+    zoomOutBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      zoomBy(0.8);
+    });
+    zoomInBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      zoomBy(1.25);
+    });
+    resetBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      resetTransform();
+    });
+    openNoteBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const item = state.items[state.index];
+      this.closeImgLightbox();
+      if (!item?.notePath) return;
+      try {
+        this.ensureMainWorkspaceActiveLeaf();
+        const file = this.app.vault.getAbstractFileByPath(item.notePath);
+        if (file instanceof TFile) {
+          this.app.workspace.getLeaf(false).openFile(file, { active: true });
+        } else {
+          this.app.workspace.openLinkText(item.notePath, "", false);
+        }
+        this.app.plugins?.plugins?.["float-search"]?.modal?.close?.();
+      } catch (_) {}
+    });
+
+    stage.addEventListener("click", (ev) => {
+      if (ev.target === stage) this.closeImgLightbox();
+    });
+    stage.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        zoomBy(ev.deltaY < 0 ? 1.15 : 0.87);
+      },
+      { passive: false }
+    );
+    imgEl.addEventListener("dblclick", (ev) => {
+      ev.stopPropagation();
+      if (state.scale > 1.2) resetTransform();
+      else {
+        state.scale = 2.2;
+        applyTransform();
+      }
+    });
+    imgEl.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || state.scale <= 1.02) return;
+      ev.preventDefault();
+      state.dragging = true;
+      state.dragX = ev.clientX;
+      state.dragY = ev.clientY;
+      state.baseTx = state.tx;
+      state.baseTy = state.ty;
+      imgEl.classList.add("is-dragging");
+      stage.classList.add("is-dragging");
+      try {
+        imgEl.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+    });
+    imgEl.addEventListener("pointermove", (ev) => {
+      if (!state.dragging) return;
+      state.tx = state.baseTx + (ev.clientX - state.dragX);
+      state.ty = state.baseTy + (ev.clientY - state.dragY);
+      applyTransform();
+    });
+    const endDrag = () => {
+      if (!state.dragging) return;
+      state.dragging = false;
+      imgEl.classList.remove("is-dragging");
+      stage.classList.remove("is-dragging");
+    };
+    imgEl.addEventListener("pointerup", endDrag);
+    imgEl.addEventListener("pointercancel", endDrag);
+
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        this.closeImgLightbox();
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        step(-1);
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        step(1);
+      } else if (ev.key === "+" || ev.key === "=") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        zoomBy(1.2);
+      } else if (ev.key === "-") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        zoomBy(0.83);
+      } else if (ev.key === "0") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        resetTransform();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    this.imgLightboxCleanup = () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+
+    document.body.appendChild(overlay);
+    this.imgLightboxEl = overlay;
+    renderCurrent();
+  }
+
+  closeImgLightbox() {
+    if (this.imgLightboxCleanup) {
+      this.imgLightboxCleanup();
+      this.imgLightboxCleanup = null;
+    }
+    if (this.imgLightboxEl) {
+      this.imgLightboxEl.remove();
+      this.imgLightboxEl = null;
+    }
+    this.imgLightboxState = null;
   }
 }
 
