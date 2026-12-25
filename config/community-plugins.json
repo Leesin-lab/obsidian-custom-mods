@@ -29,5 +29,6 @@
   "workspaces-plus",
   "lawlist",
   "custom-font-loader",
-  "office-list-indent"
+  "office-list-indent",
+  "figure-sidecar"
 ]
