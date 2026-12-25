@@ -579,3 +579,45 @@ body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
 	animation: srs-jump-flash-anim 1.6s ease-out forwards;
 	border-radius: 3px;
 }
+
+/* Reversed small-to-big parent folder path on search result file titles */
+.float-search-modal .search-result-file-title,
+.workspace-leaf-content[data-type="search"] .search-result-file-title {
+	display: flex;
+	align-items: baseline;
+}
+
+.float-search-modal .search-result-file-title > .tree-item-inner,
+.workspace-leaf-content[data-type="search"] .search-result-file-title > .tree-item-inner {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.float-search-modal .search-result-file-title > .srs-file-path,
+.workspace-leaf-content[data-type="search"] .search-result-file-title > .srs-file-path {
+	flex: 0 100 auto;
+	min-width: 0;
+	margin-left: 8px;
+	margin-right: 8px;
+	font-size: 0.84em;
+	font-weight: 400;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	transition: color 120ms ease;
+}
+
+.float-search-modal .search-result-file-title:hover > .srs-file-path,
+.workspace-leaf-content[data-type="search"] .search-result-file-title:hover > .srs-file-path {
+	color: var(--text-muted);
+}
+
+.float-search-modal .search-result-file-title > .tree-item-flair-outer,
+.workspace-leaf-content[data-type="search"] .search-result-file-title > .tree-item-flair-outer {
+	margin-left: auto;
+	flex: 0 0 auto;
+}

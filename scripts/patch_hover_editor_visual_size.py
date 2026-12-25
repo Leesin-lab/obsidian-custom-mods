@@ -40,6 +40,22 @@ MARKER_END = "/* HE_VISUAL_SIZE_PATCH_END */"
 RUNTIME_MARKER_START = "/* HE_SIZE_PROFILES_RUNTIME_START */"
 RUNTIME_MARKER_END = "/* HE_SIZE_PROFILES_RUNTIME_END */"
 
+SEARCH_HOVER_MARKER_START = "/* HE_DISABLE_SEARCH_HOVER_START */"
+SEARCH_HOVER_MARKER_END = "/* HE_DISABLE_SEARCH_HOVER_END */"
+
+SEARCH_HOVER_OLD = 'onHoverLink(g){return function(p,...E){return p&&de(p.event,MouseEvent)&&gt(p.event),g.call(this,p,...E)}},onLinkHover(g){return function(p,E,_,S,O,...T){'
+SEARCH_HOVER_NEW = (
+    '/* HE_DISABLE_SEARCH_HOVER_START */'
+    'onHoverLink(g){return function(p,...E){'
+    'const _sel=".search-result-container,.search-results-children,.search-result-file-title,.search-result-file-matches,.search-result-file-match,.workspace-leaf-content[data-type=\'search\']";'
+    'if(p){if(p.source==="search")return;let _el=p.targetEl&&p.targetEl.closest?p.targetEl:null;if(_el&&_el.closest(_sel))return;let _et=p.event&&p.event.target;let _ec=_et&&(_et.closest?_et:_et.parentElement);if(_ec&&_ec.closest&&_ec.closest(_sel))return}'
+    'return p&&de(p.event,MouseEvent)&&gt(p.event),g.call(this,p,...E)}},'
+    'onLinkHover(g){return function(p,E,_,S,O,...T){'
+    'const _sel=".search-result-container,.search-results-children,.search-result-file-title,.search-result-file-matches,.search-result-file-match,.workspace-leaf-content[data-type=\'search\']";'
+    'if(E&&E.closest&&E.closest(_sel))return;'
+    '/* HE_DISABLE_SEARCH_HOVER_END */'
+)
+
 UPDATE_LEAVES_OLD = 'this.hoverEl.setAttribute("data-leaf-count",o.toString())}'
 UPDATE_LEAVES_NEW = 'this.hoverEl.setAttribute("data-leaf-count",o.toString()),this._heApplyProfileDimensions&&this._heApplyProfileDimensions(this._heResolveProfile(),!1)}'
 
@@ -634,6 +650,10 @@ def strip_existing_patch(src: str) -> str:
         i = src.index(RUNTIME_MARKER_START)
         j = src.index(RUNTIME_MARKER_END) + len(RUNTIME_MARKER_END)
         src = src[:i] + SET_DIM_OLD + src[j:]
+    if SEARCH_HOVER_MARKER_START in src and SEARCH_HOVER_MARKER_END in src:
+        i = src.index(SEARCH_HOVER_MARKER_START)
+        j = src.index(SEARCH_HOVER_MARKER_END) + len(SEARCH_HOVER_MARKER_END)
+        src = src[:i] + SEARCH_HOVER_OLD + src[j:]
     if UPDATE_LEAVES_NEW in src:
         src = src.replace(UPDATE_LEAVES_NEW, UPDATE_LEAVES_OLD, 1)
     return src
@@ -643,11 +663,13 @@ def cmd_check() -> int:
     src = read_text(MAIN_JS)
     has_visual = MARKER_START in src and MARKER_END in src
     has_runtime = RUNTIME_MARKER_START in src and RUNTIME_MARKER_END in src and UPDATE_LEAVES_NEW in src
+    has_search_disable = SEARCH_HOVER_MARKER_START in src and SEARCH_HOVER_MARKER_END in src
     zh_done = sum(1 for _, zh in ZH_REPLACEMENTS if zh in src)
     print(f"VISUAL_SIZE: {'PATCHED' if has_visual else 'UNPATCHED'}")
     print(f"SIZE_PROFILES_RUNTIME: {'PATCHED' if has_runtime else 'UNPATCHED'}")
+    print(f"DISABLE_SEARCH_HOVER: {'PATCHED' if has_search_disable else 'UNPATCHED'}")
     print(f"ZH_LOCALIZATION: {zh_done}/{len(ZH_REPLACEMENTS)}")
-    return 0 if (has_visual and has_runtime and zh_done == len(ZH_REPLACEMENTS)) else 1
+    return 0 if (has_visual and has_runtime and has_search_disable and zh_done == len(ZH_REPLACEMENTS)) else 1
 
 
 def cmd_apply() -> int:
@@ -669,10 +691,14 @@ def cmd_apply() -> int:
     if UPDATE_LEAVES_OLD not in clean or clean.count(UPDATE_LEAVES_OLD) != 1:
         print("ERROR: updateLeaves anchor not found in main.js", file=sys.stderr)
         return 4
+    if SEARCH_HOVER_OLD not in clean or clean.count(SEARCH_HOVER_OLD) != 1:
+        print("ERROR: onHoverLink/onLinkHover anchor not found in main.js", file=sys.stderr)
+        return 5
 
     patched = clean.replace(TARGET_SNIPPET, PATCHED_SNIPPET, 1)
     patched = patched.replace(SET_DIM_OLD, SET_DIM_NEW, 1)
     patched = patched.replace(UPDATE_LEAVES_OLD, UPDATE_LEAVES_NEW, 1)
+    patched = patched.replace(SEARCH_HOVER_OLD, SEARCH_HOVER_NEW, 1)
 
     replaced_count = 0
     already_count = 0

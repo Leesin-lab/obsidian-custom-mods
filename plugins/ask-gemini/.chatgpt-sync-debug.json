@@ -1,21 +1,21 @@
 {
-  "ts": "2026-12-24T10:30:40+08:00",
+  "ts": "2026-12-25T20:10:42+08:00",
   "stage": "extract",
-  "url": "https://chatgpt.com/c/6b20ad83-a0c0-83ee-b507-9f7dc38fee52",
+  "url": "https://chatgpt.com/c/6b2e5ce9-055c-83ee-921f-a4638f6e9ced",
   "skip": "no_messages",
   "error": "",
   "debug": {
     "service": "chatgpt",
-    "href": "https://chatgpt.com/c/6b20ad83-a0c0-83ee-b507-9f7dc38fee52",
-    "chatId": "6b20ad83-a0c0-83ee-b507-9f7dc38fee52",
-    "title": "显微血管夹外观",
+    "href": "https://chatgpt.com/c/6b2e5ce9-055c-83ee-921f-a4638f6e9ced",
+    "chatId": "6b2e5ce9-055c-83ee-921f-a4638f6e9ced",
+    "title": "新聊天",
     "nodeCount": 0,
-    "mainTextLen": 39,
+    "mainTextLen": 26,
     "domProbe": {
       "hasMain": true,
       "articles": 0,
       "sections": 0,
-      "iframes": 1,
+      "iframes": 0,
       "testIds": [
         "app-shell-header-context-menu-surface"
       ],
@@ -25,6 +25,7 @@
         "data-pip-obstacle",
         "data-state",
         "data-disabled",
+        "data-oc-chatgpt-bgfix",
         "data-app-shell-header-slot",
         "data-app-shell-control-edge",
         "data-color",
@@ -42,7 +43,6 @@
         "data-testid",
         "data-app-shell-page-header",
         "data-app-shell-header-toolbar",
-        "data-chat-title-menu",
         "data-chat-share-button",
         "data-app-shell-main-pane",
         "data-resize-at-start",
@@ -53,7 +53,7 @@
         "id": "_R_1bdqinl9iseprb342laaoqf5_",
         "cls": "[--thread-floating-content-top-inset:calc(var(--spacing)*2)]",
         "tid": "",
-        "textLen": 39,
+        "textLen": 26,
         "childCount": 3,
         "children": [
           {
@@ -69,7 +69,7 @@
             "id": "",
             "cls": "shell-header-controls [anchor-scope:--titlebar-end-controls]",
             "tid": "",
-            "textLen": 7,
+            "textLen": 0,
             "childCount": 3,
             "children": [
               {
@@ -103,7 +103,7 @@
                 "id": "",
                 "cls": "pointer-events-none top-[var(--app-shell-page-header-offset,",
                 "tid": "app-shell-header-context-menu-surface",
-                "textLen": 7,
+                "textLen": 0,
                 "childCount": 2,
                 "children": [
                   {
@@ -111,7 +111,7 @@
                     "id": "",
                     "cls": "pointer-events-none w-full min-w-0 flex-1 [&_a]:pointer-even",
                     "tid": "",
-                    "textLen": 7,
+                    "textLen": 0,
                     "childCount": 1
                   },
                   {
@@ -120,7 +120,7 @@
                     "cls": "ms-auto flex items-center gap-toolbar-action shrink-0",
                     "tid": "",
                     "textLen": 0,
-                    "childCount": 2
+                    "childCount": 1
                   }
                 ]
               },
@@ -157,7 +157,7 @@
             "id": "",
             "cls": "relative isolate flex min-h-0 flex-1 overflow-hidden [--app-",
             "tid": "",
-            "textLen": 31,
+            "textLen": 26,
             "childCount": 1,
             "children": [
               {
@@ -165,7 +165,7 @@
                 "id": "",
                 "cls": "relative flex min-h-0 min-w-0 flex-1 flex-col [--app-shell-a",
                 "tid": "",
-                "textLen": 31,
+                "textLen": 26,
                 "childCount": 1,
                 "children": [
                   {
@@ -173,7 +173,7 @@
                     "id": "",
                     "cls": "relative mt-(--app-shell-main-content-frame-top-offset) flex",
                     "tid": "",
-                    "textLen": 31,
+                    "textLen": 26,
                     "childCount": 1
                   }
                 ]

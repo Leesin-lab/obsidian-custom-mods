@@ -25,7 +25,11 @@ const DEFAULT_SETTINGS = {
   aiTitleOpencodePath: "",
   aiTitleApiKey: "",
   aiTitleModel: "gemini-3.5-flash-lite",
-  aiTitleBaseUrl: "https://generativelanguage.googleapis.com"
+  aiTitleBaseUrl: "https://generativelanguage.googleapis.com",
+  aiNotesGroupEnabled: true,
+  aiNotesGroupFolder: "AI Notes",
+  aiNotesGroupName: "AI Notes",
+  aiNotesGroupId: ""
 };
 
 const OPENCODE_FREE_TITLE_MODELS = [
@@ -96,6 +100,18 @@ class AskGeminiPlugin extends Plugin {
     this.omniTabControllers = new Map();
     this.lastOmniSelection = null;
     this.dismissedOmniKey = "";
+    this.lastActiveMdFile = null;
+    this.rememberActiveMarkdownFile(this.app.workspace.getActiveFile());
+    this.registerEvent(
+      this.app.workspace.on("file-open", (file) => {
+        this.rememberActiveMarkdownFile(file);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        this.rememberActiveMarkdownFile(leaf);
+      })
+    );
     this.omniSuggestTimer = null;
     this.omniPollInterval = null;
     this.omniAutoSaveInterval = null;
@@ -111,17 +127,17 @@ class AskGeminiPlugin extends Plugin {
 
     this.addCommand({
       id: "send-selection",
-      name: "问 Gemini：带上下文发送到当前对话",
+      name: "问 OmniChat：带上下文填入当前对话",
       callback: () => {
-        void this.sendSelection({ mode: "current", suffix: this.settings.defaultSuffix });
+        void this.sendToOmniChat({ autoSubmit: this.settings.autoSubmit, suffix: this.settings.defaultSuffix });
       }
     });
 
     this.addCommand({
       id: "send-selection-new",
-      name: "问 Gemini：新建对话并发送",
+      name: "问 OmniChat：新建 Gemini 标签页并填入",
       callback: () => {
-        void this.sendSelection({ mode: "new", suffix: this.settings.defaultSuffix });
+        void this.sendToOmniChat({ openNewService: "gemini", autoSubmit: this.settings.autoSubmit, suffix: this.settings.defaultSuffix });
       }
     });
 
@@ -130,6 +146,22 @@ class AskGeminiPlugin extends Plugin {
       name: "问 Gemini：填入侧栏 OmniChat 输入框",
       callback: () => {
         void this.sendToOmniChat({ autoSubmit: false, suffix: this.settings.defaultSuffix });
+      }
+    });
+
+    this.addCommand({
+      id: "send-full-note-to-omnichat",
+      name: "问 Gemini：将整篇当前笔记加入 OmniChat 上下文",
+      callback: () => {
+        void this.sendFullNoteToOmniChat({ stripFrontmatter: true, cleanStyleHtml: true, attachAsFile: false });
+      }
+    });
+
+    this.addCommand({
+      id: "attach-full-note-to-omnichat",
+      name: "问 Gemini：将整篇当前笔记作为 .md 附件添加到 OmniChat",
+      callback: () => {
+        void this.sendFullNoteToOmniChat({ stripFrontmatter: true, cleanStyleHtml: true, attachAsFile: true });
       }
     });
 
@@ -175,10 +207,10 @@ class AskGeminiPlugin extends Plugin {
 
     this.addCommand({
       id: "send-explain",
-      name: "问 Gemini：讲底层机制",
+      name: "问 OmniChat：讲底层机制",
       callback: () => {
-        void this.sendSelection({
-          mode: "current",
+        void this.sendToOmniChat({
+          autoSubmit: true,
           suffix: "请从底层机制讲清楚这段，不用复述教材原文。"
         });
       }
@@ -186,10 +218,10 @@ class AskGeminiPlugin extends Plugin {
 
     this.addCommand({
       id: "send-compare",
-      name: "问 Gemini：和易混概念对比",
+      name: "问 OmniChat：和易混概念对比",
       callback: () => {
-        void this.sendSelection({
-          mode: "current",
+        void this.sendToOmniChat({
+          autoSubmit: true,
           suffix: "把这段和最容易混淆的概念做个对比，指出核心鉴别点。"
         });
       }
@@ -211,9 +243,21 @@ class AskGeminiPlugin extends Plugin {
       }
     });
 
-    this.registerDomEvent(document, "contextmenu", () => {
-      void this.listChromeGeminiTabs().catch(() => {});
-    }, { capture: true });
+    this.addCommand({
+      id: "sync-ai-notes-group",
+      name: "问 Gemini：同步所有 AI Notes 到专属分组",
+      callback: () => {
+        void this.syncAllAiNotesToGroup({ manual: true, focusGroup: false });
+      }
+    });
+
+    this.addCommand({
+      id: "focus-ai-notes-group",
+      name: "问 Gemini：切换到 AI Notes 专属分组",
+      callback: () => {
+        void this.focusAiNotesGroup();
+      }
+    });
 
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor) => {
@@ -229,13 +273,13 @@ class AskGeminiPlugin extends Plugin {
         };
         menu.addSeparator();
         menu.addItem((item) => {
-          item.setTitle("问 Gemini").setIcon("lucide-sparkles");
+          item.setTitle("问 OmniChat").setIcon("lucide-sparkles");
           if (typeof item.setSubmenu === "function") {
             const sub = item.setSubmenu();
             this.populateMenuWithTargets(sub, captured);
           } else {
             item.onClick(() => {
-              void this.sendSelection({ mode: "current", suffix: this.settings.defaultSuffix, captured });
+              void this.sendToOmniChat({ autoSubmit: false, suffix: this.settings.defaultSuffix, captured });
             });
           }
         });
@@ -256,12 +300,17 @@ class AskGeminiPlugin extends Plugin {
     this.geminiViewScrollCache = new WeakMap();
     this.setupGeminiScrollGuard();
     this.setupOmniChatSuggestDock();
+    this.aiNotesStartupTimer = null;
+    this.aiNotesDebounceTimer = null;
+    this.aiNotesPendingFiles = new Map();
+    this.aiNotesSyncing = false;
+    this.aiNotesWatcherRegistered = false;
     this.setupOmniChatAutoSave();
     this.app.workspace.onLayoutReady(() => {
       syncBridge();
       window.setTimeout(syncBridge, 400);
       this.syncOmniSuggestDocks();
-      void this.listChromeGeminiTabs().catch(() => {});
+      this.setupAiNotesGroupWatcher();
     });
   }
 
@@ -281,6 +330,17 @@ class AskGeminiPlugin extends Plugin {
     if (this.omniSyncDebounceTimer !== null) {
       window.clearTimeout(this.omniSyncDebounceTimer);
       this.omniSyncDebounceTimer = null;
+    }
+    if (this.aiNotesStartupTimer !== null) {
+      window.clearTimeout(this.aiNotesStartupTimer);
+      this.aiNotesStartupTimer = null;
+    }
+    if (this.aiNotesDebounceTimer !== null) {
+      window.clearTimeout(this.aiNotesDebounceTimer);
+      this.aiNotesDebounceTimer = null;
+    }
+    if (this.aiNotesPendingFiles) {
+      this.aiNotesPendingFiles.clear();
     }
     if (this.omniTabControllers) {
       for (const ctrl of this.omniTabControllers.values()) {
@@ -302,97 +362,80 @@ class AskGeminiPlugin extends Plugin {
 
   populateMenuWithTargets(sub, captured = null) {
     sub.addItem((it) => {
-      it.setTitle("填入侧栏 OmniChat")
-        .setIcon("lucide-panel-right")
+      it.setTitle("填入当前 OmniChat 对话")
+        .setIcon("lucide-send")
         .onClick(() => {
           void this.sendToOmniChat({ autoSubmit: false, suffix: this.settings.defaultSuffix, captured });
         });
     });
     sub.addItem((it) => {
-      it.setTitle("发送到当前对话")
-        .setIcon("lucide-send")
+      it.setTitle("直接发送到当前对话")
+        .setIcon("lucide-corner-down-left")
         .onClick(() => {
-          void this.sendSelection({ mode: "current", suffix: this.settings.defaultSuffix, captured });
+          void this.sendToOmniChat({ autoSubmit: true, suffix: this.settings.defaultSuffix, captured });
         });
     });
     sub.addItem((it) => {
-      it.setTitle("新建对话并发送")
-        .setIcon("lucide-plus-circle")
-        .onClick(() => {
-          void this.sendSelection({ mode: "new", suffix: this.settings.defaultSuffix, captured });
-        });
-    });
-
-    const openTabs = Array.isArray(this.cachedChromeTabs) ? this.cachedChromeTabs : [];
-    if (openTabs.length > 0) {
-      sub.addSeparator();
-      for (const tab of openTabs.slice(0, 10)) {
-        sub.addItem((it) => {
-          const label = tab.title.length > 26 ? tab.title.slice(0, 26) + "…" : tab.title;
-          const stPrefix = tab.status === "approval" ? "🚩 待审批 · " : (tab.status === "busy" ? "🟠 占用 · " : (tab.status === "idle" ? "🟢 空闲 · " : "⚪ "));
-          it.setTitle(`${stPrefix}${label}`)
-            .setIcon("lucide-message-square")
-            .onClick(() => {
-              void this.sendSelection({
-                mode: "tab",
-                windowId: tab.windowId,
-                tabIndex: tab.tabIndex,
-                url: tab.url,
-                suffix: this.settings.defaultSuffix
-              });
-            });
-        });
-      }
-    }
-
-    const saved = this.getSavedChats();
-    if (saved.length > 0) {
-      sub.addSeparator();
-      for (const chat of saved) {
-        const frag = extractAppFragment(chat.url);
-        const matchedTab = frag ? openTabs.find((t) => t.url && t.url.includes(frag)) : null;
-        const stPrefix = matchedTab
-          ? (matchedTab.status === "approval" ? "🚩 " : (matchedTab.status === "busy" ? "🟠 " : (matchedTab.status === "idle" ? "🟢 " : "")))
-          : "";
-        sub.addItem((it) => {
-          it.setTitle(`${stPrefix}收藏：${chat.name}`)
-            .setIcon("lucide-bookmark")
-            .onClick(() => {
-              void this.sendSelection({
-                mode: "url",
-                url: chat.url,
-                suffix: this.settings.defaultSuffix
-              });
-            });
-        });
-      }
-    }
-
-    sub.addSeparator();
-    sub.addItem((it) => {
-      it.setTitle("讲底层机制（当前对话）")
+      it.setTitle("讲底层机制（直发）")
         .setIcon("lucide-lightbulb")
         .onClick(() => {
-          void this.sendSelection({
-            mode: "current",
+          void this.sendToOmniChat({
+            autoSubmit: true,
             suffix: "请从底层机制讲清楚这段，不用复述教材原文。",
             captured
           });
         });
     });
     sub.addItem((it) => {
-      it.setTitle("和易混概念对比（当前对话）")
+      it.setTitle("和易混概念对比（直发）")
         .setIcon("lucide-git-compare")
         .onClick(() => {
-          void this.sendSelection({
-            mode: "current",
+          void this.sendToOmniChat({
+            autoSubmit: true,
             suffix: "把这段和最容易混淆的概念做个对比，指出核心鉴别点。",
             captured
           });
         });
     });
-  }
 
+    sub.addSeparator();
+    sub.addItem((it) => {
+      it.setTitle("新建 Gemini 标签页并填入")
+        .setIcon("lucide-sparkles")
+        .onClick(() => {
+          void this.sendToOmniChat({ openNewService: "gemini", autoSubmit: false, suffix: this.settings.defaultSuffix, captured });
+        });
+    });
+    sub.addItem((it) => {
+      it.setTitle("新建 ChatGPT 标签页并填入")
+        .setIcon("lucide-message-square")
+        .onClick(() => {
+          void this.sendToOmniChat({ openNewService: "chatgpt", autoSubmit: false, suffix: this.settings.defaultSuffix, captured });
+        });
+    });
+
+    const omniTabs = this.getOmniChatTabsList();
+    if (omniTabs.length > 0) {
+      sub.addSeparator();
+      for (const tab of omniTabs.slice(0, 8)) {
+        sub.addItem((it) => {
+          const label = tab.title.length > 26 ? tab.title.slice(0, 26) + "…" : tab.title;
+          const prefix = tab.streaming ? "🟠 生成中 · " : (tab.active ? "🟢 当前 · " : "");
+          it.setTitle(`${prefix}${label}`)
+            .setIcon(tab.service === "chatgpt" ? "lucide-message-square" : "lucide-sparkles")
+            .onClick(() => {
+              void this.sendToOmniChat({
+                leaf: tab.leaf,
+                tabId: tab.id,
+                autoSubmit: false,
+                suffix: this.settings.defaultSuffix,
+                captured
+              });
+            });
+        });
+      }
+    }
+  }
   async loadSettings() {
     const raw = await this.loadData();
     this.settings = Object.assign({}, DEFAULT_SETTINGS, raw || {});
@@ -1633,6 +1676,89 @@ return "OK_KEYS"
     const actionsEl = document.createElement("div");
     actionsEl.className = "ag-oc-tabbar-actions";
 
+    const ctxBtn = document.createElement("button");
+    ctxBtn.type = "button";
+    ctxBtn.className = "ag-oc-tab-action-btn ag-oc-fullmd-btn";
+    ctxBtn.textContent = "+MD";
+    ctxBtn.setAttribute("aria-label", "将整篇当前笔记加入上下文");
+    ctxBtn.title = "点击将整篇当前笔记加入输入框（右键更多选项：保留 YAML / .md 附件 / 新建 ChatGPT）";
+    ctxBtn.addEventListener("mouseenter", () => {
+      const f = this.getCurrentMarkdownFile();
+      ctxBtn.title = f
+        ? `点击将整篇《${f.basename}》加入输入框（右键更多选项：保留 YAML / .md 附件 / 新建 ChatGPT）`
+        : "未检测到当前打开的 Markdown 笔记（请先点开一篇笔记）";
+    });
+    ctxBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void this.sendFullNoteToOmniChat({
+        leaf,
+        stripFrontmatter: true,
+        cleanStyleHtml: true,
+        attachAsFile: false
+      });
+    });
+    ctxBtn.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const menu = new Menu();
+      menu.addItem((item) => {
+        item
+          .setTitle("填入整篇正文（去 YAML 与样式标签）")
+          .setIcon("file-text")
+          .onClick(() => {
+            void this.sendFullNoteToOmniChat({
+              leaf,
+              stripFrontmatter: true,
+              cleanStyleHtml: true,
+              attachAsFile: false
+            });
+          });
+      });
+      menu.addItem((item) => {
+        item
+          .setTitle("填入原始 Markdown（保留 YAML 属性）")
+          .setIcon("file-code")
+          .onClick(() => {
+            void this.sendFullNoteToOmniChat({
+              leaf,
+              stripFrontmatter: false,
+              cleanStyleHtml: false,
+              attachAsFile: false
+            });
+          });
+      });
+      menu.addItem((item) => {
+        item
+          .setTitle("作为 .md 附件添加（适合超长笔记）")
+          .setIcon("paperclip")
+          .onClick(() => {
+            void this.sendFullNoteToOmniChat({
+              leaf,
+              stripFrontmatter: true,
+              cleanStyleHtml: true,
+              attachAsFile: true
+            });
+          });
+      });
+      menu.addSeparator();
+      menu.addItem((item) => {
+        item
+          .setTitle("新建 ChatGPT 标签页并填入整篇")
+          .setIcon("message-square")
+          .onClick(() => {
+            void this.sendFullNoteToOmniChat({
+              leaf,
+              stripFrontmatter: true,
+              cleanStyleHtml: true,
+              attachAsFile: false,
+              openNewChatGPT: true
+            });
+          });
+      });
+      menu.showAtMouseEvent(ev);
+    });
+
     const typoBtn = document.createElement("button");
     typoBtn.type = "button";
     typoBtn.className = "ag-oc-tab-action-btn";
@@ -1666,6 +1792,7 @@ return "OK_KEYS"
       headerBtn.textContent = willOpen ? "▴" : "▾";
     });
 
+    actionsEl.appendChild(ctxBtn);
     actionsEl.appendChild(typoBtn);
     actionsEl.appendChild(headerBtn);
     tabsScroll.appendChild(addBtn);
@@ -2261,7 +2388,70 @@ return "OK_KEYS"
     await this.sendToOmniChat({ leaf, autoSubmit, suffix, captured });
   }
 
-  async sendToOmniChat({ leaf = null, autoSubmit = false, suffix = "", captured = null } = {}) {
+  getOmniChatTabsList() {
+    const ctrl = this.getPrimaryOmniTabController();
+    if (!ctrl || !Array.isArray(ctrl.tabs)) return [];
+    return ctrl.tabs.map((tab) => {
+      const url = String(tab.url || "");
+      const service = /(?:^|\.|\/\/)(?:chatgpt\.com|chat\.openai\.com)/i.test(url) ? "chatgpt" : "gemini";
+      return {
+        id: tab.id,
+        title: tab.title || (service === "chatgpt" ? "ChatGPT" : "新对话"),
+        url,
+        service,
+        active: tab.id === ctrl.activeId,
+        streaming: !!tab.streaming,
+        loaded: !!tab.webview,
+        leaf: ctrl.leaf
+      };
+    });
+  }
+
+  async ensureOmniChatOpen(preferredLeaf = null) {
+    let targetLeaf = preferredLeaf || this.getOmniChatLeaves()[0] || null;
+    const omniPlugin = this.app?.plugins?.plugins?.["aibrowser-chat"];
+
+    if (targetLeaf) {
+      const container = targetLeaf.view?.containerEl;
+      const hoverPopover = container?.closest?.(".hover-editor");
+      if (hoverPopover) {
+        const hidden = hoverPopover.style.display === "none" || hoverPopover.offsetParent === null;
+        if (hidden) {
+          if (omniPlugin && typeof omniPlugin.toggleHoverView === "function") {
+            try { await omniPlugin.toggleHoverView(); } catch (_) {}
+          } else {
+            hoverPopover.style.display = "";
+          }
+        }
+      } else if (container && container.offsetParent === null) {
+        try { this.app.workspace.revealLeaf(targetLeaf); } catch (_) {}
+      }
+      this.syncOmniSuggestDocks();
+      return targetLeaf;
+    }
+
+    if (omniPlugin) {
+      try {
+        if (typeof omniPlugin.toggleHoverView === "function") {
+          await omniPlugin.toggleHoverView();
+        } else if (typeof omniPlugin.activateView === "function") {
+          await omniPlugin.activateView();
+        }
+      } catch (e) {
+        console.error("[ask-gemini] open OmniChat error:", e);
+      }
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline) {
+        targetLeaf = this.getOmniChatLeaves()[0] || null;
+        if (targetLeaf && targetLeaf.view?.webview) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      this.syncOmniSuggestDocks();
+    }
+    return targetLeaf;
+  }
+
+  async sendToOmniChat({ leaf = null, tabId = null, openNewService = null, autoSubmit = false, suffix = "", captured = null } = {}) {
     const selObj = (captured && captured.text) ? captured : (this.lastOmniSelection || this.getSelectedTextAndCursorLine());
     const text = (selObj && selObj.text ? String(selObj.text) : "").trim();
     const line = selObj ? selObj.line : null;
@@ -2270,26 +2460,52 @@ return "OK_KEYS"
       return;
     }
 
-    const targetLeaf = leaf || this.getOmniChatLeaves()[0];
+    const targetLeaf = await this.ensureOmniChatOpen(leaf);
     const view = targetLeaf?.view;
     if (!view) {
-      new Notice("请先打开右侧 OmniChat 面板");
+      new Notice("请先打开 OmniChat 面板");
       return;
     }
 
     this.dismissCurrentOmniSelection(selObj);
     const payload = this.buildPayload(text, line, suffix, selObj);
+
+    const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
+    const ctrl = (host && this.omniTabControllers.get(host)) || this.getPrimaryOmniTabController();
+    let targetWv = view.webview;
+    let needWaitReady = false;
+
+    if (openNewService && ctrl && typeof this.createOmniTab === "function") {
+      const isGpt = openNewService === "chatgpt";
+      const created = this.createOmniTab(ctrl, isGpt ? CHATGPT_APP_URL : GEMINI_APP_URL, {
+        activate: true,
+        title: isGpt ? "ChatGPT" : "新对话"
+      });
+      targetWv = created?.webview || view.webview;
+      needWaitReady = true;
+    } else if (tabId && ctrl && typeof this.activateOmniTab === "function") {
+      const tabObj = ctrl.tabs?.find((t) => t.id === tabId);
+      const wasLazy = !!(tabObj && !tabObj.webview);
+      this.activateOmniTab(ctrl, tabId);
+      targetWv = tabObj?.webview || view.webview;
+      needWaitReady = wasLazy;
+    }
+
+    if (needWaitReady && targetWv) {
+      await this.waitForWebviewInputReady(targetWv, 12000);
+    }
+
     if (view.currentMode === "agent" && view.agentChat && typeof view.agentChat.injectContext === "function") {
       view.agentChat.injectContext(payload);
       return;
     }
 
-    if (view.webview && typeof view.webview.executeJavaScript === "function") {
+    if (targetWv && typeof targetWv.executeJavaScript === "function") {
       try {
         const js = this.buildChromeInjectJS(toBase64Utf8(payload), autoSubmit, false);
-        const res = await view.webview.executeJavaScript(js);
+        const res = await targetWv.executeJavaScript(js);
         if (res === "JS_OK") {
-          if (typeof view.webview.focus === "function") view.webview.focus();
+          if (typeof targetWv.focus === "function") targetWv.focus();
           return;
         }
       } catch (e) {
@@ -2302,6 +2518,210 @@ return "OK_KEYS"
     } else {
       await writeSystemClipboard(payload);
       new Notice("已复制到剪贴板，请按 Cmd+V 粘贴到 OmniChat");
+    }
+  }
+  rememberActiveMarkdownFile(fileOrLeaf = null) {
+    let file = null;
+    if (fileOrLeaf && typeof fileOrLeaf.extension === "string") {
+      file = fileOrLeaf;
+    } else if (fileOrLeaf && fileOrLeaf.view && fileOrLeaf.view.file && typeof fileOrLeaf.view.file.extension === "string") {
+      file = fileOrLeaf.view.file;
+    }
+    if (file && file.extension === "md") {
+      this.lastActiveMdFile = file;
+    }
+  }
+
+  getCurrentMarkdownFile() {
+    const active = this.app.workspace.getActiveFile();
+    if (active && active.extension === "md") {
+      this.lastActiveMdFile = active;
+      return active;
+    }
+    if (this.lastActiveMdFile && this.lastActiveMdFile.path) {
+      const existing = this.app.vault.getAbstractFileByPath(this.lastActiveMdFile.path);
+      if (existing && existing.extension === "md") {
+        return existing;
+      }
+    }
+    const mdLeaves = this.app.workspace.getLeavesOfType("markdown") || [];
+    for (const lf of mdLeaves) {
+      const f = lf?.view?.file;
+      if (f && f.extension === "md") {
+        this.lastActiveMdFile = f;
+        return f;
+      }
+    }
+    return null;
+  }
+
+  stripYamlFrontmatter(md) {
+    return String(md || "").replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+  }
+
+  buildFullMarkdownContext(file, rawText, { stripFrontmatter = true, cleanStyleHtml = true } = {}) {
+    let body = String(rawText || "");
+    if (stripFrontmatter) {
+      body = this.stripYamlFrontmatter(body);
+    }
+    if (cleanStyleHtml && typeof this.stripInlineStyleHtml === "function") {
+      body = this.stripInlineStyleHtml(body);
+    }
+    body = body.trim();
+    const title = file?.basename || "当前笔记";
+    const payload = `以下是笔记《${title}》的完整 Markdown 内容：\n\n${body}\n\n---\n`;
+    return { body, payload, charCount: body.length };
+  }
+
+  buildWebviewAttachFileJS(filename, contentB64) {
+    const safeName = JSON.stringify(String(filename || "note.md"));
+    const safeB64 = JSON.stringify(String(contentB64 || ""));
+    return `(() => {
+      try {
+        const b64 = ${safeB64};
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const file = new File([bytes], ${safeName}, { type: "text/markdown;charset=utf-8" });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+
+        const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+        const scoreInput = (inp) => {
+          const acc = (inp.getAttribute("accept") || "").toLowerCase();
+          if (!acc || acc.includes("*") || acc.includes(".md") || acc.includes("text")) return 3;
+          if (acc.includes("image") && !acc.includes("pdf") && !acc.includes("text")) return 0;
+          return 1;
+        };
+        inputs.sort((a, b) => scoreInput(b) - scoreInput(a));
+        const targetInput = inputs.find((inp) => scoreInput(inp) > 0);
+        if (targetInput) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files")?.set;
+          if (setter) setter.call(targetInput, dt.files);
+          else targetInput.files = dt.files;
+          targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+          targetInput.dispatchEvent(new Event("change", { bubbles: true }));
+          return "ATTACH_OK";
+        }
+        return "NO_FILE_INPUT";
+      } catch (e) {
+        return "ATTACH_ERR:" + (e && e.message ? e.message : String(e));
+      }
+    })()`;
+  }
+
+  async waitForWebviewInputReady(wv, timeoutMs = 12000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (wv && typeof wv.executeJavaScript === "function") {
+        try {
+          const ready = await wv.executeJavaScript(
+            `Boolean(document.readyState !== "loading" && document.querySelector('#prompt-textarea, rich-textarea [contenteditable="true"], [role="textbox"][contenteditable="true"], textarea'))`
+          );
+          if (ready) return true;
+        } catch (_) {}
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    return false;
+  }
+
+  async sendFullNoteToOmniChat({
+    leaf = null,
+    stripFrontmatter = true,
+    cleanStyleHtml = true,
+    attachAsFile = false,
+    openNewChatGPT = false,
+    autoSubmit = false
+  } = {}) {
+    const file = this.getCurrentMarkdownFile();
+    if (!file) {
+      new Notice("未找到当前打开的 Markdown 笔记");
+      return;
+    }
+
+    const targetLeaf = leaf || this.getOmniChatLeaves()[0];
+    const view = targetLeaf?.view;
+    if (!view) {
+      new Notice("请先打开 OmniChat 面板");
+      return;
+    }
+
+    let rawText = "";
+    try {
+      rawText = await this.app.vault.read(file);
+    } catch (e) {
+      console.error("[ask-gemini] read full note error:", e);
+      new Notice("读取当前笔记失败");
+      return;
+    }
+
+    const { body, payload, charCount } = this.buildFullMarkdownContext(file, rawText, {
+      stripFrontmatter,
+      cleanStyleHtml
+    });
+    if (!body) {
+      new Notice(`《${file.basename}》正文为空`);
+      return;
+    }
+
+    let targetWv = view.webview;
+    if (openNewChatGPT) {
+      const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
+      const ctrl = (host && this.omniTabControllers.get(host)) || this.getPrimaryOmniTabController();
+      if (ctrl && typeof this.createOmniTab === "function") {
+        this.createOmniTab(ctrl, CHATGPT_APP_URL, { activate: true, title: "ChatGPT" });
+        const activeTab = ctrl.tabs?.find((t) => t.id === ctrl.activeId);
+        targetWv = activeTab?.webview || view.webview;
+        new Notice(`正在新建 ChatGPT 标签页并填入《${file.basename}》…`);
+        await this.waitForWebviewInputReady(targetWv, 12000);
+      }
+    }
+
+    if (view.currentMode === "agent" && view.agentChat && typeof view.agentChat.injectContext === "function") {
+      view.agentChat.injectContext(payload);
+      new Notice(`已将整篇《${file.basename}》加入上下文（${charCount} 字）`);
+      return;
+    }
+
+    let attachFallbackNote = "";
+    if (attachAsFile && targetWv && typeof targetWv.executeJavaScript === "function") {
+      try {
+        const attachRes = await targetWv.executeJavaScript(
+          this.buildWebviewAttachFileJS(file.name, toBase64Utf8(body))
+        );
+        if (attachRes === "ATTACH_OK") {
+          if (typeof targetWv.focus === "function") targetWv.focus();
+          new Notice(`已作为 .md 附件添加《${file.name}》（${charCount} 字）`);
+          return;
+        }
+        attachFallbackNote = "（当前页面未找到附件控件，已改为填入输入框）";
+      } catch (e) {
+        console.error("[ask-gemini] OmniChat attach file error:", e);
+        attachFallbackNote = "（附件添加失败，已改为填入输入框）";
+      }
+    }
+
+    if (targetWv && typeof targetWv.executeJavaScript === "function") {
+      try {
+        const js = this.buildChromeInjectJS(toBase64Utf8(payload), autoSubmit, false);
+        const res = await targetWv.executeJavaScript(js);
+        if (res === "JS_OK") {
+          if (typeof targetWv.focus === "function") targetWv.focus();
+          new Notice(`已将整篇《${file.basename}》加入输入框（${charCount} 字）${attachFallbackNote}`);
+          return;
+        }
+      } catch (e) {
+        console.error("[ask-gemini] OmniChat full-note inject error:", e);
+      }
+    }
+
+    if (typeof view.injectText === "function") {
+      view.injectText(payload);
+      new Notice(`已将整篇《${file.basename}》加入输入框（${charCount} 字）${attachFallbackNote}`);
+    } else {
+      await writeSystemClipboard(payload);
+      new Notice(`已复制整篇《${file.basename}》（${charCount} 字）到剪贴板，请按 Cmd+V 粘贴`);
     }
   }
 
@@ -4912,6 +5332,426 @@ return "OK_KEYS"
       new Notice("自动滚顶补齐失败：" + String(e && e.message || e), 4000);
     }
   }
+
+  getNormalizedAiNotesFolder() {
+    const raw = String(this.settings?.aiNotesGroupFolder || "AI Notes").trim();
+    return raw.replace(/^\/+|\/+$/g, "") || "AI Notes";
+  }
+
+  getAiNotesGroupName() {
+    return String(this.settings?.aiNotesGroupName || "AI Notes").trim() || "AI Notes";
+  }
+
+  isAiNotesMarkdownFile(file) {
+    if (!file || typeof file.path !== "string") return false;
+    const ext = typeof file.extension === "string" ? file.extension.toLowerCase() : "";
+    if (ext !== "md") return false;
+    const folder = this.getNormalizedAiNotesFolder();
+    const prefix = folder + "/";
+    if (!file.path.startsWith(prefix)) return false;
+    const segments = file.path.split("/");
+    if (segments.some((seg) => seg.startsWith("."))) return false;
+    return true;
+  }
+
+  getRootTabGroups() {
+    const groups = [];
+    const root = this.app?.workspace?.rootSplit;
+    const walk = (node) => {
+      if (!node) return;
+      if (node.type === "tabs" && typeof node.id === "string") {
+        groups.push(node);
+        return;
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) walk(child);
+      }
+    };
+    walk(root);
+    return groups;
+  }
+
+  openVerticalTabsMetadataDb() {
+    return new Promise((resolve, reject) => {
+      try {
+        const appId = this.app?.appId;
+        if (!appId || typeof indexedDB === "undefined") {
+          resolve(null);
+          return;
+        }
+        const dbName = `VerticalTabsMetadata-${appId}`;
+        const req = indexedDB.open(dbName, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("tabMetadata")) {
+            db.createObjectStore("tabMetadata", { keyPath: "id" });
+          }
+          if (!db.objectStoreNames.contains("groupMetadata")) {
+            db.createObjectStore("groupMetadata", { keyPath: "id" });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  async readVerticalTabsGroupTitles() {
+    const map = new Map();
+    let db = null;
+    try {
+      db = await this.openVerticalTabsMetadataDb();
+      if (!db || !db.objectStoreNames.contains("groupMetadata")) return map;
+      await new Promise((resolve) => {
+        try {
+          const tx = db.transaction("groupMetadata", "readonly");
+          const store = tx.objectStore("groupMetadata");
+          const req = store.getAll();
+          req.onsuccess = () => {
+            const rows = Array.isArray(req.result) ? req.result : [];
+            for (const row of rows) {
+              if (row && typeof row.id === "string" && typeof row.title === "string") {
+                map.set(row.id, row.title);
+              }
+            }
+            resolve();
+          };
+          req.onerror = () => resolve();
+        } catch (e) {
+          resolve();
+        }
+      });
+    } catch (e) {
+      console.warn("[ask-gemini] readVerticalTabsGroupTitles error:", e);
+    } finally {
+      if (db) {
+        try { db.close(); } catch (e) {}
+      }
+    }
+    return map;
+  }
+
+  async writeVerticalTabsGroupTitle(groupId, title) {
+    if (!groupId || !title) return false;
+    let db = null;
+    try {
+      db = await this.openVerticalTabsMetadataDb();
+      if (!db || !db.objectStoreNames.contains("groupMetadata")) return false;
+      const ok = await new Promise((resolve) => {
+        try {
+          const tx = db.transaction("groupMetadata", "readwrite");
+          const store = tx.objectStore("groupMetadata");
+          const getReq = store.get(groupId);
+          getReq.onsuccess = () => {
+            const existing = getReq.result && typeof getReq.result === "object" ? getReq.result : {};
+            const next = Object.assign({}, existing, { id: groupId, title });
+            const putReq = store.put(next);
+            putReq.onsuccess = () => resolve(true);
+            putReq.onerror = () => resolve(false);
+          };
+          getReq.onerror = () => {
+            const putReq = store.put({ id: groupId, title });
+            putReq.onsuccess = () => resolve(true);
+            putReq.onerror = () => resolve(false);
+          };
+        } catch (e) {
+          resolve(false);
+        }
+      });
+      if (ok) {
+        try { this.app.workspace.trigger("layout-change"); } catch (e) {}
+      }
+      return ok;
+    } catch (e) {
+      console.warn("[ask-gemini] writeVerticalTabsGroupTitle error:", e);
+      return false;
+    } finally {
+      if (db) {
+        try { db.close(); } catch (e) {}
+      }
+    }
+  }
+
+  getLeafFilePath(leaf) {
+    if (!leaf) return "";
+    const viewFile = leaf.view && leaf.view.file;
+    if (viewFile && typeof viewFile.path === "string") return viewFile.path;
+    try {
+      const state = typeof leaf.getViewState === "function" ? leaf.getViewState() : null;
+      if (state && state.state && typeof state.state.file === "string") return state.state.file;
+    } catch (e) {}
+    return "";
+  }
+
+  isEmptyLeaf(leaf) {
+    if (!leaf) return false;
+    try {
+      const state = typeof leaf.getViewState === "function" ? leaf.getViewState() : null;
+      return !!(state && state.type === "empty");
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async findOrCreateAiNotesGroup({ allowCreate = true } = {}) {
+    const groups = this.getRootTabGroups();
+    const groupName = this.getAiNotesGroupName();
+    const savedId = String(this.settings?.aiNotesGroupId || "").trim();
+
+    if (savedId) {
+      const matched = groups.find((g) => g.id === savedId);
+      if (matched) {
+        const titles = await this.readVerticalTabsGroupTitles();
+        if (titles.get(matched.id) !== groupName) {
+          await this.writeVerticalTabsGroupTitle(matched.id, groupName);
+        }
+        return { group: matched, created: false, initialEmptyLeaf: null };
+      }
+    }
+
+    const titles = await this.readVerticalTabsGroupTitles();
+    for (const g of groups) {
+      if (titles.get(g.id) === groupName) {
+        this.settings.aiNotesGroupId = g.id;
+        await this.saveSettings();
+        return { group: g, created: false, initialEmptyLeaf: null };
+      }
+    }
+
+    const folderPrefix = this.getNormalizedAiNotesFolder() + "/";
+    for (const g of groups) {
+      const children = Array.isArray(g.children) ? g.children : [];
+      const filePaths = children.map((l) => this.getLeafFilePath(l)).filter(Boolean);
+      if (filePaths.length >= 2 && filePaths.every((fp) => fp.startsWith(folderPrefix))) {
+        this.settings.aiNotesGroupId = g.id;
+        await this.saveSettings();
+        await this.writeVerticalTabsGroupTitle(g.id, groupName);
+        return { group: g, created: false, initialEmptyLeaf: null };
+      }
+    }
+
+    if (!allowCreate) return null;
+
+    const prevActiveLeaf = this.app.workspace.activeLeaf || null;
+    let anchorLeaf = null;
+    if (prevActiveLeaf && prevActiveLeaf.getRoot && prevActiveLeaf.getRoot() === this.app.workspace.rootSplit) {
+      anchorLeaf = prevActiveLeaf;
+    } else if (groups.length > 0 && Array.isArray(groups[0].children) && groups[0].children.length > 0) {
+      anchorLeaf = groups[0].children[0];
+    } else {
+      anchorLeaf = this.app.workspace.getLeaf(false);
+    }
+    if (!anchorLeaf) return null;
+
+    let direction = "vertical";
+    try {
+      const el = anchorLeaf.containerEl;
+      if (el && el.clientHeight > el.clientWidth) direction = "horizontal";
+    } catch (e) {}
+
+    const newLeaf = this.app.workspace.createLeafBySplit(anchorLeaf, direction);
+    const group = newLeaf && newLeaf.parent;
+    if (!group || group.type !== "tabs" || typeof group.id !== "string") {
+      return null;
+    }
+
+    this.settings.aiNotesGroupId = group.id;
+    await this.saveSettings();
+    await this.writeVerticalTabsGroupTitle(group.id, groupName);
+
+    if (prevActiveLeaf && prevActiveLeaf !== newLeaf) {
+      try {
+        this.app.workspace.setActiveLeaf(prevActiveLeaf, { focus: false });
+      } catch (e) {}
+    }
+
+    return { group, created: true, initialEmptyLeaf: newLeaf };
+  }
+
+  async openFilesIntoAiNotesGroup(files, { insertAtTop = false, focusGroup = false } = {}) {
+    const validFiles = (Array.isArray(files) ? files : []).filter((f) => this.isAiNotesMarkdownFile(f));
+    if (!validFiles.length) return { opened: 0, total: 0, group: null };
+
+    const prevActiveLeaf = this.app.workspace.activeLeaf || null;
+    const found = await this.findOrCreateAiNotesGroup({ allowCreate: true });
+    if (!found || !found.group) return { opened: 0, total: 0, group: null };
+
+    const { group, created } = found;
+    let reusableEmptyLeaf = found.initialEmptyLeaf;
+    if (!reusableEmptyLeaf && Array.isArray(group.children) && group.children.length === 1 && this.isEmptyLeaf(group.children[0])) {
+      reusableEmptyLeaf = group.children[0];
+    }
+
+    const existingPaths = new Set();
+    for (const leaf of Array.isArray(group.children) ? group.children : []) {
+      const fp = this.getLeafFilePath(leaf);
+      if (fp) existingPaths.add(fp);
+    }
+
+    const toOpen = [];
+    const seenBatch = new Set();
+    for (const file of validFiles) {
+      if (existingPaths.has(file.path) || seenBatch.has(file.path)) continue;
+      seenBatch.add(file.path);
+      toOpen.push(file);
+    }
+
+    const ordered = insertAtTop ? toOpen.slice().reverse() : toOpen;
+    let opened = 0;
+    let firstOpenedLeaf = null;
+
+    for (const file of ordered) {
+      try {
+        let leaf = null;
+        if (reusableEmptyLeaf && reusableEmptyLeaf.parent === group) {
+          leaf = reusableEmptyLeaf;
+          reusableEmptyLeaf = null;
+        } else {
+          const insertIndex = insertAtTop ? 0 : (Array.isArray(group.children) ? group.children.length : 0);
+          leaf = this.app.workspace.createLeafInParent(group, insertIndex);
+        }
+        if (!leaf) continue;
+        await leaf.openFile(file, { active: false });
+        existingPaths.add(file.path);
+        opened++;
+        if (!firstOpenedLeaf) firstOpenedLeaf = leaf;
+      } catch (e) {
+        console.warn("[ask-gemini] openFilesIntoAiNotesGroup failed for", file.path, e);
+      }
+    }
+
+    if (created) {
+      await this.writeVerticalTabsGroupTitle(group.id, this.getAiNotesGroupName());
+    }
+
+    if (focusGroup) {
+      const targetLeaf = firstOpenedLeaf || (Array.isArray(group.children) && group.children[0]) || null;
+      if (targetLeaf) {
+        try {
+          this.app.workspace.setActiveLeaf(targetLeaf, { focus: true });
+        } catch (e) {}
+      }
+    } else if (prevActiveLeaf && prevActiveLeaf.parent && prevActiveLeaf.parent !== group) {
+      try {
+        this.app.workspace.setActiveLeaf(prevActiveLeaf, { focus: false });
+      } catch (e) {}
+    }
+
+    return { opened, total: existingPaths.size, group };
+  }
+
+  async syncAllAiNotesToGroup({ manual = false, focusGroup = false } = {}) {
+    if (this.aiNotesSyncing) {
+      if (manual) new Notice("AI Notes 分组正在同步中，请稍候…", 2200);
+      return;
+    }
+    this.aiNotesSyncing = true;
+    try {
+      const allMd = this.app.vault.getMarkdownFiles();
+      const targetFiles = allMd
+        .filter((f) => this.isAiNotesMarkdownFile(f))
+        .sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
+
+      if (!targetFiles.length) {
+        if (manual) {
+          new Notice(`未在「${this.getNormalizedAiNotesFolder()}」下找到 Markdown 文档`, 3000);
+        }
+        return;
+      }
+
+      const res = await this.openFilesIntoAiNotesGroup(targetFiles, {
+        insertAtTop: false,
+        focusGroup
+      });
+
+      if (manual && res && res.group) {
+        const msg = res.opened > 0
+          ? `AI Notes 分组已同步：新增打开 ${res.opened} 篇，分组内共 ${res.total} 篇`
+          : `AI Notes 分组已是最新（共 ${res.total} 篇）`;
+        new Notice(msg, 3200);
+      }
+    } catch (e) {
+      console.error("[ask-gemini] syncAllAiNotesToGroup error:", e);
+      if (manual) new Notice("同步 AI Notes 分组失败：" + String(e && e.message || e), 4000);
+    } finally {
+      this.aiNotesSyncing = false;
+    }
+  }
+
+  async focusAiNotesGroup() {
+    const found = await this.findOrCreateAiNotesGroup({ allowCreate: false });
+    if (!found || !found.group || !Array.isArray(found.group.children) || !found.group.children.length) {
+      await this.syncAllAiNotesToGroup({ manual: true, focusGroup: true });
+      return;
+    }
+    const group = found.group;
+    const currentIdx = typeof group.currentTab === "number" ? group.currentTab : 0;
+    const leaf = group.children[currentIdx] || group.children[0];
+    if (leaf) {
+      this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    }
+  }
+
+  enqueueAiNotesFileForGroup(file) {
+    if (!this.settings?.aiNotesGroupEnabled) return;
+    if (!this.isAiNotesMarkdownFile(file)) return;
+    this.aiNotesPendingFiles.set(file.path, file);
+    if (this.aiNotesDebounceTimer !== null) {
+      window.clearTimeout(this.aiNotesDebounceTimer);
+    }
+    this.aiNotesDebounceTimer = window.setTimeout(async () => {
+      this.aiNotesDebounceTimer = null;
+      if (this.aiNotesSyncing) {
+        this.aiNotesDebounceTimer = window.setTimeout(() => {
+          const first = this.aiNotesPendingFiles.values().next().value;
+          if (first) this.enqueueAiNotesFileForGroup(first);
+        }, 600);
+        return;
+      }
+      const batch = Array.from(this.aiNotesPendingFiles.values());
+      this.aiNotesPendingFiles.clear();
+      if (!batch.length) return;
+      this.aiNotesSyncing = true;
+      try {
+        batch.sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
+        await this.openFilesIntoAiNotesGroup(batch, {
+          insertAtTop: true,
+          focusGroup: false
+        });
+      } catch (e) {
+        console.warn("[ask-gemini] enqueue flush error:", e);
+      } finally {
+        this.aiNotesSyncing = false;
+      }
+    }, 500);
+  }
+
+  setupAiNotesGroupWatcher() {
+    if (!this.aiNotesWatcherRegistered) {
+      this.aiNotesWatcherRegistered = true;
+      this.registerEvent(
+        this.app.vault.on("create", (file) => {
+          this.enqueueAiNotesFileForGroup(file);
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("rename", (file) => {
+          this.enqueueAiNotesFileForGroup(file);
+        })
+      );
+    }
+    if (this.aiNotesStartupTimer !== null) {
+      window.clearTimeout(this.aiNotesStartupTimer);
+    }
+    this.aiNotesStartupTimer = window.setTimeout(() => {
+      this.aiNotesStartupTimer = null;
+      if (this.settings?.aiNotesGroupEnabled) {
+        void this.syncAllAiNotesToGroup({ manual: false, focusGroup: false });
+      }
+    }, 1500);
+  }
 }
 
 class AskGeminiSettingTab extends PluginSettingTab {
@@ -5173,6 +6013,72 @@ class AskGeminiSettingTab extends PluginSettingTab {
           .setCta()
           .onClick(() => {
             void this.plugin.regenerateAllAiTitles();
+          })
+      );
+
+    containerEl.createEl("h3", { text: "AI Notes 自动标签页分组（Vertical Tabs）" });
+
+    new Setting(containerEl)
+      .setName("自动将 AI Notes 纳入专属标签页分组")
+      .setDesc("启动 Obsidian 时自动把目标目录下的全部 Markdown 文档打开到专属 Vertical Tabs 分组，并持续监听新拉取或新保存的对话文档自动加入该分组顶部（后台静默打开，不打断当前阅读）。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.aiNotesGroupEnabled !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.aiNotesGroupEnabled = value;
+            await this.plugin.saveSettings();
+            if (value) {
+              void this.plugin.syncAllAiNotesToGroup({ manual: true, focusGroup: false });
+            }
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("监听目录路径")
+      .setDesc("递归监听此目录及其子文件夹下的所有 .md 文档（默认 AI Notes）。")
+      .addText((text) =>
+        text
+          .setPlaceholder("AI Notes")
+          .setValue(this.plugin.settings.aiNotesGroupFolder || "AI Notes")
+          .onChange(async (value) => {
+            this.plugin.settings.aiNotesGroupFolder = value.trim() || "AI Notes";
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Vertical Tabs 分组名称")
+      .setDesc("自动创建并同步到左侧垂直标签栏的分组标题（默认 AI Notes）。")
+      .addText((text) =>
+        text
+          .setPlaceholder("AI Notes")
+          .setValue(this.plugin.settings.aiNotesGroupName || "AI Notes")
+          .onChange(async (value) => {
+            const nextName = value.trim() || "AI Notes";
+            this.plugin.settings.aiNotesGroupName = nextName;
+            await this.plugin.saveSettings();
+            if (this.plugin.settings.aiNotesGroupId) {
+              void this.plugin.writeVerticalTabsGroupTitle(this.plugin.settings.aiNotesGroupId, nextName);
+            }
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("手动同步与切换")
+      .setDesc("可立即扫描并补齐尚未打开的 AI Notes 文档，或直接切到 AI Notes 专属分组。")
+      .addButton((btn) =>
+        btn
+          .setButtonText("立即同步到分组")
+          .setCta()
+          .onClick(() => {
+            void this.plugin.syncAllAiNotesToGroup({ manual: true, focusGroup: false });
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("切换到 AI Notes 分组")
+          .onClick(() => {
+            void this.plugin.focusAiNotesGroup();
           })
       );
 

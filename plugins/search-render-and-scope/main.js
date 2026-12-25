@@ -234,8 +234,17 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.isApplyingRender = false;
     this.lastSearchPointerMoveTs = 0;
 
+    this.lastMainLeaf = null;
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (
+          leaf &&
+          !this.isHoverEditorLeaf(leaf) &&
+          leaf.getRoot?.() === this.app.workspace.rootSplit &&
+          leaf.view?.getViewType?.() !== "search"
+        ) {
+          this.lastMainLeaf = leaf;
+        }
         const p = this.extractPathFromLeaf(leaf) || this.getActiveMarkdownPath();
         if (p) this.lastActiveFilePath = p;
         this.syncAllScopeButtons();
@@ -333,7 +342,7 @@ class SearchRenderAndScopePlugin extends Plugin {
         if (m.type === "childList") {
           for (const node of m.addedNodes) {
             if (!(node instanceof HTMLElement)) continue;
-            if (node.closest(".srs-rendered")) continue;
+            if (node.closest(".srs-rendered, .srs-file-path")) continue;
             if (node.matches(".suggestion-container.mod-search-suggestion, .suggestion-container")) {
               checkNativeSuggest = true;
             }
@@ -342,6 +351,14 @@ class SearchRenderAndScopePlugin extends Plugin {
               node.querySelector(".search-input-container")
             ) {
               needScanControls = true;
+            }
+            if (node.matches(".search-result-file-title")) {
+              this.decorateFileTitle(node);
+            } else if (node.querySelectorAll) {
+              const titles = node.querySelectorAll(".search-result-file-title");
+              if (titles.length) {
+                titles.forEach((el) => this.decorateFileTitle(el));
+              }
             }
             if (node.matches(".search-result-file-match")) {
               this.enqueueMatch(node);
@@ -358,6 +375,18 @@ class SearchRenderAndScopePlugin extends Plugin {
             }
           }
         }
+        const hostTitle =
+          m.target instanceof HTMLElement
+            ? m.target.closest(".search-result-file-title")
+            : m.target.parentElement
+              ? m.target.parentElement.closest(".search-result-file-title")
+              : null;
+        if (
+          hostTitle &&
+          !(m.target instanceof HTMLElement && m.target.closest(".srs-file-path"))
+        ) {
+          this.decorateFileTitle(hostTitle);
+        }
         const hostMatch =
           m.target instanceof HTMLElement
             ? m.target.closest(".search-result-file-match")
@@ -373,6 +402,7 @@ class SearchRenderAndScopePlugin extends Plugin {
       }
       if (needScanControls) {
         this.scanSearchControls();
+        this.scanAllFileTitles();
         this.suppressFloatSearchNativeSuggest();
       } else if (checkNativeSuggest) {
         this.suppressFloatSearchNativeSuggest();
@@ -386,6 +416,7 @@ class SearchRenderAndScopePlugin extends Plugin {
 
     window.setTimeout(() => {
       this.scanSearchControls();
+      this.scanAllFileTitles();
       this.scanAllMatches();
       this.suppressFloatSearchNativeSuggest();
     }, 300);
@@ -408,6 +439,13 @@ class SearchRenderAndScopePlugin extends Plugin {
     if (this.renderCache) this.renderCache.clear();
     if (this.renderRaf) window.cancelAnimationFrame(this.renderRaf);
     this.restoreAllMatches();
+    document.querySelectorAll(".srs-file-path").forEach((el) => el.remove());
+    document.querySelectorAll(".search-result-file-title").forEach((el) => {
+      delete el.dataset.srsPathDone;
+    });
+    document.querySelectorAll(".search-result").forEach((el) => {
+      delete el.dataset.srsFilePath;
+    });
     document.querySelectorAll(".srs-controls-bar").forEach((el) => el.remove());
     if (this.renderComp) this.renderComp.unload();
   }
@@ -834,13 +872,15 @@ class SearchRenderAndScopePlugin extends Plugin {
       if (typeof inf[methodName] !== "function") continue;
       const origFn = inf[methodName];
       inf[methodName] = function (...args) {
-        if (!plugin.renderEnabled || inAnchorLock) {
-          return origFn.apply(this, args);
-        }
         const scroller =
           this.scrollEl ||
           dom.el?.closest?.(".search-result-container") ||
           document.querySelector(".float-search-modal .search-result-container");
+        if (!plugin.renderEnabled || inAnchorLock) {
+          const res = origFn.apply(this, args);
+          if (scroller) plugin.scanAllFileTitles(scroller);
+          return res;
+        }
         const shouldAnchor = Boolean(scroller && scroller.scrollTop > 0);
         const anchor = shouldAnchor ? plugin.findVisibleScrollAnchor(scroller) : null;
 
@@ -849,6 +889,7 @@ class SearchRenderAndScopePlugin extends Plugin {
         try {
           res = origFn.apply(this, args);
           if (scroller) {
+            plugin.scanAllFileTitles(scroller);
             plugin.renderMountedMatchesSync(scroller);
           }
           if (anchor && anchor.el.isConnected && scroller) {
@@ -1878,14 +1919,118 @@ class SearchRenderAndScopePlugin extends Plugin {
     return { raw, terms: Array.from(terms) };
   }
 
-  getSourcePathForMatch(matchEl) {
-    const resultBlock = matchEl.closest(".search-result");
-    if (!resultBlock) return "";
-    const titleEl = resultBlock.querySelector(".search-result-file-title .tree-item-inner");
-    const title = titleEl ? (titleEl.textContent || "").trim() : "";
+  /* ======================== Reversed Small-to-Big File Path Display ======================== */
+
+  getAllSearchViews() {
+    const views = [];
+    const seen = new Set();
+    const push = (v) => {
+      if (v && !seen.has(v)) {
+        seen.add(v);
+        views.push(v);
+      }
+    };
+    push(this.getFloatSearchView());
+    try {
+      for (const leaf of this.app.workspace.getLeavesOfType("search")) {
+        push(leaf?.view);
+      }
+    } catch (_) {}
+    return views;
+  }
+
+  resolveFilePathForResult(resultBlock) {
+    if (!(resultBlock instanceof HTMLElement)) return "";
+    for (const sv of this.getAllSearchViews()) {
+      const children = sv?.dom?.vChildren?.children;
+      if (!Array.isArray(children)) continue;
+      for (const fc of children) {
+        if (fc?.el === resultBlock && fc.file?.path) {
+          return fc.file.path;
+        }
+      }
+    }
+    const innerEl = resultBlock.querySelector(".search-result-file-title > .tree-item-inner");
+    const title = innerEl ? (innerEl.textContent || "").trim() : "";
     if (!title) return "";
     const f = this.app.metadataCache.getFirstLinkpathDest(title, "");
     return f ? f.path : "";
+  }
+
+  formatReversedFolderPath(filePath) {
+    const parts = String(filePath || "").split("/").filter(Boolean);
+    if (parts.length <= 1) return "";
+    parts.pop();
+    return parts.reverse().join(" / ");
+  }
+
+  decorateFileTitle(titleEl) {
+    if (!(titleEl instanceof HTMLElement) || !titleEl.isConnected) return;
+    if (
+      !titleEl.closest(".float-search-modal") &&
+      !titleEl.closest('.workspace-leaf-content[data-type="search"]')
+    ) {
+      return;
+    }
+    const resultBlock = titleEl.closest(".search-result");
+    if (!resultBlock) return;
+    const innerEl = titleEl.querySelector(":scope > .tree-item-inner");
+    if (!innerEl) return;
+
+    const filePath = this.resolveFilePathForResult(resultBlock);
+    if (filePath) {
+      resultBlock.dataset.srsFilePath = filePath;
+    }
+    const reversed = this.formatReversedFolderPath(filePath);
+    const existing = titleEl.querySelector(":scope > .srs-file-path");
+
+    if (!reversed) {
+      if (existing) {
+        const prevApplying = this.isApplyingRender;
+        this.isApplyingRender = true;
+        try {
+          existing.remove();
+        } finally {
+          this.isApplyingRender = prevApplying;
+        }
+      }
+      titleEl.dataset.srsPathDone = "";
+      return;
+    }
+
+    if (existing && titleEl.dataset.srsPathDone === reversed) {
+      return;
+    }
+
+    const prevApplying = this.isApplyingRender;
+    this.isApplyingRender = true;
+    try {
+      const span = existing || document.createElement("span");
+      span.className = "srs-file-path";
+      span.textContent = reversed;
+      span.title = filePath;
+      if (!existing) {
+        innerEl.insertAdjacentElement("afterend", span);
+      }
+      titleEl.dataset.srsPathDone = reversed;
+    } finally {
+      this.isApplyingRender = prevApplying;
+    }
+  }
+
+  scanAllFileTitles(root = document) {
+    const selector =
+      root === document
+        ? '.float-search-modal .search-result-file-title, .workspace-leaf-content[data-type="search"] .search-result-file-title'
+        : ".search-result-file-title";
+    root.querySelectorAll(selector).forEach((el) => this.decorateFileTitle(el));
+  }
+
+  getSourcePathForMatch(matchEl) {
+    const resultBlock = matchEl.closest(".search-result");
+    if (!resultBlock) return "";
+    if (resultBlock.dataset.srsFilePath) return resultBlock.dataset.srsFilePath;
+    return this.resolveFilePathForResult(resultBlock);
   }
 
   splitIntoBlocks(raw) {
@@ -2375,9 +2520,64 @@ class SearchRenderAndScopePlugin extends Plugin {
     };
   }
 
+  isHoverEditorLeaf(leaf) {
+    try {
+      return Boolean(leaf?.containerEl?.closest?.(".hover-popover"));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  ensureMainWorkspaceActiveLeaf() {
+    const ws = this.app.workspace;
+    if (!ws) return;
+    const active = ws.activeLeaf;
+    const root = ws.rootSplit;
+    if (
+      active &&
+      !this.isHoverEditorLeaf(active) &&
+      active.getRoot?.() === root &&
+      active.view?.getViewType?.() !== "search"
+    ) {
+      return;
+    }
+    let target = null;
+    if (
+      this.lastMainLeaf &&
+      this.lastMainLeaf.containerEl?.isConnected &&
+      !this.isHoverEditorLeaf(this.lastMainLeaf) &&
+      this.lastMainLeaf.getRoot?.() === root
+    ) {
+      target = this.lastMainLeaf;
+    }
+    if (!target && typeof ws.getMostRecentLeaf === "function") {
+      const mr = ws.getMostRecentLeaf(root);
+      if (mr && !this.isHoverEditorLeaf(mr) && mr.view?.getViewType?.() !== "search") {
+        target = mr;
+      }
+    }
+    if (!target && root && typeof ws.iterateLeaves === "function") {
+      let fallback = null;
+      ws.iterateLeaves((lf) => {
+        if (this.isHoverEditorLeaf(lf) || lf.view?.getViewType?.() === "search") return;
+        if (!fallback) fallback = lf;
+        if (!target && lf.view instanceof MarkdownView) target = lf;
+      }, root);
+      if (!target) target = fallback;
+    }
+    if (target) {
+      try {
+        ws.setActiveLeaf(target, { focus: false });
+      } catch (_) {
+        try {
+          ws.setActiveLeaf(target, false, false);
+        } catch (_) {}
+      }
+    }
+  }
+
   handleSearchMatchClick(ev) {
     if (ev.button !== 0) return;
-    if (ev.metaKey || ev.ctrlKey) return;
     const target = ev.target;
     if (!(target instanceof Element)) return;
     if (
@@ -2388,22 +2588,28 @@ class SearchRenderAndScopePlugin extends Plugin {
       return;
     }
     const matchEl = target.closest(".search-result-file-match");
-    if (!matchEl) return;
-    const inFloat = Boolean(matchEl.closest(".float-search-modal"));
+    const titleEl = matchEl ? null : target.closest(".search-result-file-title");
+    const hostEl = matchEl || titleEl;
+    if (!hostEl) return;
+    const inFloat = Boolean(hostEl.closest(".float-search-modal"));
     const inSidebar = Boolean(
-      matchEl.closest('.workspace-leaf-content[data-type="search"]')
+      hostEl.closest('.workspace-leaf-content[data-type="search"]')
     );
     if (!inFloat && !inSidebar) return;
 
     // When Float Search preview pane is open and Alt is not held, clicking only previews.
     if (
       inFloat &&
-      matchEl.closest(".float-search-modal.float-search-width") &&
+      hostEl.closest(".float-search-modal.float-search-width") &&
       !ev.altKey
     ) {
       return;
     }
 
+    // Prevent Obsidian from opening search jumps inside an active/hidden Hover Editor popover
+    this.ensureMainWorkspaceActiveLeaf();
+
+    if (!matchEl || ev.metaKey || ev.ctrlKey) return;
     const payload = this.buildJumpPayload(matchEl);
     if (payload) {
       this.scheduleJumpCalibration(payload);
@@ -2412,11 +2618,13 @@ class SearchRenderAndScopePlugin extends Plugin {
 
   handleSearchMatchKeydown(ev) {
     if (ev.key !== "Enter") return;
-    if (ev.isComposing || ev.metaKey || ev.ctrlKey) return;
+    if (ev.isComposing) return;
     const target = ev.target;
     if (!(target instanceof Element)) return;
     const modal = target.closest(".float-search-modal");
     if (!modal) return;
+    this.ensureMainWorkspaceActiveLeaf();
+    if (ev.metaKey || ev.ctrlKey) return;
     const focusedMatch =
       modal.querySelector(".search-result-file-match.is-active") ||
       modal.querySelector(".search-result-file-match.is-focused");

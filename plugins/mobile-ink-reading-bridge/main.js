@@ -1051,9 +1051,332 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.liveToolbarGuardForced = false;
     this.isRestoringLiveToolbar = false;
     this.lastLiveToolbarDisplay = 'flex';
+    this.hoverEditorPopoverGuardCleanup = null;
+    /* PERF_PATCH: mobile-ink-systemui-singleton-observer */
+    this.patchedInkProto = null;
+    this.origInkProtoMethods = null;
+    this.inkPluginInstances = new Set();
+    this.sharedSystemUiObserver = null;
+    this.overlayAttrObserver = null;
+    this.observedOverlays = new WeakSet();
+    this.getInkSystemUiSelector = null;
+  }
+
+  installHoverEditorPopoverGuard() {
+    this.removeHoverEditorPopoverGuard();
+    const rewriteCache = new Map();
+    const rewriteSelector = (sel) => {
+      if (typeof sel !== 'string' || sel.indexOf('.popover') === -1 || sel.indexOf('.modal-bg') === -1) {
+        return sel;
+      }
+      const cached = rewriteCache.get(sel);
+      if (cached !== undefined) return cached;
+      const rewritten = sel
+        .split(',')
+        .map((part) => {
+          const trimmed = part.trim();
+          if (trimmed === '.popover' || trimmed === '.hover-popover') {
+            return `${trimmed}:not(.hover-editor)`;
+          }
+          return part;
+        })
+        .join(',');
+      if (rewriteCache.size >= 16) rewriteCache.clear();
+      rewriteCache.set(sel, rewritten);
+      return rewritten;
+    };
+    const origDocQsa = Document.prototype.querySelectorAll;
+    const origElMatches = Element.prototype.matches;
+    const origElQs = Element.prototype.querySelector;
+
+    const wrappedDocQsa = function (sel) {
+      return origDocQsa.call(this, rewriteSelector(sel));
+    };
+    const wrappedElMatches = function (sel) {
+      return origElMatches.call(this, rewriteSelector(sel));
+    };
+    const wrappedElQs = function (sel) {
+      return origElQs.call(this, rewriteSelector(sel));
+    };
+
+    Document.prototype.querySelectorAll = wrappedDocQsa;
+    Element.prototype.matches = wrappedElMatches;
+    Element.prototype.querySelector = wrappedElQs;
+
+    this.hoverEditorPopoverGuardCleanup = () => {
+      if (Document.prototype.querySelectorAll === wrappedDocQsa) {
+        Document.prototype.querySelectorAll = origDocQsa;
+      }
+      if (Element.prototype.matches === wrappedElMatches) {
+        Element.prototype.matches = origElMatches;
+      }
+      if (Element.prototype.querySelector === wrappedElQs) {
+        Element.prototype.querySelector = origElQs;
+      }
+    };
+  }
+
+  removeHoverEditorPopoverGuard() {
+    if (typeof this.hoverEditorPopoverGuardCleanup === 'function') {
+      try {
+        this.hoverEditorPopoverGuardCleanup();
+      } catch (_e) {}
+      this.hoverEditorPopoverGuardCleanup = null;
+    }
+  }
+
+  collectLiveMobileInkCmPlugins() {
+    const out = [];
+    const workspace = this.app?.workspace;
+    if (!workspace || typeof workspace.iterateAllLeaves !== 'function') return out;
+    workspace.iterateAllLeaves((leaf) => {
+      const plugins = leaf?.view?.editor?.cm?.plugins;
+      if (!Array.isArray(plugins)) return;
+      for (const pl of plugins) {
+        const val = pl?.value;
+        if (
+          val &&
+          typeof val.installSystemUiObserver === 'function' &&
+          typeof val.hasSystemUiMutation === 'function' &&
+          typeof val.isSystemUiNode === 'function'
+        ) {
+          out.push(val);
+        }
+      }
+    });
+    return out;
+  }
+
+  isStructuralWorkspaceContainer(el) {
+    if (!el || !el.classList) return false;
+    const cl = el.classList;
+    return (
+      cl.contains('workspace') ||
+      cl.contains('app-container') ||
+      cl.contains('workspace-split') ||
+      cl.contains('workspace-tabs') ||
+      cl.contains('workspace-leaf') ||
+      cl.contains('view-content') ||
+      cl.contains('cm-editor') ||
+      cl.contains('cm-scroller') ||
+      cl.contains('cm-content') ||
+      cl.contains('markdown-reading-view') ||
+      cl.contains('markdown-source-view')
+    );
+  }
+
+  isSystemUiOverlayElement(el, sel) {
+    if (!(el instanceof Element)) return false;
+    if (
+      el.classList.contains('mobile-ink-md-source-selection-toolbar') ||
+      el.classList.contains('mirb-selection-toolbar')
+    ) {
+      return false;
+    }
+    try {
+      if (el.matches(sel)) return true;
+      if (el.parentElement === document.body && !this.isStructuralWorkspaceContainer(el)) {
+        return !!el.querySelector(sel);
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  notifyActiveInkInstances() {
+    for (const inst of Array.from(this.inkPluginInstances)) {
+      if (!inst?.view?.dom?.isConnected) {
+        this.inkPluginInstances.delete(inst);
+        continue;
+      }
+      if (!inst.toolbar && inst.view?.state?.selection?.main?.empty !== false) {
+        continue;
+      }
+      try {
+        if (typeof inst.hasBlockingSystemUi === 'function' && inst.hasBlockingSystemUi()) {
+          inst.hideToolbar?.();
+        } else {
+          inst.queueSelectionCheck?.(40);
+        }
+      } catch (_e) {}
+    }
+  }
+
+  ensureSharedSystemUiObservers() {
+    if (typeof MutationObserver === 'undefined' || !document.body) return;
+    const self = this;
+    const fallbackSel = '.modal-container,.modal-bg,.modal,.prompt,.suggestion-container,.menu,.popover,.hover-popover';
+    const observeOverlayIfNeeded = (node, sel) => {
+      if (!(node instanceof Element)) return false;
+      if (!self.isSystemUiOverlayElement(node, sel)) return false;
+      if (!self.observedOverlays.has(node) && self.overlayAttrObserver) {
+        self.observedOverlays.add(node);
+        try {
+          self.overlayAttrObserver.observe(node, {
+            attributes: true,
+            attributeFilter: ['class', 'style', 'aria-hidden'],
+            subtree: false,
+          });
+        } catch (_e) {}
+      }
+      return true;
+    };
+    if (!this.overlayAttrObserver) {
+      this.overlayAttrObserver = new MutationObserver(() => {
+        self.notifyActiveInkInstances();
+      });
+    }
+    if (!this.sharedSystemUiObserver) {
+      this.sharedSystemUiObserver = new MutationObserver((mutations) => {
+        let sel = fallbackSel;
+        try {
+          sel = self.getInkSystemUiSelector?.() || fallbackSel;
+        } catch (_e) {}
+        let relevant = false;
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (observeOverlayIfNeeded(node, sel)) relevant = true;
+          }
+          for (const node of m.removedNodes) {
+            if (self.isSystemUiOverlayElement(node, sel)) relevant = true;
+          }
+        }
+        if (relevant) {
+          self.notifyActiveInkInstances();
+        }
+      });
+      this.sharedSystemUiObserver.observe(document.body, { childList: true, subtree: false });
+      let sel = fallbackSel;
+      try {
+        sel = this.getInkSystemUiSelector?.() || fallbackSel;
+      } catch (_e) {}
+      for (const child of Array.from(document.body.children)) {
+        observeOverlayIfNeeded(child, sel);
+      }
+    }
+  }
+
+  installMobileInkSystemUiOptimizer() {
+    const liveInstances = this.collectLiveMobileInkCmPlugins();
+    if (!liveInstances.length) return false;
+    const proto = Object.getPrototypeOf(liveInstances[0]);
+    if (this.patchedInkProto && this.patchedInkProto !== proto) {
+      this.removeMobileInkSystemUiOptimizer();
+    }
+    const self = this;
+    if (!this.patchedInkProto) {
+      const origInstall = proto.installSystemUiObserver;
+      const origHasMutation = proto.hasSystemUiMutation;
+      const origIsNode = proto.isSystemUiNode;
+      const origDestroy = proto.destroy;
+      this.origInkProtoMethods = {
+        installSystemUiObserver: origInstall,
+        hasSystemUiMutation: origHasMutation,
+        isSystemUiNode: origIsNode,
+        destroy: origDestroy,
+      };
+      proto.installSystemUiObserver = function () {
+        if (this.systemUiObserver) {
+          try {
+            this.systemUiObserver.disconnect();
+          } catch (_e) {}
+          this.systemUiObserver = null;
+        }
+        self.inkPluginInstances.add(this);
+        if (typeof this.getBlockingSystemUiSelector === 'function') {
+          self.getInkSystemUiSelector = () => this.getBlockingSystemUiSelector();
+        }
+        self.ensureSharedSystemUiObservers();
+      };
+      proto.destroy = function (...args) {
+        self.inkPluginInstances.delete(this);
+        return origDestroy?.apply(this, args);
+      };
+      proto.isSystemUiNode = function (node) {
+        if (!(node instanceof Element)) return false;
+        if (this.toolbar && this.toolbar.contains(node)) return false;
+        const sel = typeof this.getBlockingSystemUiSelector === 'function'
+          ? this.getBlockingSystemUiSelector()
+          : '.modal-container,.modal-bg,.modal,.prompt,.suggestion-container,.menu,.popover,.hover-popover';
+        return self.isSystemUiOverlayElement(node, sel);
+      };
+      proto.hasSystemUiMutation = function (mutation) {
+        if (!this.toolbar && this.view?.state?.selection?.main?.empty !== false) {
+          return false;
+        }
+        const sel = typeof this.getBlockingSystemUiSelector === 'function'
+          ? this.getBlockingSystemUiSelector()
+          : '.modal-container,.modal-bg,.modal,.prompt,.suggestion-container,.menu,.popover,.hover-popover';
+        if (mutation?.type === 'attributes') {
+          try {
+            return mutation.target instanceof Element && mutation.target.matches(sel);
+          } catch (_e) {
+            return false;
+          }
+        }
+        if (mutation?.type === 'childList') {
+          for (const n of mutation.addedNodes || []) {
+            if (this.isSystemUiNode(n)) return true;
+          }
+          for (const n of mutation.removedNodes || []) {
+            if (this.isSystemUiNode(n)) return true;
+          }
+        }
+        return false;
+      };
+      this.patchedInkProto = proto;
+    }
+    for (const inst of liveInstances) {
+      if (inst.systemUiObserver) {
+        try {
+          inst.systemUiObserver.disconnect();
+        } catch (_e) {}
+        inst.systemUiObserver = null;
+      }
+      this.inkPluginInstances.add(inst);
+      if (typeof inst.getBlockingSystemUiSelector === 'function') {
+        this.getInkSystemUiSelector = () => inst.getBlockingSystemUiSelector();
+      }
+    }
+    this.ensureSharedSystemUiObservers();
+    return true;
+  }
+
+  removeMobileInkSystemUiOptimizer() {
+    if (this.sharedSystemUiObserver) {
+      try {
+        this.sharedSystemUiObserver.disconnect();
+      } catch (_e) {}
+      this.sharedSystemUiObserver = null;
+    }
+    if (this.overlayAttrObserver) {
+      try {
+        this.overlayAttrObserver.disconnect();
+      } catch (_e) {}
+      this.overlayAttrObserver = null;
+    }
+    this.observedOverlays = new WeakSet();
+    if (this.patchedInkProto && this.origInkProtoMethods) {
+      this.patchedInkProto.installSystemUiObserver = this.origInkProtoMethods.installSystemUiObserver;
+      this.patchedInkProto.hasSystemUiMutation = this.origInkProtoMethods.hasSystemUiMutation;
+      this.patchedInkProto.isSystemUiNode = this.origInkProtoMethods.isSystemUiNode;
+      this.patchedInkProto.destroy = this.origInkProtoMethods.destroy;
+      for (const inst of Array.from(this.inkPluginInstances)) {
+        if (inst?.view?.dom?.isConnected) {
+          try {
+            inst.installSystemUiObserver?.();
+          } catch (_e) {}
+        }
+      }
+    }
+    this.inkPluginInstances.clear();
+    this.patchedInkProto = null;
+    this.origInkProtoMethods = null;
+    this.getInkSystemUiSelector = null;
   }
 
   async onload() {
+    this.installHoverEditorPopoverGuard();
+    this.installMobileInkSystemUiOptimizer();
     const hideStyleTagsExt = buildLivePreviewHideStyleTagsExtension();
     if (hideStyleTagsExt) {
       this.registerEditorExtension(hideStyleTagsExt);
@@ -1082,6 +1405,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', () => {
+        this.installMobileInkSystemUiOptimizer();
         this.hideToolbar();
         this.dismissLiveToolbar(true);
         this.scheduleRefreshAllViews(40);
@@ -1097,6 +1421,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     );
     this.registerEvent(
       this.app.workspace.on('file-open', () => {
+        this.installMobileInkSystemUiOptimizer();
         this.hideToolbar();
         this.dismissLiveToolbar(true);
         this.scheduleRefreshAllViews(80);
@@ -1129,6 +1454,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     });
 
     this.app.workspace.onLayoutReady(() => {
+      this.installMobileInkSystemUiOptimizer();
       this.ensureMobileInkHook();
       this.syncAllLiveAnnotationToolbars();
       this.scheduleRefreshAllViews(120);
@@ -1144,6 +1470,8 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.workspaceObserver.disconnect();
       this.workspaceObserver = null;
     }
+    this.removeMobileInkSystemUiOptimizer();
+    this.removeHoverEditorPopoverGuard();
     this.restoreMobileInkHook();
     this.unwrapAllHighlights(document);
     document.querySelectorAll('.mirb-ggt-sep, .mirb-ggt-btn').forEach((el) => el.remove());
@@ -2006,8 +2334,8 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const gemBtn = document.createElement('button');
     gemBtn.type = 'button';
     gemBtn.className = isGgtBar ? 'ggt-format-btn mirb-ggt-btn mirb-fused-gemini-btn' : 'mobile-ink-md-source-selection-button mirb-fused-gemini-btn';
-    gemBtn.setAttribute('aria-label', '问 Gemini（当前对话）');
-    gemBtn.title = '问 Gemini（点击直发当前对话，悬停或点▾选对话）';
+    gemBtn.setAttribute('aria-label', '填入 OmniChat');
+    gemBtn.title = '填入 OmniChat 当前对话（悬停或点▾选标签页与快捷提问）';
     obsidian.setIcon(gemBtn, 'sparkles');
     gemBtn.addEventListener('pointerdown', preventSteal);
     gemBtn.addEventListener('mousedown', preventSteal);
@@ -2020,18 +2348,18 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const captured = isReadingToolbar && this.pendingSelection?.selectedText
         ? { text: this.pendingSelection.selectedText, line: this.pendingSelection.lineStart ?? null }
         : null;
-      if (askPlugin && typeof askPlugin.sendSelection === 'function') {
-        void askPlugin.sendSelection({ mode: 'current', suffix: askPlugin.settings?.defaultSuffix || '', captured });
+      if (askPlugin && typeof askPlugin.sendToOmniChat === 'function') {
+        void askPlugin.sendToOmniChat({ autoSubmit: false, suffix: askPlugin.settings?.defaultSuffix || '', captured });
       } else {
-        this.app?.commands?.executeCommandById?.('ask-gemini:send-selection');
+        this.app?.commands?.executeCommandById?.('ask-gemini:send-to-omnichat');
       }
     });
 
     const gemCaret = document.createElement('button');
     gemCaret.type = 'button';
     gemCaret.className = 'mirb-fused-fc-caret mirb-fused-gem-caret';
-    gemCaret.setAttribute('aria-label', '选择 Gemini 对话');
-    gemCaret.title = '选择发送到的 Gemini 对话或新建对话';
+    gemCaret.setAttribute('aria-label', '选择 OmniChat 对话');
+    gemCaret.title = '选择发送到的 OmniChat 标签页或快捷提问';
     gemCaret.textContent = '▾';
     gemCaret.addEventListener('pointerdown', preventSteal);
     gemCaret.addEventListener('mousedown', preventSteal);
@@ -2432,7 +2760,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  renderFusedGeminiPopoverContent(pop, askPlugin, openTabs, loading, pendingSel = null) {
+  renderFusedGeminiPopoverContent(pop, askPlugin, omniTabs, pendingSel = null) {
     pop.empty();
     const addItem = (iconName, label, subtitle, onClick) => {
       const btn = pop.createEl('button', {
@@ -2460,56 +2788,56 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     const defaultSuffix = askPlugin?.settings?.defaultSuffix || '';
     const captured = pendingSel?.selectedText ? { text: pendingSel.selectedText, line: pendingSel.lineStart ?? null } : null;
-    addItem('send', '发送到当前对话', '', () => {
-      void askPlugin.sendSelection({ mode: 'current', suffix: defaultSuffix, captured });
+
+    addItem('send', '填入当前 OmniChat', '', () => {
+      void askPlugin.sendToOmniChat({ autoSubmit: false, suffix: defaultSuffix, captured });
     });
-    addItem('plus-circle', '新建对话并发送', '', () => {
-      void askPlugin.sendSelection({ mode: 'new', suffix: defaultSuffix, captured });
+    addItem('corner-down-left', '直发当前 OmniChat', '', () => {
+      void askPlugin.sendToOmniChat({ autoSubmit: true, suffix: defaultSuffix, captured });
+    });
+    addItem('lightbulb', '讲底层机制（直发）', '', () => {
+      void askPlugin.sendToOmniChat({
+        autoSubmit: true,
+        suffix: '请从底层机制讲清楚这段，不用复述教材原文。',
+        captured,
+      });
+    });
+    addItem('git-compare', '和易混概念对比（直发）', '', () => {
+      void askPlugin.sendToOmniChat({
+        autoSubmit: true,
+        suffix: '把这段和最容易混淆的概念做个对比，指出核心鉴别点。',
+        captured,
+      });
     });
 
     pop.createDiv({ cls: 'mirb-gem-sep' });
-    pop.createDiv({ cls: 'mirb-gem-section-title', text: 'Chrome 已打开的对话' });
+    addItem('sparkles', '新建 Gemini 标签页并填入', '', () => {
+      void askPlugin.sendToOmniChat({ openNewService: 'gemini', autoSubmit: false, suffix: defaultSuffix, captured });
+    });
+    addItem('message-square', '新建 ChatGPT 标签页并填入', '', () => {
+      void askPlugin.sendToOmniChat({ openNewService: 'chatgpt', autoSubmit: false, suffix: defaultSuffix, captured });
+    });
 
-    if (loading && (!openTabs || openTabs.length === 0)) {
-      pop.createDiv({ cls: 'mirb-gem-empty', text: '正在读取 Chrome 标签页…' });
-    } else if (!openTabs || openTabs.length === 0) {
-      pop.createDiv({ cls: 'mirb-gem-empty', text: '未检测到打开的 Gemini 对话' });
+    pop.createDiv({ cls: 'mirb-gem-sep' });
+    pop.createDiv({ cls: 'mirb-gem-section-title', text: 'OmniChat 已打开的标签页' });
+
+    if (!omniTabs || omniTabs.length === 0) {
+      pop.createDiv({ cls: 'mirb-gem-empty', text: 'OmniChat 尚未打开（点击上方选项将自动唤起）' });
     } else {
-      const appendStatus = (btn, status) => {
-        const ind = btn.createSpan({ cls: `mirb-gem-status is-${status}` });
-        if (status === 'approval') {
-          const flagWrap = ind.createSpan({ cls: 'mirb-gem-flag' });
-          obsidian.setIcon(flagWrap, 'flag');
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '待审批' });
-        } else if (status === 'busy') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-busy' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '占用' });
-        } else if (status === 'idle') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-idle' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '空闲' });
-        } else if (status === 'offline') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-offline' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '未打开' });
-        } else if (status === 'js_disabled') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '需开JS' });
-        } else {
-          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
-        }
-      };
-
       const list = pop.createDiv({ cls: 'mirb-gem-list' });
-      for (const tab of openTabs.slice(0, 12)) {
-        const st = tab.status || 'unknown';
-        const stHint = st === 'approval' ? '需要审批/允许' : (st === 'busy' ? '占用（生成中）' : (st === 'idle' ? '空闲' : '需在 Chrome 开启「允许 Apple 事件中的 JavaScript」以检测状态'));
+      for (const tab of omniTabs.slice(0, 8)) {
+        const st = tab.streaming ? 'busy' : (tab.active ? 'idle' : (tab.loaded ? 'idle' : 'offline'));
+        const stText = tab.streaming ? '生成中' : (tab.active ? '当前' : (tab.loaded ? '空闲' : '待加载'));
         const btn = list.createEl('button', {
           cls: 'mirb-gem-item',
-          attr: { type: 'button', title: `${tab.title}（${stHint}）` },
+          attr: { type: 'button', title: `${tab.title}（${stText}）` },
         });
         const iconWrap = btn.createSpan({ cls: 'mirb-gem-item-icon' });
-        obsidian.setIcon(iconWrap, 'message-square');
+        obsidian.setIcon(iconWrap, tab.service === 'chatgpt' ? 'message-square' : 'sparkles');
         btn.createSpan({ cls: 'mirb-gem-item-label', text: tab.title });
-        appendStatus(btn, st);
+        const ind = btn.createSpan({ cls: `mirb-gem-status is-${st}` });
+        ind.createSpan({ cls: `mirb-gem-dot is-${st}` });
+        ind.createSpan({ cls: 'mirb-gem-status-text', text: stText });
         btn.addEventListener('pointerdown', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -2522,77 +2850,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
           ev.preventDefault();
           ev.stopPropagation();
           this.closeFusedGeminiPopover();
-          void askPlugin.sendSelection({
-            mode: 'tab',
-            windowId: tab.windowId,
-            tabIndex: tab.tabIndex,
-            url: tab.url,
-            suffix: defaultSuffix,
-            captured,
-          });
-        });
-      }
-    }
-
-    const saved = typeof askPlugin.getSavedChats === 'function' ? askPlugin.getSavedChats() : [];
-    if (saved.length > 0) {
-      pop.createDiv({ cls: 'mirb-gem-sep' });
-      pop.createDiv({ cls: 'mirb-gem-section-title', text: '收藏的常用对话' });
-      const savedList = pop.createDiv({ cls: 'mirb-gem-list' });
-      const extractFrag = (u) => {
-        const s = String(u || '');
-        const idx = s.indexOf('/app/');
-        return idx !== -1 ? s.slice(idx).split(/[?#\s]/)[0] : '';
-      };
-      const appendSavedStatus = (btn, status) => {
-        const ind = btn.createSpan({ cls: `mirb-gem-status is-${status}` });
-        if (status === 'approval') {
-          const flagWrap = ind.createSpan({ cls: 'mirb-gem-flag' });
-          obsidian.setIcon(flagWrap, 'flag');
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '待审批' });
-        } else if (status === 'busy') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-busy' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '占用' });
-        } else if (status === 'idle') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-idle' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '空闲' });
-        } else if (status === 'offline') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-offline' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '未打开' });
-        } else if (status === 'js_disabled') {
-          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
-          ind.createSpan({ cls: 'mirb-gem-status-text', text: '需开JS' });
-        } else {
-          ind.createSpan({ cls: 'mirb-gem-dot is-unknown' });
-        }
-      };
-      for (const chat of saved) {
-        const frag = extractFrag(chat.url);
-        const matched = frag && Array.isArray(openTabs) ? openTabs.find((t) => t.url && t.url.includes(frag)) : null;
-        const st = matched ? (matched.status || 'unknown') : 'offline';
-        const btn = savedList.createEl('button', {
-          cls: 'mirb-gem-item',
-          attr: { type: 'button', title: `${chat.name}\n${chat.url}` },
-        });
-        const iconWrap = btn.createSpan({ cls: 'mirb-gem-item-icon' });
-        obsidian.setIcon(iconWrap, 'bookmark');
-        btn.createSpan({ cls: 'mirb-gem-item-label', text: chat.name });
-        appendSavedStatus(btn, st);
-        btn.addEventListener('pointerdown', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-        });
-        btn.addEventListener('mousedown', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-        });
-        btn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.closeFusedGeminiPopover();
-          void askPlugin.sendSelection({
-            mode: 'url',
-            url: chat.url,
+          void askPlugin.sendToOmniChat({
+            leaf: tab.leaf,
+            tabId: tab.id,
+            autoSubmit: false,
             suffix: defaultSuffix,
             captured,
           });
@@ -2613,36 +2874,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     const pop = this.ensureFusedGemPopoverEl();
     this.fusedGemPopoverAnchor = anchorEl;
-    const cached = Array.isArray(askPlugin.cachedChromeTabs) ? askPlugin.cachedChromeTabs : [];
-    this.renderFusedGeminiPopoverContent(pop, askPlugin, cached, true, pendingSel);
+    const omniTabs = typeof askPlugin.getOmniChatTabsList === 'function' ? askPlugin.getOmniChatTabsList() : [];
+    this.renderFusedGeminiPopoverContent(pop, askPlugin, omniTabs, pendingSel);
 
     pop.addClass('is-visible');
     pop.style.visibility = 'hidden';
     this.positionFusedPopover(pop, anchorEl);
     pop.style.visibility = 'visible';
-
-    if (typeof askPlugin.listChromeGeminiTabsFast === 'function') {
-      const fastTabs = await askPlugin.listChromeGeminiTabsFast();
-      if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
-        this.renderFusedGeminiPopoverContent(pop, askPlugin, fastTabs, false, pendingSel);
-        this.positionFusedPopover(pop, anchorEl);
-      }
-      if (fastTabs.length > 0 && typeof askPlugin.probeChromeGeminiStatuses === 'function') {
-        const probedTabs = await askPlugin.probeChromeGeminiStatuses(fastTabs);
-        if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
-          this.renderFusedGeminiPopoverContent(pop, askPlugin, probedTabs, false, pendingSel);
-          this.positionFusedPopover(pop, anchorEl);
-        }
-      }
-    } else if (typeof askPlugin.listChromeGeminiTabs === 'function') {
-      const freshTabs = await askPlugin.listChromeGeminiTabs();
-      if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
-        this.renderFusedGeminiPopoverContent(pop, askPlugin, freshTabs, false, pendingSel);
-        this.positionFusedPopover(pop, anchorEl);
-      }
-    }
   }
-
   toggleFusedGeminiPopover(anchorEl, pendingSel = null) {
     if (this.fusedGemPopoverEl?.classList.contains('is-visible') && this.fusedGemPopoverAnchor === anchorEl) {
       this.closeFusedGeminiPopover();

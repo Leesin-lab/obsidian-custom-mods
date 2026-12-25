@@ -1,0 +1,65 @@
+/* Liquid Glass Note Boost — 让正文区域更通透、层次更明显（不给滚动层加 backdrop-filter，保证零花屏） */
+
+body.is-translucent.liquid-glass-enabled.liquid-glass-note-material:not(.is-fullscreen)
+  :is(
+    .workspace,
+    .horizontal-main-container,
+    .workspace-split.mod-root,
+    .workspace-split.mod-root .workspace-tabs,
+    .workspace-split.mod-root .workspace-tab-container,
+    .workspace-split.mod-root .workspace-leaf,
+    .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"],
+    .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] .markdown-source-view,
+    .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] .cm-editor,
+    .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] .cm-scroller,
+    .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] .markdown-reading-view,
+    .workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] .markdown-preview-view
+  ) {
+  background-color: transparent !important;
+}
+
+/* 给正文区容器加上一层轻盈的玻璃边框与高光，视觉上更容易感受到「悬浮玻璃纸」质感 */
+body.is-translucent.liquid-glass-enabled.liquid-glass-note-material:not(.is-fullscreen)
+  .workspace-split.mod-root
+  .workspace-leaf-content[data-type="markdown"]
+  > .view-content {
+  border-radius: calc(var(--lg-radius, 18px) * 0.75);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--lg-specular-rgb, 255, 255, 255), 0.35),
+    inset 0 0 0 1px rgba(var(--lg-specular-rgb, 255, 255, 255), 0.16);
+  background-image: linear-gradient(
+    180deg,
+    rgba(var(--lg-surface-strong-rgb, 255, 255, 255), 0.14),
+    rgba(var(--lg-surface-rgb, 246, 248, 252), 0.04) 36%,
+    rgba(var(--lg-surface-rgb, 246, 248, 252), 0.08)
+  ) !important;
+}
+
+body.theme-dark.is-translucent.liquid-glass-enabled.liquid-glass-note-material:not(.is-fullscreen)
+  .workspace-split.mod-root
+  .workspace-leaf-content[data-type="markdown"]
+  > .view-content {
+  box-shadow:
+    inset 0 1px 0 rgba(230, 240, 255, 0.22),
+    inset 0 0 0 1px rgba(230, 240, 255, 0.1);
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.08),
+    rgba(18, 23, 32, 0.06) 40%,
+    rgba(18, 23, 32, 0.12)
+  ) !important;
+}
+
+/* 正文里的表格、引用块、代码块也加一点轻透玻璃卡片层次 */
+body.is-translucent.liquid-glass-enabled.liquid-glass-note-material:not(.is-fullscreen)
+  .workspace-leaf-content[data-type="markdown"]
+  :is(.markdown-rendered blockquote, .markdown-rendered pre, .callout, .metadata-container) {
+  background-color: rgba(var(--lg-surface-strong-rgb, 255, 255, 255), 0.2) !important;
+  border-radius: 10px;
+}
+
+body.theme-dark.is-translucent.liquid-glass-enabled.liquid-glass-note-material:not(.is-fullscreen)
+  .workspace-leaf-content[data-type="markdown"]
+  :is(.markdown-rendered blockquote, .markdown-rendered pre, .callout, .metadata-container) {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}

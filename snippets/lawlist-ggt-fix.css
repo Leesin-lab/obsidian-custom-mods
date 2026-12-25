@@ -1,0 +1,24 @@
+/* LawList × gogoga-table 适配：为表格内自定义编号/项目符号留出合理缩进，避免贴边或溢出 */
+
+.ggt .ggt-cell .ggt-content ol {
+  padding-inline-start: 1.85em;
+}
+
+.ggt .ggt-cell .ggt-content :is(ul, ol) ol {
+  padding-inline-start: 1.65em;
+}
+
+.ggt .ggt-cell .ggt-content ul:not(.contains-task-list) {
+  padding-inline-start: 1.4em;
+}
+
+.ggt .ggt-cell .ggt-content :is(ul, ol) ul:not(.contains-task-list) {
+  padding-inline-start: 1.25em;
+}
+
+/* 统一表格内有序/无序列表标记颜色，并保留 ::marker 末尾空格 */
+:is(.markdown-rendered, .ggt-lp .ggt-content) ol > li::marker,
+:is(.markdown-rendered, .ggt-lp .ggt-content) ul:not(.contains-task-list) > li:not(.task-list-item)::marker {
+  color: var(--list-marker-color);
+  white-space: pre;
+}

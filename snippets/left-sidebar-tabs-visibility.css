@@ -1,0 +1,68 @@
+/* @settings
+name: 左侧边栏标签页显示控制
+id: left-sidebar-tabs-visibility
+settings:
+  - id: hide-left-tab-file-explorer
+    title: 隐藏「文件列表」图标
+    description: 仅隐藏左上角图标，不影响核心文件列表功能与快捷键
+    type: class-toggle
+    default: false
+  - id: hide-left-tab-notebook-navigator
+    title: 隐藏「Notebook Navigator」图标
+    description: 仅隐藏左上角图标，不影响插件功能与命令面板调用
+    type: class-toggle
+    default: false
+  - id: hide-left-tab-bookmarks
+    title: 隐藏「书签」图标
+    description: 仅隐藏左上角图标，不影响书签功能与快捷键
+    type: class-toggle
+    default: false
+  - id: hide-left-tab-search
+    title: 隐藏「搜索」图标
+    description: 仅隐藏左上角图标，不影响搜索功能与 Cmd+Shift+F
+    type: class-toggle
+    default: false
+  - id: hide-left-tab-easy-sync
+    title: 隐藏「EasySync」图标
+    description: 仅隐藏左上角图标，不影响 EasySync 后台同步
+    type: class-toggle
+    default: false
+  - id: hide-left-tab-vertical-tabs
+    title: 隐藏「垂直标签栏」图标
+    description: 仅隐藏左上角图标，不影响垂直标签栏功能
+    type: class-toggle
+    default: false
+  - id: hide-left-tab-bar-all
+    title: 隐藏整排左上角标签图标
+    description: 一次性收起整排标签页图标，仍保留最右侧的「收起/展开侧边栏」按钮
+    type: class-toggle
+    default: false
+*/
+
+body.hide-left-tab-file-explorer .workspace-split.mod-left-split .workspace-tab-header[data-type="file-explorer"] {
+  display: none !important;
+}
+
+body.hide-left-tab-notebook-navigator .workspace-split.mod-left-split .workspace-tab-header[data-type="notebook-navigator"] {
+  display: none !important;
+}
+
+body.hide-left-tab-bookmarks .workspace-split.mod-left-split .workspace-tab-header[data-type="bookmarks"] {
+  display: none !important;
+}
+
+body.hide-left-tab-search .workspace-split.mod-left-split .workspace-tab-header[data-type="search"] {
+  display: none !important;
+}
+
+body.hide-left-tab-easy-sync .workspace-split.mod-left-split .workspace-tab-header[data-type="easy-sync-detail"] {
+  display: none !important;
+}
+
+body.hide-left-tab-vertical-tabs .workspace-split.mod-left-split .workspace-tab-header[data-type="vertical-tabs"] {
+  display: none !important;
+}
+
+body.hide-left-tab-bar-all .workspace-split.mod-left-split .workspace-tab-header-container-inner {
+  display: none !important;
+}

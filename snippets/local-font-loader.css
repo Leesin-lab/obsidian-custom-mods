@@ -1,0 +1,151 @@
+/* Local Font Loader - Variables */
+
+:root {
+  --font-interface: "Gotham", sans-serif !important;
+  --font-interface-override: "Gotham", sans-serif !important;
+  --font-text: "Source Han Serif SC", sans-serif !important;
+  --font-text-override: "Source Han Serif SC", sans-serif !important;
+  --font-print: "Source Han Serif SC", sans-serif !important;
+  --font-print-override: "Source Han Serif SC", sans-serif !important;
+  --font-default: "Source Han Serif SC", sans-serif !important;
+  --default-font: "Source Han Serif SC", sans-serif !important;
+  --font-family-editor: "Source Han Serif SC", sans-serif !important;
+  --font-text-theme: "Source Han Serif SC", sans-serif !important;
+  --font-editor: "Source Han Serif SC", sans-serif !important;
+}
+
+body {
+  --font-interface: "Gotham", sans-serif !important;
+  --font-interface-override: "Gotham", sans-serif !important;
+  --font-text: "Source Han Serif SC", sans-serif !important;
+  --font-text-override: "Source Han Serif SC", sans-serif !important;
+  --font-print: "Source Han Serif SC", sans-serif !important;
+  --font-print-override: "Source Han Serif SC", sans-serif !important;
+  --font-default: "Source Han Serif SC", sans-serif !important;
+  --default-font: "Source Han Serif SC", sans-serif !important;
+  --font-family-editor: "Source Han Serif SC", sans-serif !important;
+  --font-text-theme: "Source Han Serif SC", sans-serif !important;
+  --font-editor: "Source Han Serif SC", sans-serif !important;
+}
+
+/* UI Elements (High Priority) */
+body .workspace,
+body .workspace-leaf-content,
+body .workspace-tab-header,
+body .workspace-tab-header-container,
+body .nav-file-title,
+body .nav-folder-title,
+body .tree-item-inner,
+body .sidebar,
+body .sidebar-content,
+body .view-header-title-container,
+body .view-header-title-parent,
+body .view-header-breadcrumb,
+body .view-header-breadcrumb-separator,
+body .view-header-title,
+body .markdown-preview-view .inline-title,
+body .markdown-source-view .inline-title,
+body .inline-title,
+body .metadata-container,
+body .metadata-properties-heading,
+body .metadata-container .metadata-properties-heading,
+body .metadata-property,
+body .metadata-container .metadata-property,
+body .metadata-property-key,
+body .metadata-container .metadata-property-key,
+body .metadata-property-key-input,
+body .metadata-container .metadata-property-key-input,
+body .metadata-property-value,
+body .metadata-container .metadata-property-value,
+body .metadata-input-longtext,
+body .metadata-container .metadata-input-longtext,
+body .metadata-input-text,
+body .metadata-container .metadata-input-text,
+body .metadata-add-button,
+body .metadata-container .metadata-add-button,
+body .multi-select-pill,
+body .multi-select-pill-content,
+body .menu,
+body .menu-item,
+body .modal,
+body .modal-content,
+body .setting-item,
+body .setting-item-name,
+body .setting-item-description,
+body .notice,
+body .notice-container,
+body .tooltip,
+body .prompt,
+body .prompt-input,
+body .suggestion-container,
+body .suggestion-item,
+body .popover,
+body .hover-popover,
+body .cm-tooltip,
+body .cm-tooltip-autocomplete,
+body.is-mobile .workspace,
+body.is-mobile .workspace-leaf-content,
+body.is-mobile .workspace-tab-header,
+body.is-mobile .workspace-tab-header-container,
+body.is-mobile .nav-file-title,
+body.is-mobile .nav-folder-title,
+body.is-mobile .tree-item-inner,
+body.is-mobile .sidebar,
+body.is-mobile .sidebar-content,
+body.is-mobile .view-header-title-container,
+body.is-mobile .view-header-title-parent,
+body.is-mobile .view-header-breadcrumb,
+body.is-mobile .view-header-breadcrumb-separator,
+body.is-mobile .view-header-title,
+body.is-mobile .markdown-preview-view .inline-title,
+body.is-mobile .markdown-source-view .inline-title,
+body.is-mobile .inline-title,
+body.is-mobile .metadata-container,
+body.is-mobile .metadata-properties-heading,
+body.is-mobile .metadata-container .metadata-properties-heading,
+body.is-mobile .metadata-property,
+body.is-mobile .metadata-container .metadata-property,
+body.is-mobile .metadata-property-key,
+body.is-mobile .metadata-container .metadata-property-key,
+body.is-mobile .metadata-property-key-input,
+body.is-mobile .metadata-container .metadata-property-key-input,
+body.is-mobile .metadata-property-value,
+body.is-mobile .metadata-container .metadata-property-value,
+body.is-mobile .metadata-input-longtext,
+body.is-mobile .metadata-container .metadata-input-longtext,
+body.is-mobile .metadata-input-text,
+body.is-mobile .metadata-container .metadata-input-text,
+body.is-mobile .metadata-add-button,
+body.is-mobile .metadata-container .metadata-add-button,
+body.is-mobile .multi-select-pill,
+body.is-mobile .multi-select-pill-content,
+body.is-mobile .menu,
+body.is-mobile .menu-item,
+body.is-mobile .modal,
+body.is-mobile .modal-content,
+body.is-mobile .setting-item,
+body.is-mobile .setting-item-name,
+body.is-mobile .setting-item-description,
+body.is-mobile .notice,
+body.is-mobile .notice-container,
+body.is-mobile .tooltip,
+body.is-mobile .prompt,
+body.is-mobile .prompt-input,
+body.is-mobile .suggestion-container,
+body.is-mobile .suggestion-item,
+body.is-mobile .popover,
+body.is-mobile .hover-popover,
+body.is-mobile .cm-tooltip,
+body.is-mobile .cm-tooltip-autocomplete {
+  font-family: "Gotham", sans-serif !important;
+}
+
+/* Body Text Font */
+.markdown-preview-view,
+.markdown-source-view,
+.cm-s-obsidian,
+.cm-s-obsidian .cm-line,
+.markdown-source-view.mod-cm6 .cm-content {
+  font-family: "Source Han Serif SC" !important;
+}
+

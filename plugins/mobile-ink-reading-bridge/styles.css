@@ -195,6 +195,10 @@
 }
 
 /* === Fused Live Preview Selection Toolbar (Annotation + Editing Toolbar Font Color + Ask Gemini) === */
+.mobile-ink-md-source-selection-toolbar {
+  z-index: 60 !important;
+}
+
 .mobile-ink-md-source-selection-toolbar .mirb-hidden-bold-btn,
 .mobile-ink-md-source-selection-toolbar .mobile-ink-md-source-selection-button[aria-label="加粗"],
 .mobile-ink-md-source-selection-toolbar .mobile-ink-md-source-selection-button[title="加粗"],

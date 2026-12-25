@@ -1,0 +1,124 @@
+/* OneNote-style hierarchical unordered list bullets for Live Preview & Reading View */
+/* Level 1: ●  Level 2: ○  Level 3: ■  Level 4: □  Level 5: ◆  Level 6: ◇  Level 7: ▸  Level 8: –  Level 9+: small ◆ */
+
+body {
+  --on-bullet-color: var(--list-marker-color, var(--text-muted, currentColor));
+}
+
+/* Base reset for all custom unordered list bullets (preserves Obsidian centering & indentation guides) */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered ul > li:not(.task-list-item) > .list-bullet::after {
+  box-sizing: border-box;
+  border: none;
+  clip-path: none;
+  transform: none;
+  background-color: var(--on-bullet-color);
+}
+
+/* Level 1: Solid circle ● */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-1 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background-color: var(--on-bullet-color);
+  border: none;
+  clip-path: none;
+  transform: none;
+}
+
+/* Level 2: Hollow circle ○ */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-2 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: transparent;
+  border: 1.35px solid var(--on-bullet-color);
+  clip-path: none;
+  transform: none;
+}
+
+/* Level 3: Solid square ▪ */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-3 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 5px;
+  height: 5px;
+  border-radius: 0.5px;
+  background-color: var(--on-bullet-color);
+  border: none;
+  clip-path: none;
+  transform: none;
+}
+
+/* Level 4: Hollow square ▫ */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-4 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 5.8px;
+  height: 5.8px;
+  border-radius: 0.5px;
+  background-color: transparent;
+  border: 1.3px solid var(--on-bullet-color);
+  clip-path: none;
+  transform: none;
+}
+
+/* Level 5: Solid diamond ◆ */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-5 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 5.4px;
+  height: 5.4px;
+  border-radius: 0.5px;
+  background-color: var(--on-bullet-color);
+  border: none;
+  clip-path: none;
+  transform: rotate(45deg);
+}
+
+/* Level 6: Hollow diamond ◇ */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-6 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 5.8px;
+  height: 5.8px;
+  border-radius: 0.5px;
+  background-color: transparent;
+  border: 1.3px solid var(--on-bullet-color);
+  clip-path: none;
+  transform: rotate(45deg);
+}
+
+/* Level 7: Solid right triangle ▸ */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-7 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 7.5px;
+  height: 8px;
+  border-radius: 0;
+  background-color: var(--on-bullet-color);
+  border: none;
+  clip-path: polygon(18% 8%, 92% 50%, 18% 92%);
+  transform: none;
+}
+
+/* Level 8: Horizontal short dash – */
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-list-line-8 .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 7.5px;
+  height: 1.4px;
+  border-radius: 1px;
+  background-color: var(--on-bullet-color);
+  border: none;
+  clip-path: none;
+  transform: none;
+}
+
+/* Level 9+: Small solid diamond ◆ */
+.markdown-source-view.mod-cm6.is-live-preview :is(.HyperMD-list-line-9, .HyperMD-list-line-10, .HyperMD-list-line-11, .HyperMD-list-line-12) .cm-formatting-list-ul .list-bullet::after,
+.markdown-rendered :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul > li:not(.task-list-item) > .list-bullet::after {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 0.5px;
+  background-color: var(--on-bullet-color);
+  border: none;
+  clip-path: none;
+  transform: rotate(45deg);
+}
