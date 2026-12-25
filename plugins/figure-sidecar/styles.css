@@ -583,3 +583,264 @@
   padding: 0 8px;
   font-size: 12px;
 }
+
+/* ---------- Hover Editor 风格常驻可拖/可缩放悬浮图窗 ---------- */
+.fsc-float-win {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border));
+  background: var(--background-primary);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28), 0 0 0 1px color-mix(in srgb, var(--background-modifier-border) 50%, transparent);
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.fsc-float-win.is-rolled-up .fsc-float-tabs,
+.fsc-float-win.is-rolled-up .fsc-float-stage,
+.fsc-float-win.is-rolled-up .fsc-float-footer,
+.fsc-float-win.is-rolled-up .fsc-rz {
+  display: none !important;
+}
+
+@keyframes fsc-float-flash {
+  0% {
+    box-shadow: 0 0 0 3px var(--interactive-accent), 0 12px 36px rgba(0, 0, 0, 0.3);
+  }
+  100% {
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28), 0 0 0 1px color-mix(in srgb, var(--background-modifier-border) 50%, transparent);
+  }
+}
+
+.fsc-float-win.is-flash {
+  animation: fsc-float-flash 0.85s ease-out;
+}
+
+.fsc-float-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border-radius: 10px 10px 0 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  cursor: grab;
+  touch-action: none;
+}
+
+.fsc-float-win.is-rolled-up .fsc-float-header {
+  border-radius: 10px;
+  border-bottom: none;
+}
+
+.fsc-float-header.is-dragging {
+  cursor: grabbing;
+}
+
+.fsc-float-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fsc-float-btns {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.fsc-fb-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.fsc-fb-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.fsc-fb-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.fsc-fb-btn.is-close:hover {
+  background: color-mix(in srgb, var(--text-error, #e53935) 18%, transparent);
+  color: var(--text-error, #e53935);
+}
+
+.fsc-float-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary-alt, var(--background-secondary));
+}
+
+.fsc-float-tab {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.fsc-float-tab.is-active {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+}
+
+.fsc-float-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 8px;
+  background: var(--background-primary);
+  cursor: grab;
+  touch-action: none;
+}
+
+.fsc-float-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.fsc-float-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  transform-origin: center center;
+  transition: transform 0.08s ease-out;
+  will-change: transform;
+}
+
+.fsc-float-img.is-dragging {
+  transition: none;
+}
+
+.fsc-float-missing {
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+  padding: 16px;
+}
+
+.fsc-float-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 0 0 10px 10px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fsc-float-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fsc-float-foot-btn {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  box-shadow: none;
+}
+
+.fsc-float-foot-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+/* ---------- 8 方向缩放手柄 ---------- */
+.fsc-rz {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+
+.fsc-rz-n { top: -4px; left: 10px; right: 10px; height: 8px; cursor: ns-resize; }
+.fsc-rz-s { bottom: -4px; left: 10px; right: 10px; height: 8px; cursor: ns-resize; }
+.fsc-rz-e { right: -4px; top: 10px; bottom: 10px; width: 8px; cursor: ew-resize; }
+.fsc-rz-w { left: -4px; top: 10px; bottom: 10px; width: 8px; cursor: ew-resize; }
+
+.fsc-rz-ne { top: -4px; right: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+.fsc-rz-nw { top: -4px; left: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+.fsc-rz-sw { bottom: -4px; left: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+.fsc-rz-se {
+  bottom: -4px;
+  right: -4px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+
+.fsc-rz-se::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--text-faint);
+  border-bottom: 2px solid var(--text-faint);
+  border-bottom-right-radius: 2px;
+  opacity: 0.7;
+}
+
+.is-mobile .fsc-rz-e,
+.is-mobile .fsc-rz-w { width: 14px; }
+.is-mobile .fsc-rz-n,
+.is-mobile .fsc-rz-s { height: 14px; }
+.is-mobile .fsc-rz-ne,
+.is-mobile .fsc-rz-nw,
+.is-mobile .fsc-rz-sw,
+.is-mobile .fsc-rz-se { width: 22px; height: 22px; }
+.is-mobile .fsc-fb-btn { width: 30px; height: 26px; font-size: 16px; }
+.is-mobile .fsc-float-header { height: 36px; }

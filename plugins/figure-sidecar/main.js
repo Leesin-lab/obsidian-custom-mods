@@ -758,11 +758,13 @@ if (typeof window !== "undefined" && typeof require === "function") {
   const DEFAULT_SETTINGS = {
     enableInlineBadges: true,
     showFallbackBadges: false,
-    badgeClickAction: "sidecar", // "sidecar" | "hover" | "lightbox"
+    badgeClickAction: "float", // "float" | "sidecar" | "hover" | "lightbox"
     hoverPreviewOnBadge: true,
     followScroll: true,
     currentSectionOnly: false,
     hideInlineImagesWhenOpen: false,
+    floatWidth: 480,
+    floatHeight: 380,
   };
 
   function getHoverEditorPlugin(app) {
@@ -809,6 +811,441 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
     ignoreEvent() {
       return true;
+    }
+  }
+
+  // ---------- Hover Editor 风格常驻可拖/可缩放悬浮图窗 ----------
+  class FigureFloatWindow {
+    constructor(plugin, figures, startIndex, sourcePath, options = {}) {
+      this.plugin = plugin;
+      this.figures = figures;
+      this.index = Math.max(0, Math.min(startIndex, figures.length - 1));
+      this.sourcePath = sourcePath;
+      this.relatedItems = Array.isArray(options.relatedItems) && options.relatedItems.length > 1
+        ? options.relatedItems.slice()
+        : null;
+      this.winKey = this.computeKey(this.index);
+      this.rolledUp = false;
+      this.scale = 1;
+      this.tx = 0;
+      this.ty = 0;
+      this.panDragging = false;
+      this.left = 0;
+      this.top = 0;
+      this.width = 480;
+      this.height = 380;
+      this.mount(options.initialPos);
+    }
+
+    computeKey(idx) {
+      const fig = this.figures[idx];
+      return `${this.sourcePath || ""}::${fig ? fig.fileName : idx}`;
+    }
+
+    mount(initialPos) {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const maxW = Math.floor(vw * 0.96);
+      const maxH = Math.floor(vh * 0.92);
+      const defW = Math.max(280, Math.min(maxW, Number(this.plugin.settings.floatWidth) || 480));
+      const defH = Math.max(220, Math.min(maxH, Number(this.plugin.settings.floatHeight) || 380));
+      this.width = Math.min(defW, vw - 24);
+      this.height = Math.min(defH, vh - 40);
+
+      if (initialPos && typeof initialPos.left === "number" && typeof initialPos.top === "number") {
+        this.left = initialPos.left;
+        this.top = initialPos.top;
+      } else {
+        this.left = Math.max(16, vw - this.width - 32);
+        this.top = Math.max(48, 84);
+      }
+      this.clampPosition();
+
+      this.el = document.body.createDiv({ cls: "fsc-float-win" });
+      this.applyBox();
+      this.bringToFront();
+
+      this.el.addEventListener("pointerdown", () => this.bringToFront(), { passive: true });
+
+      // 标题栏（拖动移动 + 控制按钮）
+      this.headerEl = this.el.createDiv({ cls: "fsc-float-header" });
+      this.titleEl = this.headerEl.createDiv({ cls: "fsc-float-title" });
+      const btns = this.headerEl.createDiv({ cls: "fsc-float-btns" });
+
+      this.prevBtn = btns.createEl("button", { cls: "fsc-fb-btn", text: "‹", attr: { title: "上一张图" } });
+      this.nextBtn = btns.createEl("button", { cls: "fsc-fb-btn", text: "›", attr: { title: "下一张图" } });
+      this.rollBtn = btns.createEl("button", { cls: "fsc-fb-btn", text: "—", attr: { title: "卷起/展开" } });
+      this.jumpBtn = btns.createEl("button", { cls: "fsc-fb-btn", text: "↩", attr: { title: "定位到正文对应行" } });
+      this.closeBtn = btns.createEl("button", { cls: "fsc-fb-btn is-close", text: "×", attr: { title: "关闭" } });
+
+      this.prevBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.step(-1);
+      });
+      this.nextBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.step(1);
+      });
+      this.rollBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleRollUp();
+      });
+      this.jumpBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const fig = this.figures[this.index];
+        if (fig) this.plugin.jumpToLine(fig.primaryLine);
+      });
+      this.closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.close();
+      });
+
+      this.bindDragHeader();
+
+      // 同锚多图切换栏
+      this.tabsEl = this.el.createDiv({ cls: "fsc-float-tabs" });
+      this.renderRelatedTabs();
+
+      // 图片画布（支持滚轮缩放 + 拖动平移 + 双击缩放）
+      this.stageEl = this.el.createDiv({ cls: "fsc-float-stage" });
+      this.imgEl = this.stageEl.createEl("img", { cls: "fsc-float-img", attr: { draggable: "false" } });
+      this.missingEl = this.stageEl.createDiv({ cls: "fsc-float-missing" });
+      this.missingEl.style.display = "none";
+
+      this.stageEl.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.15 : 0.87;
+          this.zoomBy(factor);
+        },
+        { passive: false }
+      );
+
+      this.imgEl.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        if (this.scale > 1.2) this.resetTransform();
+        else {
+          this.scale = 2.2;
+          this.applyTransform();
+        }
+      });
+
+      this.stageEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        this.bringToFront();
+        this.panDragging = true;
+        this.panStartX = e.clientX;
+        this.panStartY = e.clientY;
+        this.panBaseTx = this.tx;
+        this.panBaseTy = this.ty;
+        this.stageEl.classList.add("is-dragging");
+        this.imgEl.classList.add("is-dragging");
+        try {
+          this.stageEl.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      });
+
+      this.stageEl.addEventListener("pointermove", (e) => {
+        if (!this.panDragging) return;
+        this.tx = this.panBaseTx + (e.clientX - this.panStartX);
+        this.ty = this.panBaseTy + (e.clientY - this.panStartY);
+        this.applyTransform();
+      });
+
+      const endPan = () => {
+        this.panDragging = false;
+        this.stageEl.classList.remove("is-dragging");
+        this.imgEl.classList.remove("is-dragging");
+      };
+      this.stageEl.addEventListener("pointerup", endPan);
+      this.stageEl.addEventListener("pointercancel", endPan);
+
+      // 极简底部状态条
+      this.footerEl = this.el.createDiv({ cls: "fsc-float-footer" });
+      this.countEl = this.footerEl.createSpan({ cls: "fsc-float-count" });
+      const footRight = this.footerEl.createDiv({ cls: "fsc-float-foot-right" });
+      this.zoomEl = footRight.createEl("button", { cls: "fsc-float-foot-btn", text: "100%", attr: { title: "点击恢复 100%" } });
+      this.resetSizeBtn = footRight.createEl("button", { cls: "fsc-float-foot-btn", text: "重置大小", attr: { title: "恢复默认窗口尺寸" } });
+
+      this.zoomEl.addEventListener("click", () => this.resetTransform());
+      this.resetSizeBtn.addEventListener("click", () => {
+        const vw2 = window.innerWidth || 1280;
+        const vh2 = window.innerHeight || 800;
+        this.width = Math.min(480, vw2 - 24);
+        this.height = Math.min(380, vh2 - 40);
+        this.clampPosition();
+        this.applyBox();
+        this.resetTransform();
+        this.plugin.settings.floatWidth = Math.round(this.width);
+        this.plugin.settings.floatHeight = Math.round(this.height);
+        void this.plugin.saveSettings();
+      });
+
+      // 8 方向缩放手柄
+      this.bindResizeHandles();
+
+      this.renderCurrent();
+    }
+
+    bindDragHeader() {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let baseL = 0;
+      let baseT = 0;
+
+      this.headerEl.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("button")) return;
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        this.bringToFront();
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        baseL = this.left;
+        baseT = this.top;
+        this.headerEl.classList.add("is-dragging");
+        try {
+          this.headerEl.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      });
+
+      this.headerEl.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        this.left = baseL + (e.clientX - startX);
+        this.top = baseT + (e.clientY - startY);
+        this.clampPosition();
+        this.applyBox();
+      });
+
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        this.headerEl.classList.remove("is-dragging");
+      };
+      this.headerEl.addEventListener("pointerup", endDrag);
+      this.headerEl.addEventListener("pointercancel", endDrag);
+
+      this.headerEl.addEventListener("dblclick", (e) => {
+        if (e.target.closest("button")) return;
+        this.toggleRollUp();
+      });
+    }
+
+    bindResizeHandles() {
+      const dirs = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+      for (const dir of dirs) {
+        const handle = this.el.createDiv({ cls: `fsc-rz fsc-rz-${dir}` });
+        let resizing = false;
+        let startX = 0;
+        let startY = 0;
+        let baseL = 0;
+        let baseT = 0;
+        let baseW = 0;
+        let baseH = 0;
+
+        handle.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (this.rolledUp) return;
+          this.bringToFront();
+          resizing = true;
+          startX = e.clientX;
+          startY = e.clientY;
+          baseL = this.left;
+          baseT = this.top;
+          baseW = this.width;
+          baseH = this.height;
+          try {
+            handle.setPointerCapture(e.pointerId);
+          } catch (_) {}
+        });
+
+        handle.addEventListener("pointermove", (e) => {
+          if (!resizing) return;
+          const dx = e.clientX - startX;
+          const dy = e.clientY - startY;
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 800;
+          const minW = 260;
+          const minH = 200;
+          const maxW = Math.floor(vw * 0.96);
+          const maxH = Math.floor(vh * 0.92);
+
+          let nextL = baseL;
+          let nextT = baseT;
+          let nextW = baseW;
+          let nextH = baseH;
+
+          if (dir.includes("e")) {
+            nextW = Math.max(minW, Math.min(maxW, baseW + dx));
+          }
+          if (dir.includes("s")) {
+            nextH = Math.max(minH, Math.min(maxH, baseH + dy));
+          }
+          if (dir.includes("w")) {
+            const proposed = baseW - dx;
+            nextW = Math.max(minW, Math.min(maxW, proposed));
+            nextL = baseL + (baseW - nextW);
+          }
+          if (dir.includes("n")) {
+            const proposed = baseH - dy;
+            nextH = Math.max(minH, Math.min(maxH, proposed));
+            nextT = baseT + (baseH - nextH);
+          }
+
+          this.left = nextL;
+          this.top = nextT;
+          this.width = nextW;
+          this.height = nextH;
+          this.clampPosition();
+          this.applyBox();
+        });
+
+        const endResize = () => {
+          if (!resizing) return;
+          resizing = false;
+          this.plugin.settings.floatWidth = Math.round(this.width);
+          this.plugin.settings.floatHeight = Math.round(this.height);
+          void this.plugin.saveSettings();
+        };
+        handle.addEventListener("pointerup", endResize);
+        handle.addEventListener("pointercancel", endResize);
+      }
+    }
+
+    clampPosition() {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const keepVisible = 80;
+      this.left = Math.max(keepVisible - this.width, Math.min(vw - keepVisible, this.left));
+      this.top = Math.max(8, Math.min(vh - 42, this.top));
+    }
+
+    applyBox() {
+      if (!this.el) return;
+      this.el.style.left = `${Math.round(this.left)}px`;
+      this.el.style.top = `${Math.round(this.top)}px`;
+      this.el.style.width = `${Math.round(this.width)}px`;
+      this.el.style.height = this.rolledUp ? "auto" : `${Math.round(this.height)}px`;
+    }
+
+    bringToFront() {
+      if (!this.el) return;
+      this.el.style.zIndex = String(++this.plugin._floatZIndex);
+    }
+
+    flash() {
+      if (!this.el) return;
+      this.el.classList.remove("is-flash");
+      void this.el.offsetWidth;
+      this.el.classList.add("is-flash");
+      window.setTimeout(() => this.el?.classList.remove("is-flash"), 900);
+    }
+
+    toggleRollUp(forceState) {
+      this.rolledUp = typeof forceState === "boolean" ? forceState : !this.rolledUp;
+      this.el.classList.toggle("is-rolled-up", this.rolledUp);
+      this.rollBtn.textContent = this.rolledUp ? "▢" : "—";
+      this.rollBtn.setAttribute("title", this.rolledUp ? "展开" : "卷起");
+      this.applyBox();
+    }
+
+    zoomBy(factor) {
+      this.scale = Math.max(0.5, Math.min(4.5, this.scale * factor));
+      this.applyTransform();
+    }
+
+    resetTransform() {
+      this.scale = 1;
+      this.tx = 0;
+      this.ty = 0;
+      this.applyTransform();
+    }
+
+    applyTransform() {
+      this.imgEl.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.scale})`;
+      if (this.zoomEl) {
+        this.zoomEl.textContent = `${Math.round(this.scale * 100)}%`;
+      }
+    }
+
+    renderRelatedTabs() {
+      this.tabsEl.empty();
+      if (!this.relatedItems || this.relatedItems.length <= 1) {
+        this.tabsEl.style.display = "none";
+        return;
+      }
+      this.tabsEl.style.display = "flex";
+      for (const item of this.relatedItems) {
+        const pill = this.tabsEl.createEl("button", {
+          cls: "fsc-float-tab" + (item.figIndex === this.index ? " is-active" : ""),
+          text: item.figLabel,
+          attr: { title: item.caption },
+        });
+        pill.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.switchToIndex(item.figIndex);
+        });
+      }
+    }
+
+    switchToIndex(nextIdx) {
+      if (nextIdx < 0 || nextIdx >= this.figures.length || nextIdx === this.index) return;
+      const oldKey = this.winKey;
+      const newKey = this.computeKey(nextIdx);
+      const conflict = this.plugin.floatWindows.get(newKey);
+      if (conflict && conflict !== this) {
+        conflict.bringToFront();
+        conflict.toggleRollUp(false);
+        conflict.flash();
+        return;
+      }
+      this.plugin.floatWindows.delete(oldKey);
+      this.index = nextIdx;
+      this.winKey = newKey;
+      this.plugin.floatWindows.set(newKey, this);
+      this.resetTransform();
+      this.renderRelatedTabs();
+      this.renderCurrent();
+    }
+
+    step(delta) {
+      const next = this.index + delta;
+      if (next < 0 || next >= this.figures.length) return;
+      this.switchToIndex(next);
+    }
+
+    renderCurrent() {
+      const fig = this.figures[this.index];
+      if (!fig) return;
+      this.titleEl.textContent = fig.caption;
+      this.titleEl.setAttribute("title", fig.caption);
+      const src = this.plugin.resolveImageUrl(fig.fileName, this.sourcePath);
+      if (src) {
+        this.imgEl.style.display = "block";
+        this.missingEl.style.display = "none";
+        this.imgEl.src = src;
+        this.imgEl.alt = fig.caption;
+      } else {
+        this.imgEl.style.display = "none";
+        this.missingEl.style.display = "block";
+        this.missingEl.textContent = `未找到图片：${fig.fileName}`;
+      }
+      this.countEl.textContent = `${this.index + 1} / ${this.figures.length}`;
+      this.prevBtn.disabled = this.index <= 0;
+      this.nextBtn.disabled = this.index >= this.figures.length - 1;
+      this.applyTransform();
+    }
+
+    close() {
+      if (this.plugin.floatWindows.get(this.winKey) === this) {
+        this.plugin.floatWindows.delete(this.winKey);
+      }
+      if (this.el) {
+        this.el.remove();
+        this.el = null;
+      }
     }
   }
 
@@ -1190,7 +1627,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
       const hoverBtn = actions.createEl("button", { cls: "fsc-act-btn", text: "浮窗" });
       hoverBtn.addEventListener("click", () => {
-        this.plugin.openInHoverEditor(fig, filePath);
+        this.plugin.openFloatWindow(allFigures, fig.index, filePath);
       });
 
       const jumpBtn = actions.createEl("button", { cls: "fsc-act-btn", text: "定位" });
@@ -1418,6 +1855,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
         .setDesc("按住 Alt/Option 点击或右键徽章可临时使用其他动作。")
         .addDropdown((d) =>
           d
+            .addOption("float", "常驻悬浮图窗（可拖动/改大小/手动关）")
             .addOption("sidecar", "右侧伴读图板高亮定位")
             .addOption("hover", "调用 Hover Editor 悬浮窗")
             .addOption("lightbox", "直接打开高清灯箱")
@@ -1479,6 +1917,9 @@ if (typeof window !== "undefined" && typeof require === "function") {
       this._hoverTipEl = null;
       this._hoverTimer = null;
       this.activeLightbox = null;
+      this.floatWindows = new Map(); // winKey -> FigureFloatWindow
+      this._floatZIndex = 70;
+      this._floatCascadeIdx = 0;
 
       this.registerView(VIEW_TYPE_FIGURE_SIDECAR, (leaf) => new FigureSidecarView(leaf, this));
 
@@ -1513,6 +1954,16 @@ if (typeof window !== "undefined" && typeof require === "function") {
           this.syncAllViewsToolbar();
           this.refreshAllInlineBadges();
           new Notice(this.settings.enableInlineBadges ? "已开启行内虚拟图徽章" : "已关闭行内虚拟图徽章");
+        },
+      });
+
+      this.addCommand({
+        id: "close-all-float-windows",
+        name: "伴读图板：关闭所有悬浮图窗",
+        callback: () => {
+          const cnt = this.floatWindows.size;
+          this.closeAllFloatWindows();
+          if (cnt > 0) new Notice(`已关闭 ${cnt} 个悬浮图窗`);
         },
       });
 
@@ -1591,6 +2042,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
         this._scrollRaf = 0;
       }
       this.hideHoverTip();
+      this.closeAllFloatWindows();
       if (this.activeLightbox) {
         this.activeLightbox.close();
       }
@@ -1829,12 +2281,57 @@ if (typeof window !== "undefined" && typeof require === "function") {
       this.activeLightbox = new FigureLightbox(this, figures, startIndex, sourcePath);
     }
 
+    openFloatWindow(figures, startIndex, sourcePath, anchorEl, relatedItems) {
+      this.hideHoverTip();
+      const fig = figures[startIndex];
+      if (!fig) return null;
+      const key = `${sourcePath || ""}::${fig.fileName}`;
+      const existing = this.floatWindows.get(key);
+      if (existing) {
+        existing.bringToFront();
+        if (existing.rolledUp) existing.toggleRollUp(false);
+        existing.flash();
+        return existing;
+      }
+
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const w = Math.min(Math.max(280, Number(this.settings.floatWidth) || 480), vw - 24);
+      const h = Math.min(Math.max(220, Number(this.settings.floatHeight) || 380), vh - 40);
+      const step = (this._floatCascadeIdx++ % 6) * 28;
+      let left = Math.max(16, vw - w - 32 - step);
+      let top = Math.max(48, 72 + step);
+      if (top + h > vh - 16) top = Math.max(40, vh - h - 24);
+
+      const win = new FigureFloatWindow(this, figures, startIndex, sourcePath, {
+        initialPos: { left, top },
+        relatedItems,
+      });
+      this.floatWindows.set(key, win);
+      return win;
+    }
+
+    closeAllFloatWindows() {
+      for (const win of Array.from(this.floatWindows.values())) {
+        win.close();
+      }
+      this.floatWindows.clear();
+    }
+
     openInHoverEditor(fig, sourcePath, anchorEl) {
       this.hideHoverTip();
       const he = getHoverEditorPlugin(this.app);
       if (he && typeof he.spawnPopover === "function") {
         try {
-          const leaf = he.spawnPopover(anchorEl || document.body, () => {});
+          const leaf = he.spawnPopover(anchorEl || document.body, () => {
+            try {
+              const pop = he.activePopovers?.find?.((p) => p?.hoverEl?.contains?.(leaf?.containerEl));
+              if (pop?.hoverEl) {
+                pop.hoverEl.dataset.hemUserPinned = "1";
+                if (typeof pop.togglePin === "function") pop.togglePin(true);
+              }
+            } catch (_) {}
+          });
           void leaf.openLinkText(fig.fileName, sourcePath || "", false);
           return;
         } catch (err) {
@@ -1843,12 +2340,14 @@ if (typeof window !== "undefined" && typeof require === "function") {
       }
       const entry = this.getCachedIndex(sourcePath);
       if (entry) {
-        this.openLightbox(entry.index.figures, fig.index, sourcePath);
+        this.openFloatWindow(entry.index.figures, fig.index, sourcePath, anchorEl);
       }
     }
 
     showHoverTip(anchorEl, fig, sourcePath) {
       if (Platform.isMobile || !this.settings.hoverPreviewOnBadge) return;
+      const key = `${sourcePath || ""}::${fig.fileName}`;
+      if (this.floatWindows.has(key)) return;
       this.hideHoverTip();
       this._hoverTimer = window.setTimeout(() => {
         const url = this.resolveImageUrl(fig.fileName, sourcePath);
@@ -1907,7 +2406,9 @@ if (typeof window !== "undefined" && typeof require === "function") {
         if (!entry) return;
         const fig = entry.index.figures[first.figIndex];
         if (!fig) return;
-        if (mode === "hover") {
+        if (mode === "float") {
+          this.openFloatWindow(entry.index.figures, fig.index, filePath, badge, items);
+        } else if (mode === "hover") {
           this.openInHoverEditor(fig, filePath, badge);
         } else if (mode === "lightbox") {
           this.openLightbox(entry.index.figures, fig.index, filePath);
@@ -1929,7 +2430,11 @@ if (typeof window !== "undefined" && typeof require === "function") {
         e.preventDefault();
         e.stopPropagation();
         this.hideHoverTip();
-        const mode = e.altKey ? (this.settings.badgeClickAction === "hover" ? "sidecar" : "hover") : this.settings.badgeClickAction;
+        const mode = e.altKey
+          ? this.settings.badgeClickAction === "float"
+            ? "sidecar"
+            : "float"
+          : this.settings.badgeClickAction;
         void handleAction(mode);
       });
 
@@ -1943,10 +2448,13 @@ if (typeof window !== "undefined" && typeof require === "function") {
         if (!fig) return;
         const menu = new Menu();
         menu.addItem((item) =>
+          item.setTitle("打开常驻悬浮图窗（可拖/调大小）").setIcon("popup-open").onClick(() => void handleAction("float"))
+        );
+        menu.addItem((item) =>
           item.setTitle("在右侧伴读图板定位").setIcon("images").onClick(() => void handleAction("sidecar"))
         );
         menu.addItem((item) =>
-          item.setTitle("在 Hover Editor 悬浮窗打开").setIcon("popup-open").onClick(() => void handleAction("hover"))
+          item.setTitle("在 Hover Editor 悬浮窗打开").setIcon("external-link").onClick(() => void handleAction("hover"))
         );
         menu.addItem((item) =>
           item.setTitle("全屏灯箱放大查看").setIcon("maximize").onClick(() => void handleAction("lightbox"))
