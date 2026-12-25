@@ -22,3 +22,8 @@
   color: var(--list-marker-color);
   white-space: pre;
 }
+
+/* 防止 lawlist ul_input 为空时写入 content: "" 吞掉表格内的原生无序项目符号 */
+.ggt-lp .ggt-content ul:not(.contains-task-list) > li:not(.task-list-item)::marker {
+  content: normal !important;
+}

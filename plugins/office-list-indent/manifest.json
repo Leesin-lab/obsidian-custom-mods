@@ -1,0 +1,9 @@
+{
+  "id": "office-list-indent",
+  "name": "Office List Indent",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Microsoft Word / OneNote style multi-level list indentation, sibling list-type matching on Tab/Shift+Tab/Backspace, and automatic ordered list renumbering.",
+  "author": "Local Custom",
+  "isDesktopOnly": false
+}
