@@ -6,7 +6,7 @@
   "left-sidebar-tabs-visibility@@hide-left-tab-bookmarks": true,
   "left-sidebar-tabs-visibility@@hide-left-tab-search": true,
   "left-sidebar-tabs-visibility@@hide-left-tab-easy-sync": false,
-  "minimal-advanced@@cursor": "crosshair",
+  "minimal-advanced@@cursor": "pointer",
   "left-sidebar-autohide-bars@@autohide-left-ribbon": true,
   "left-sidebar-tabs-visibility@@hide-left-tab-bar-all": false
 }

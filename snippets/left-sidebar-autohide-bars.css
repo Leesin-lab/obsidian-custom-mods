@@ -4,7 +4,7 @@ id: left-sidebar-autohide-bars
 settings:
   - id: disable-autohide-left-top-bar
     title: 关闭「左上角顶栏」自动隐藏
-    description: 开启后恢复左上角侧边栏标签栏常驻占位显示
+    description: 仅在关闭「左侧边栏整体自动收起」时生效；开启左侧边栏整体自动收起时，左上角顶栏默认随左侧边栏同步显示与隐藏
     type: class-toggle
     default: false
   - id: disable-autohide-left-bottom-bar
@@ -35,9 +35,9 @@ settings:
   overflow: hidden !important;
 }
 
-/* 1. 左上角侧边栏顶栏：脱离文档流不占高度，移至顶部边缘自动下滑浮现 */
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container,
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container {
+/* 1. 左上角侧边栏顶栏：仅在关闭「左侧边栏整体自动收起」时独立自动浮现；开启整体自动收起时随左侧边栏同步显示与隐藏 */
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container,
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container {
   position: absolute !important;
   top: 0 !important;
   left: 0 !important;
@@ -57,20 +57,20 @@ body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .m
     box-shadow 180ms ease !important;
 }
 
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:hover,
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:focus-within,
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:has(.has-active-menu),
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:hover,
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:focus-within,
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:has(.has-active-menu) {
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:hover,
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:focus-within,
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:has(.has-active-menu),
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:hover,
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:focus-within,
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:has(.has-active-menu) {
   transform: translateY(0) !important;
   opacity: 1 !important;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18) !important;
 }
 
 /* 收起态禁止内部按钮在盲区被误点，展开态恢复点击 */
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:not(:hover):not(:focus-within):not(:has(.has-active-menu)) > *,
-body:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:not(:hover):not(:focus-within):not(:has(.has-active-menu)) > * {
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:not(:hover):not(:focus-within):not(:has(.has-active-menu)) > *,
+body.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs:first-of-type > .workspace-tab-header-container:not(:hover):not(:focus-within):not(:has(.has-active-menu)) > * {
   pointer-events: none;
 }
 
