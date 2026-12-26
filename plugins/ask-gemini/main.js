@@ -6241,6 +6241,7 @@ return "OK"
     if (!allowCreate) return null;
 
     const prevActiveLeaf = this.app.workspace.activeLeaf || null;
+    const prevActiveEl = typeof document !== "undefined" ? document.activeElement : null;
     let anchorLeaf = null;
     if (prevActiveLeaf && prevActiveLeaf.getRoot && prevActiveLeaf.getRoot() === this.app.workspace.rootSplit) {
       anchorLeaf = prevActiveLeaf;
@@ -6257,7 +6258,22 @@ return "OK"
       if (el && el.clientHeight > el.clientWidth) direction = "horizontal";
     } catch (e) {}
 
-    const newLeaf = this.app.workspace.createLeafBySplit(anchorLeaf, direction);
+    const prevSuppress = Boolean(this.aiNotesSuppressReadClear);
+    this.aiNotesSuppressReadClear = true;
+    let newLeaf = null;
+    try {
+      newLeaf = this.app.workspace.createLeafBySplit(anchorLeaf, direction);
+    } finally {
+      if (prevActiveLeaf && prevActiveLeaf !== newLeaf && prevActiveLeaf.parent) {
+        try {
+          this.app.workspace.setActiveLeaf(prevActiveLeaf, { focus: false });
+        } catch (e) {}
+      }
+      if (prevActiveEl && prevActiveEl.isConnected && document.activeElement !== prevActiveEl && typeof prevActiveEl.focus === "function") {
+        try { prevActiveEl.focus({ preventScroll: true }); } catch (e) {}
+      }
+      this.aiNotesSuppressReadClear = prevSuppress;
+    }
     const group = newLeaf && newLeaf.parent;
     if (!group || group.type !== "tabs" || typeof group.id !== "string") {
       return null;
@@ -6267,13 +6283,21 @@ return "OK"
     await this.saveSettings();
     await this.writeVerticalTabsGroupTitle(group.id, groupName);
 
-    if (prevActiveLeaf && prevActiveLeaf !== newLeaf) {
-      try {
-        this.app.workspace.setActiveLeaf(prevActiveLeaf, { focus: false });
-      } catch (e) {}
-    }
-
     return { group, created: true, initialEmptyLeaf: newLeaf };
+  }
+
+  restoreGroupSelectedLeaf(group, leaf) {
+    if (!group || !leaf || leaf.parent !== group) return;
+    const children = Array.isArray(group.children) ? group.children : [];
+    const idx = children.indexOf(leaf);
+    if (idx < 0) return;
+    try {
+      if (typeof group.selectTab === "function") {
+        group.selectTab(leaf);
+      } else if (typeof group.selectTabIndex === "function") {
+        group.selectTabIndex(idx);
+      }
+    } catch (_e) {}
   }
 
   async openFilesIntoAiNotesGroup(files, { insertAtTop = false, focusGroup = false } = {}) {
@@ -6281,17 +6305,39 @@ return "OK"
     if (!validFiles.length) return { opened: 0, total: 0, group: null };
 
     const prevActiveLeaf = this.app.workspace.activeLeaf || null;
+    const prevActiveRootLeaf = this.app.workspace.getMostRecentLeaf?.(this.app.workspace.rootSplit) || null;
+    const prevActiveEl = typeof document !== "undefined" ? document.activeElement : null;
     const found = await this.findOrCreateAiNotesGroup({ allowCreate: true });
     if (!found || !found.group) return { opened: 0, total: 0, group: null };
 
     const { group, created } = found;
+    const initialChildren = Array.isArray(group.children) ? group.children : [];
+    let prevGroupActiveLeaf = null;
+    if (!created && initialChildren.length > 0) {
+      if (typeof group.currentTab === "number" && group.currentTab >= 0 && group.currentTab < initialChildren.length) {
+        prevGroupActiveLeaf = initialChildren[group.currentTab] || null;
+      } else if (prevActiveLeaf && prevActiveLeaf.parent === group) {
+        prevGroupActiveLeaf = prevActiveLeaf;
+      } else {
+        prevGroupActiveLeaf = initialChildren.reduce(
+          (best, l) => (((l && l.activeTime) || 0) > ((best && best.activeTime) || -1) ? l : best),
+          null
+        );
+      }
+    }
+
     let reusableEmptyLeaf = found.initialEmptyLeaf;
-    if (!reusableEmptyLeaf && Array.isArray(group.children) && group.children.length === 1 && this.isEmptyLeaf(group.children[0])) {
-      reusableEmptyLeaf = group.children[0];
+    if (
+      !reusableEmptyLeaf &&
+      initialChildren.length === 1 &&
+      this.isEmptyLeaf(initialChildren[0]) &&
+      (created || initialChildren[0] !== prevActiveLeaf)
+    ) {
+      reusableEmptyLeaf = initialChildren[0];
     }
 
     const existingPaths = new Set();
-    for (const leaf of Array.isArray(group.children) ? group.children : []) {
+    for (const leaf of initialChildren) {
       const fp = this.getLeafFilePath(leaf);
       if (fp) existingPaths.add(fp);
     }
@@ -6307,42 +6353,71 @@ return "OK"
     const ordered = insertAtTop ? toOpen.slice().reverse() : toOpen;
     let opened = 0;
     let firstOpenedLeaf = null;
+    const prevSuppress = Boolean(this.aiNotesSuppressReadClear);
+    if (!focusGroup) this.aiNotesSuppressReadClear = true;
 
-    for (const file of ordered) {
-      try {
-        let leaf = null;
-        if (reusableEmptyLeaf && reusableEmptyLeaf.parent === group) {
-          leaf = reusableEmptyLeaf;
-          reusableEmptyLeaf = null;
-        } else {
-          const insertIndex = insertAtTop ? 0 : (Array.isArray(group.children) ? group.children.length : 0);
-          leaf = this.app.workspace.createLeafInParent(group, insertIndex);
-        }
-        if (!leaf) continue;
-        await leaf.openFile(file, { active: false });
-        existingPaths.add(file.path);
-        opened++;
-        if (!firstOpenedLeaf) firstOpenedLeaf = leaf;
-      } catch (e) {
-        console.warn("[ask-gemini] openFilesIntoAiNotesGroup failed for", file.path, e);
-      }
-    }
-
-    if (created) {
-      await this.writeVerticalTabsGroupTitle(group.id, this.getAiNotesGroupName());
-    }
-
-    if (focusGroup) {
-      const targetLeaf = firstOpenedLeaf || (Array.isArray(group.children) && group.children[0]) || null;
-      if (targetLeaf) {
+    try {
+      for (const file of ordered) {
         try {
-          this.app.workspace.setActiveLeaf(targetLeaf, { focus: true });
-        } catch (e) {}
+          let leaf = null;
+          if (reusableEmptyLeaf && reusableEmptyLeaf.parent === group) {
+            leaf = reusableEmptyLeaf;
+            reusableEmptyLeaf = null;
+          } else {
+            const insertIndex = insertAtTop ? 0 : (Array.isArray(group.children) ? group.children.length : 0);
+            leaf = this.app.workspace.createLeafInParent(group, insertIndex);
+          }
+          if (!leaf) continue;
+          if (!focusGroup && prevGroupActiveLeaf && prevGroupActiveLeaf !== leaf) {
+            this.restoreGroupSelectedLeaf(group, prevGroupActiveLeaf);
+          }
+          try {
+            // 使用 setViewState({ active: false }) 静默挂入后台标签，避开 open-tab-settings 对新建空页的自动激活
+            await leaf.setViewState({ type: "markdown", state: { file: file.path }, active: false });
+          } catch (_vsErr) {
+            await leaf.openFile(file, { active: false });
+          }
+          if (!focusGroup && prevGroupActiveLeaf && prevGroupActiveLeaf !== leaf) {
+            this.restoreGroupSelectedLeaf(group, prevGroupActiveLeaf);
+          }
+          existingPaths.add(file.path);
+          opened++;
+          if (!firstOpenedLeaf) firstOpenedLeaf = leaf;
+        } catch (e) {
+          console.warn("[ask-gemini] openFilesIntoAiNotesGroup failed for", file.path, e);
+        }
       }
-    } else if (prevActiveLeaf && prevActiveLeaf.parent && prevActiveLeaf.parent !== group) {
-      try {
-        this.app.workspace.setActiveLeaf(prevActiveLeaf, { focus: false });
-      } catch (e) {}
+
+      if (created) {
+        await this.writeVerticalTabsGroupTitle(group.id, this.getAiNotesGroupName());
+      }
+
+      if (focusGroup) {
+        const targetLeaf = firstOpenedLeaf || (Array.isArray(group.children) && group.children[0]) || null;
+        if (targetLeaf) {
+          try {
+            this.app.workspace.setActiveLeaf(targetLeaf, { focus: true });
+          } catch (e) {}
+        }
+      } else {
+        // 无论当前活动标签是否在 AI Notes 分组内，都恢复分组内原选中的标签与原活动标签，绝不自动跳转
+        if (prevGroupActiveLeaf) {
+          this.restoreGroupSelectedLeaf(group, prevGroupActiveLeaf);
+        }
+        const restoreLeaf = (prevActiveLeaf && prevActiveLeaf.parent)
+          ? prevActiveLeaf
+          : (prevActiveRootLeaf && prevActiveRootLeaf.parent ? prevActiveRootLeaf : null);
+        if (restoreLeaf && this.app.workspace.activeLeaf !== restoreLeaf) {
+          try {
+            this.app.workspace.setActiveLeaf(restoreLeaf, { focus: false });
+          } catch (e) {}
+        }
+        if (prevActiveEl && prevActiveEl.isConnected && document.activeElement !== prevActiveEl && typeof prevActiveEl.focus === "function") {
+          try { prevActiveEl.focus({ preventScroll: true }); } catch (e) {}
+        }
+      }
+    } finally {
+      this.aiNotesSuppressReadClear = prevSuppress;
     }
 
     return { opened, total: existingPaths.size, group };
@@ -7096,7 +7171,7 @@ return "OK"
       );
       this.registerEvent(
         this.app.workspace.on("file-open", (file) => {
-          if (file && this.isAiNotesMarkdownFile(file) && this.isFileCurrentlyViewedInRoot(file.path)) {
+          if (!this.aiNotesSuppressReadClear && file && this.isAiNotesMarkdownFile(file) && this.isFileCurrentlyViewedInRoot(file.path)) {
             this.markAiNoteRead(file.path);
           }
           this.scheduleAiNotesStatusRender();
@@ -7105,7 +7180,7 @@ return "OK"
       this.registerEvent(
         this.app.workspace.on("active-leaf-change", (leaf) => {
           const fp = this.getLeafFilePath(leaf);
-          if (fp && this.isFileCurrentlyViewedInRoot(fp)) {
+          if (!this.aiNotesSuppressReadClear && fp && this.isFileCurrentlyViewedInRoot(fp)) {
             this.markAiNoteRead(fp);
           }
           this.scheduleAiNotesStatusRender();
