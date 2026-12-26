@@ -1673,13 +1673,15 @@ return "OK_KEYS"
     t = t.replace(/^(?:Google\s+Gemini|ChatGPT)\s*[-–—|]?\s*/i, "").trim();
     const genericRe = /^(Gemini|Google Gemini|ChatGPT|New chat|新对话)$/i;
     const chatIdRe = /\/(?:app|gem\/[^/]+|g\/[^/]+\/c|c)\/([a-zA-Z0-9_-]+)/;
+    const isTempId = (id) => /^(?:local|temp|draft|new)(?:[-_]|$)/i.test(String(id || ""));
     if (!t || genericRe.test(t)) {
       if (fallback && !genericRe.test(fallback)) {
         const m = urlStr.match(chatIdRe);
-        if (m) return fallback;
+        if (m && !isTempId(m[1])) return fallback;
       }
       const m = urlStr.match(chatIdRe);
-      return m ? `${isGPT ? "GPT" : "对话"} ${m[1].slice(0, 6)}` : (isGPT ? "ChatGPT" : "新对话");
+      if (m && !isTempId(m[1])) return `${isGPT ? "GPT" : "对话"} ${m[1].slice(0, 6)}`;
+      return isGPT ? "ChatGPT" : "新对话";
     }
     return t;
   }
@@ -3420,28 +3422,35 @@ return "OK"
           return { ok: false, skip: "not_supported" };
         }
         const service = isChatGPT ? "chatgpt" : "gemini";
+        function isRealChatId(id, rawUrl) {
+          if (!id || !/^[A-Za-z0-9_-]{4,128}$/.test(id)) return false;
+          // 拦截 ChatGPT 刚发送前 ~1s 的本地占位 URL（如 /c/local-chatgpt%3A<uuid>）
+          if (/^(?:local|temp|draft|new)(?:[-_]|$)/i.test(id)) return false;
+          if (rawUrl && /\/c\/(?:local|temp|draft|new)[-_:%]/i.test(rawUrl)) return false;
+          return true;
+        }
         function getChatId() {
           const p = location.pathname || "";
           if (isChatGPT) {
-            const m = p.match(/\/c\/([A-Za-z0-9_-]+)/) || p.match(/\/(?:chat|share|s)\/([A-Za-z0-9_-]+)/);
-            if (m) return m[1];
+            const m = p.match(/\/c\/([A-Za-z0-9_-]+)(?=$|\/|\?|#)/) || p.match(/\/(?:chat|share|s)\/([A-Za-z0-9_-]+)(?=$|\/|\?|#)/);
+            if (m && isRealChatId(m[1], p)) return m[1];
             try {
               const sp = new URLSearchParams(location.search || "");
               const qid = sp.get("conversationId") || sp.get("chatId") || sp.get("c");
-              if (qid && /^[A-Za-z0-9_-]{4,128}$/.test(qid)) return qid;
+              if (qid && isRealChatId(qid, "")) return qid;
             } catch (_e) {}
             const canon = document.querySelector('link[rel="canonical"]');
             const chref = canon ? String(canon.getAttribute("href") || "") : "";
-            const cm = chref.match(/\/c\/([A-Za-z0-9_-]+)/);
-            if (cm) return cm[1];
+            const cm = chref.match(/\/c\/([A-Za-z0-9_-]+)(?=$|\/|\?|#)/);
+            if (cm && isRealChatId(cm[1], chref)) return cm[1];
             const navCur = document.querySelector('nav a[aria-current="page"][href*="/c/"], aside a[aria-current="page"][href*="/c/"]');
             const nhref = navCur ? String(navCur.getAttribute("href") || "") : "";
-            const nm = nhref.match(/\/c\/([A-Za-z0-9_-]+)/);
-            if (nm) return nm[1];
+            const nm = nhref.match(/\/c\/([A-Za-z0-9_-]+)(?=$|\/|\?|#)/);
+            if (nm && isRealChatId(nm[1], nhref)) return nm[1];
             return "";
           }
           const m = p.match(/\/(?:app|gem\/[^/]+)\/([A-Za-z0-9_-]+)/);
-          return m ? m[1] : "";
+          return (m && isRealChatId(m[1], p)) ? m[1] : "";
         }
         const chatId = getChatId();
 
@@ -5576,6 +5585,9 @@ return "OK"
 
     const chatId = String(payload.chat_id || payload.chatId || "").trim();
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(chatId)) return { ok: false, error: "invalid chat_id" };
+    if (/^(?:local|temp|draft|new)(?:[-_]|$)/i.test(chatId) || /\/c\/(?:local|temp|draft|new)[-_:%]/i.test(rawUrl)) {
+      return { ok: true, created: false, appended: 0, skipped: true, reason: "temp_chat_id", path: null, title: "" };
+    }
     const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
     const messages = [];
     for (const m of rawMessages) {
