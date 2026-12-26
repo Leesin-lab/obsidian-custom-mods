@@ -332,17 +332,22 @@ function parseDocumentFigures(markdownText) {
   return { lines, skipSet, figures, galleries };
 }
 
-function extractTitlePhrases(title) {
+function extractRawTitleParts(title) {
   const cleaned = stripTrailingGeneric(title);
-  const rawParts = cleaned
+  return cleaned
     .split(/(?:与|和|及|或|、|·|——|—|\/|（|）|\(|\)|，|,|；|;|\s+vs\.?\s+|加(?=.{2,}))/i)
     .map((p) => stripTrailingGeneric(p.trim()))
     .filter(Boolean);
+}
+
+function extractTitlePhrases(title) {
+  const cleaned = stripTrailingGeneric(title);
+  const rawParts = extractRawTitleParts(title);
 
   const candidates = [];
   const seen = new Set();
 
-  const add = (p, weight) => {
+  const add = (p, weight, partIndex = -1) => {
     const t = p.trim();
     if (!t || seen.has(t)) return;
     if (STOP_PHRASES.has(t)) return;
@@ -351,44 +356,61 @@ function extractTitlePhrases(title) {
     // 排除纯数字或单字母加"度"
     if (/^\d+(?:\.\d+)?(?:度|mm|cm|°|%)?$/i.test(t)) return;
     seen.add(t);
-    candidates.push({ phrase: t, weight });
+    candidates.push({ phrase: t, weight, partIndex });
   };
 
   // 提取英文专名/缩写（如 Haas / Hyrax / Herbst / PNAM / CBCT / Spee / Hawley）
   const enTokens = cleaned.match(/[A-Za-z][A-Za-z0-9\-]{2,}/g) || [];
   for (const tok of enTokens) {
     if (!/^(?:angle|type|class|and|the|for)$/i.test(tok)) {
-      add(tok, 0.85);
+      add(tok, 0.85, -1);
     }
   }
 
   // 提取“XX曲 / XX簧 / XX弓 / XX钉 / XX板”核心器械短语
   const toolMatches = cleaned.match(/[A-Za-z\u4e00-\u9fa5]{1,3}(?:形曲|曲簧|唇弓|舌弓|辅弓|扩弓簧|推簧|卡环|导板|支抗)/g) || [];
   for (const tm of toolMatches) {
-    add(tm, 0.82);
+    add(tm, 0.82, -1);
   }
 
   if (rawParts.length === 1) {
-    add(cleaned, 1.0);
+    add(cleaned, 1.0, 0);
   }
-  for (const part of rawParts) {
-    add(part, rawParts.length > 1 ? 0.95 : 0.9);
+  rawParts.forEach((part, pIdx) => {
+    add(part, rawParts.length > 1 ? 0.95 : 0.9, pIdx);
+    // 剥离“牙的 / 牙齿的 / 牙弓的 / 正常𬌗(的)”等修饰前缀（如 牙的冠角 -> 冠角、正常𬌗磨牙 -> 磨牙）
+    const noPossessive = part.replace(/^(?:牙的|牙齿的|牙弓的|正常𬌗的?|正常合的?)/, "").trim();
+    if (noPossessive !== part && noPossessive.length >= 2) {
+      add(noPossessive, /^牙(?:齿|弓)?的/.test(part) ? 0.78 : 0.74, pIdx);
+    }
     // 若较长短语包含英文名+中文或"上颌XX"，再补一个去前缀变体
-    const noPrefix = part.replace(/^(?:各类|各种|上颌|下颌|双侧|单侧|前牙|后牙|传统|标准|改良|正常|异常|严重|轻度|重度|成年人|儿童|乳牙|恒牙|利用|戴用|患者)/, "").trim();
-    if (noPrefix !== part && noPrefix.length >= 2) {
-      add(noPrefix, 0.72);
+    const noPrefix = noPossessive.replace(/^(?:各类|各种|上颌|下颌|双侧|单侧|前牙|后牙|传统|标准|改良|正常|异常|严重|轻度|重度|成年人|儿童|乳牙|恒牙|利用|戴用|患者)/, "").trim();
+    if (noPrefix !== noPossessive && noPrefix.length >= 2) {
+      add(noPrefix, 0.72, pIdx);
     }
-    const noSuffix = part.replace(/(?:矫治器|保持器|扩弓器|牵引器|固定器|装置|技术|方法|现象|习惯|关系|症状|异常|综合征|畸形|曲|簧|弓|钉|板|垫|带环|托槽|颊管|卡环)$/i, (m) => {
-      return part.length - m.length >= 2 ? "" : m;
+    const noSuffix = noPossessive.replace(/(?:矫治器|保持器|扩弓器|牵引器|固定器|装置|技术|方法|现象|习惯|关系|症状|异常|综合征|畸形|曲|簧|弓|钉|板|垫|带环|托槽|颊管|卡环)$/i, (m) => {
+      return noPossessive.length - m.length >= 2 ? "" : m;
     }).trim();
-    if (noSuffix !== part && noSuffix.length >= 2 && !STOP_PHRASES.has(noSuffix)) {
-      add(noSuffix, 0.6);
+    if (noSuffix !== noPossessive && noSuffix.length >= 2 && !STOP_PHRASES.has(noSuffix)) {
+      add(noSuffix, 0.6, pIdx);
     }
-  }
+  });
 
   // 若整体长度适中，优先匹配更具体的长短语
   candidates.sort((a, b) => b.weight - a.weight || b.phrase.length - a.phrase.length);
   return candidates;
+}
+
+function getLineIndentLevel(lineText) {
+  const m = String(lineText || "").match(/^([ \t]*)/);
+  if (!m || !m[1]) return 0;
+  let tabs = 0;
+  let spaces = 0;
+  for (const ch of m[1]) {
+    if (ch === "\t") tabs++;
+    else spaces++;
+  }
+  return tabs + Math.floor(spaces / 4);
 }
 
 function extractLineLead(lineText) {
@@ -398,17 +420,17 @@ function extractLineLead(lineText) {
   const rest = lineText.slice(prefixLen);
   if (!rest.trim()) return null;
 
-  // 截取到首个冒号 / 括号 / 逗号（仅限前 32 字内）
+  // 仅以冒号或冒号前括号作为结构性导语，不再把普通逗号从句误判为导语
   let endRel = -1;
   const colonIdx = rest.search(/[：:]/);
   const parenIdx = rest.search(/[（(]/);
-  const commaIdx = rest.search(/[，,]/);
-  if (parenIdx >= 2 && parenIdx <= 26 && (colonIdx === -1 || parenIdx < colonIdx)) {
+  const hasColonLead = colonIdx > 0 && colonIdx <= 32;
+  if (hasColonLead && parenIdx >= 2 && parenIdx < colonIdx && parenIdx <= 26) {
     endRel = parenIdx;
-  } else if (colonIdx > 0 && colonIdx <= 32) {
+  } else if (hasColonLead) {
     endRel = colonIdx;
-  } else if (commaIdx >= 2 && commaIdx <= 18) {
-    endRel = commaIdx;
+  } else if (parenIdx >= 2 && parenIdx <= 26) {
+    endRel = parenIdx;
   }
   if (endRel < 2) return null;
 
@@ -436,11 +458,12 @@ function extractLineLead(lineText) {
     coreLead: coreLead.length >= 2 ? coreLead : rawLead,
     chStart: rawPos,
     chEnd: rawPos + rawLead.length,
-    isColonLead: colonIdx > 0 && colonIdx <= 32,
+    isColonLead: hasColonLead,
+    colonEnd: hasColonLead ? prefixLen + colonIdx : rawPos + rawLead.length,
   };
 }
 
-function buildFlexibleRegex(phrase) {
+function buildFlexibleRegex(phrase, flags = "i") {
   const escaped = phrase
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\s+/g, "\\s*")
@@ -448,34 +471,63 @@ function buildFlexibleRegex(phrase) {
   // 允许中英文/数字/罗马数字之间出现可选空白
   const flex = escaped.replace(/([\u4e00-\u9fa5\u2c317])([A-Za-z0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])/g, "$1\\s*$2")
     .replace(/([A-Za-z0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])([\u4e00-\u9fa5\u2c317])/g, "$1\\s*$2");
-  return new RegExp(flex, "i");
+  return new RegExp(flex, flags);
 }
 
-function safeFindPhraseInLine(lineText, phrase) {
-  if (!lineText || !phrase) return null;
-  const re = buildFlexibleRegex(phrase);
-  const m = re.exec(lineText);
-  if (!m) return null;
-  const idx = m.index;
-  const matchLen = m[0].length;
-
+function isValidMatchAt(lineText, phrase, idx, matchLen) {
   // 避免命中在 HTML 标签、wikilink 目标文件名或 Markdown 链接内部
   const before = lineText.slice(0, idx);
   const openBracket = before.lastIndexOf("[[");
   const closeBracket = before.lastIndexOf("]]");
-  if (openBracket > closeBracket) return null;
+  if (openBracket > closeBracket) return false;
   const openTag = before.lastIndexOf("<");
   const closeTag = before.lastIndexOf(">");
-  if (openTag > closeTag) return null;
+  if (openTag > closeTag) return false;
 
   // 英文单词边界保护（避免 "arc" 命中 "arch"）
   if (/^[A-Za-z0-9]+$/.test(phrase)) {
     const prev = idx > 0 ? lineText[idx - 1] : " ";
     const next = idx + matchLen < lineText.length ? lineText[idx + matchLen] : " ";
-    if (/[A-Za-z0-9]/.test(prev) || /[A-Za-z0-9]/.test(next)) return null;
+    if (/[A-Za-z0-9]/.test(prev) || /[A-Za-z0-9]/.test(next)) return false;
   }
+  return true;
+}
 
-  return { start: idx, end: idx + matchLen, matchedText: m[0] };
+function safeFindPhraseInLine(lineText, phrase) {
+  if (!lineText || !phrase) return null;
+  const re = buildFlexibleRegex(phrase, "gi");
+  let m;
+  while ((m = re.exec(lineText)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    if (isValidMatchAt(lineText, phrase, m.index, m[0].length)) {
+      return { start: m.index, end: m.index + m[0].length, matchedText: m[0] };
+    }
+  }
+  return null;
+}
+
+function safeCountPhraseInLine(lineText, phrase, maxCount = 4) {
+  if (!lineText || !phrase) return null;
+  const re = buildFlexibleRegex(phrase, "gi");
+  let first = null;
+  let count = 0;
+  let m;
+  while ((m = re.exec(lineText)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    if (!isValidMatchAt(lineText, phrase, m.index, m[0].length)) continue;
+    if (!first) {
+      first = { start: m.index, end: m.index + m[0].length, matchedText: m[0] };
+    }
+    count++;
+    if (count >= maxCount) break;
+  }
+  return first ? { first, count } : null;
 }
 
 function bindFiguresToLines(markdownText, parsed) {
@@ -545,43 +597,95 @@ function bindFiguresToLines(markdownText, parsed) {
       }
     }
 
-    // Priority 2: 正向图题短语匹配（支持复合图最多 2 个不同锚点）
+    // Priority 2: 排版无关的整行多概念语义覆盖 + 语境 bigram 评分
     const titlePhrases = extractTitlePhrases(fig.title);
+    const rawParts = extractRawTitleParts(fig.title);
+    const cleanTitle = stripTrailingGeneric(fig.title);
     const bodyLines = candidateLines.filter((cl) => !cl.isHeading);
     const searchPool = bodyLines.length > 0 ? bodyLines : candidateLines;
 
-    const hits = [];
-    for (const tp of titlePhrases) {
-      let best = null;
-      for (const cl of searchPool) {
-        const hitPos = safeFindPhraseInLine(cl.text, tp.phrase);
-        if (!hitPos) continue;
-        // 优先条目开头 / 冒号前 / 更靠近前面
-        const inLead = hitPos.start <= 42 ? 1 : 0;
-        const leadObj = extractLineLead(cl.text);
-        const insideLead = leadObj && hitPos.start >= leadObj.chStart && hitPos.start < leadObj.chEnd ? 1 : 0;
-        const score = tp.weight * 10 + insideLead * 6 + inLead * 3 + Math.min(tp.phrase.length, 10) * 0.4 - (cl.isHeading ? 2 : 0);
-        if (!best || score > best.score) {
-          best = {
-            line: cl.line,
-            chStart: hitPos.start,
-            chEnd: hitPos.end,
-            matchedText: hitPos.matchedText,
-            isHeading: cl.isHeading,
-            score,
-            phrase: tp.phrase,
-          };
-        }
-      }
-      if (best) {
-        // 去重：避免与已有命中在同一行重叠或同义子串重复
-        const dup = hits.some(
-          (h) =>
-            (h.line === best.line && Math.max(h.chStart, best.chStart) < Math.min(h.chEnd, best.chEnd)) ||
-            h.phrase.includes(best.phrase) ||
-            best.phrase.includes(h.phrase)
+    const lineCandidates = [];
+    for (const cl of searchPool) {
+      const matchedOnLine = [];
+      for (const tp of titlePhrases) {
+        const res = safeCountPhraseInLine(cl.text, tp.phrase, 4);
+        if (!res) continue;
+        // 避免同义子串或同位置重叠短语重复计分
+        const dup = matchedOnLine.some(
+          (m) =>
+            Math.max(m.first.start, res.first.start) < Math.min(m.first.end, res.first.end) ||
+            m.phrase.includes(tp.phrase) ||
+            tp.phrase.includes(m.phrase)
         );
-        if (!dup) hits.push(best);
+        if (dup) continue;
+        matchedOnLine.push({
+          phrase: tp.phrase,
+          weight: tp.weight,
+          partIndex: tp.partIndex,
+          first: res.first,
+          count: res.count,
+          baseScore: tp.weight * 10 + Math.min(tp.phrase.length, 10) * 0.45,
+        });
+      }
+      if (matchedOnLine.length === 0) continue;
+
+      matchedOnLine.sort((a, b) => b.baseScore - a.baseScore || a.first.start - b.first.start);
+      const bestMatch = matchedOnLine[0];
+      const distinctCount = matchedOnLine.length;
+      const multiTermBonus = (distinctCount - 1) * 4.8;
+      const contextOverlap = bigramOverlap(cleanTitle, cl.text) * 6.0;
+      const leadObj = extractLineLead(cl.text);
+      const inColonLead =
+        Boolean(leadObj && leadObj.isColonLead) &&
+        matchedOnLine.some(
+          (m) =>
+            (m.first.start >= leadObj.chStart && m.first.start < leadObj.chEnd) ||
+            m.first.start < leadObj.colonEnd
+        );
+      const leadBonus = inColonLead ? 2.5 : 0;
+      const totalOcc = matchedOnLine.reduce((sum, m) => sum + m.count, 0);
+      const freqBonus = Math.min(Math.max(0, totalOcc - 1), 3) * 0.8;
+      const headingPenalty = cl.isHeading ? -2.0 : 0;
+      const tablePenalty = /^\s*\|/.test(cl.text) ? -2.5 : 0;
+      const indentPenalty = -getLineIndentLevel(cl.text) * 0.45;
+      const score =
+        bestMatch.baseScore +
+        multiTermBonus +
+        contextOverlap +
+        leadBonus +
+        freqBonus +
+        headingPenalty +
+        tablePenalty +
+        indentPenalty;
+
+      lineCandidates.push({
+        line: cl.line,
+        chStart: bestMatch.first.start,
+        chEnd: bestMatch.first.end,
+        matchedText: bestMatch.first.matchedText,
+        isHeading: cl.isHeading,
+        score,
+        matchedParts: new Set(matchedOnLine.filter((m) => m.partIndex >= 0).map((m) => m.partIndex)),
+        matchedOnLine,
+      });
+    }
+
+    const hits = [];
+    if (lineCandidates.length > 0) {
+      lineCandidates.sort((a, b) => b.score - a.score || a.line - b.line);
+      const primary = lineCandidates[0];
+      hits.push(primary);
+      // 仅当多主题复合图（A与B/A、B）且另一独立高权重主题未在主行出现时，追加第 2 个锚点
+      if (rawParts.length >= 2) {
+        const secondary = lineCandidates.find(
+          (c) =>
+            c.line !== primary.line &&
+            c.score >= 8.5 &&
+            c.matchedOnLine.some(
+              (m) => m.partIndex >= 0 && m.weight >= 0.9 && !primary.matchedParts.has(m.partIndex)
+            )
+        );
+        if (secondary) hits.push(secondary);
       }
     }
 
@@ -751,12 +855,14 @@ if (typeof window !== "undefined" && typeof require === "function") {
     setIcon,
   } = require("obsidian");
   const { ViewPlugin, Decoration, WidgetType } = require("@codemirror/view");
-  const { RangeSetBuilder } = require("@codemirror/state");
+  const { RangeSetBuilder, StateEffect } = require("@codemirror/state");
 
   const VIEW_TYPE_FIGURE_SIDECAR = "figure-sidecar-view";
+  const fscForceRebuildEffect = StateEffect.define();
 
   const DEFAULT_SETTINGS = {
     enableInlineBadges: true,
+    badgePosition: "line-end", // "line-end" | "heading" | "inline"
     showFallbackBadges: false,
     badgeClickAction: "float", // "float" | "sidecar" | "hover" | "lightbox"
     hoverPreviewOnBadge: true,
@@ -807,6 +913,36 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
     toDOM() {
       return this.plugin.createBadgeElement(this.filePath, this.items, this.isActive);
+    }
+
+    ignoreEvent() {
+      return true;
+    }
+  }
+
+  // ---------- CM6 行尾 / 小节标题尾聚合徽章组 Widget ----------
+  class FigureBadgeGroupWidget extends WidgetType {
+    constructor(plugin, filePath, items, isHeadingBar = false) {
+      super();
+      this.plugin = plugin;
+      this.filePath = filePath;
+      this.items = items;
+      this.isHeadingBar = Boolean(isHeadingBar);
+      this._key =
+        items.map((x) => `${x.figIndex}:${x.isFallback ? "f" : "p"}`).join(",") +
+        (this.isHeadingBar ? ":H" : ":L");
+    }
+
+    eq(other) {
+      return (
+        other instanceof FigureBadgeGroupWidget &&
+        other._key === this._key &&
+        other.filePath === this.filePath
+      );
+    }
+
+    toDOM() {
+      return this.plugin.createBadgeGroupElement(this.filePath, this.items, this.isHeadingBar);
     }
 
     ignoreEvent() {
@@ -1829,7 +1965,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
       new Setting(containerEl)
         .setName("启用正文行内虚拟图徽章")
-        .setDesc("零修改 Markdown：仅在渲染层给匹配到的术语/条目后贴上 [图X-Y-Z] 小胶囊，绝不污染双链或触发 fakelink 冲突。")
+        .setDesc("零修改 Markdown：仅在渲染层展示 [图X-Y-Z] 虚拟图徽章，绝不污染双链或触发 fakelink 冲突。")
         .addToggle((t) =>
           t.setValue(this.plugin.settings.enableInlineBadges).onChange(async (v) => {
             this.plugin.settings.enableInlineBadges = v;
@@ -1837,6 +1973,22 @@ if (typeof window !== "undefined" && typeof require === "function") {
             this.plugin.refreshAllInlineBadges();
             this.plugin.syncAllViewsToolbar();
           })
+        );
+
+      new Setting(containerEl)
+        .setName("正文图徽章显示位置")
+        .setDesc("推荐使用「行尾聚合」，把图徽章放在句末之后，不打断句中阅读且编辑重排不乱跳；「仅小节标题尾汇总」可让正文完全零干扰。")
+        .addDropdown((d) =>
+          d
+            .addOption("line-end", "行尾聚合（推荐，不打断句中阅读）")
+            .addOption("heading", "仅小节标题尾汇总（正文零徽章）")
+            .addOption("inline", "词后行内（旧版模式）")
+            .setValue(this.plugin.settings.badgePosition || "line-end")
+            .onChange(async (v) => {
+              this.plugin.settings.badgePosition = v;
+              await this.plugin.saveSettings();
+              this.plugin.refreshAllInlineBadges();
+            })
         );
 
       new Setting(containerEl)
@@ -2001,11 +2153,12 @@ if (typeof window !== "undefined" && typeof require === "function") {
           if (!file) return;
           if (this._editDebounce) window.clearTimeout(this._editDebounce);
           this._editDebounce = window.setTimeout(() => {
+            this._editDebounce = null;
             const text = editor.getValue();
             this.setCachedIndex(file.path, text);
             this.refreshAllSidecarViews(true);
             this.refreshAllInlineBadges();
-          }, 420);
+          }, 550);
         })
       );
 
@@ -2385,8 +2538,18 @@ if (typeof window !== "undefined" && typeof require === "function") {
       }
     }
 
-    createBadgeElement(filePath, items, isActive) {
+    createBadgeGroupElement(filePath, items, isHeadingBar = false) {
+      const wrap = document.createElement("span");
+      wrap.className = "fsc-line-end-badges" + (isHeadingBar ? " is-heading-bar" : "");
+      for (const item of items) {
+        wrap.appendChild(this.createBadgeElement(filePath, [item], false, items));
+      }
+      return wrap;
+    }
+
+    createBadgeElement(filePath, items, isActive, siblingItems = null) {
       const first = items[0];
+      const relatedItems = Array.isArray(siblingItems) && siblingItems.length > 0 ? siblingItems : items;
       const badge = document.createElement("span");
       badge.className = "fsc-inline-badge" + (first.isFallback ? " is-fallback" : "") + (isActive ? " is-active" : "");
       badge.setAttribute("role", "button");
@@ -2407,7 +2570,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
         const fig = entry.index.figures[first.figIndex];
         if (!fig) return;
         if (mode === "float") {
-          this.openFloatWindow(entry.index.figures, fig.index, filePath, badge, items);
+          this.openFloatWindow(entry.index.figures, fig.index, filePath, badge, relatedItems);
         } else if (mode === "hover") {
           this.openInHoverEditor(fig, filePath, badge);
         } else if (mode === "lightbox") {
@@ -2483,8 +2646,8 @@ if (typeof window !== "undefined" && typeof require === "function") {
         const mv = leaf.view;
         if (!(mv instanceof MarkdownView)) return;
         if (mv.editor?.cm) {
-          // 触发 CM6 重绘
-          mv.editor.cm.dispatch({});
+          // 通过显式 StateEffect 触发 CM6 重建，避免与光标/选区事务混淆
+          mv.editor.cm.dispatch({ effects: fscForceRebuildEffect.of(null) });
         }
         if (mv.previewMode?.rerender) {
           mv.previewMode.rerender(true);
@@ -2497,17 +2660,31 @@ if (typeof window !== "undefined" && typeof require === "function") {
       return ViewPlugin.fromClass(
         class {
           constructor(view) {
-            this.decorations = this.build(view);
+            this.dirty = false;
+            this.decorations = this.build(view, false);
           }
 
           update(update) {
-            // 无论文档变动、视口滚动还是显式 dispatch({})，都按 visibleRanges 轻量重建
-            if (update.docChanged || update.viewportChanged || update.transactions.length > 0) {
-              this.decorations = this.build(update.view);
+            const forced = update.transactions.some((tr) =>
+              tr.effects.some((e) => e.is(fscForceRebuildEffect))
+            );
+            if (update.docChanged) {
+              // 编辑/回车/缩进/重排期间绝不用过期旧行号重画，直接随 CM6 变更映射平移
+              this.decorations = this.decorations.map(update.changes);
+              this.dirty = true;
+              return;
+            }
+            if (forced) {
+              this.dirty = false;
+              this.decorations = this.build(update.view, true);
+              return;
+            }
+            if (update.viewportChanged && !this.dirty) {
+              this.decorations = this.build(update.view, false);
             }
           }
 
-          build(view) {
+          build(view, forceRefreshCache = false) {
             const builder = new RangeSetBuilder();
             if (!plugin.settings.enableInlineBadges) return builder.finish();
 
@@ -2516,17 +2693,54 @@ if (typeof window !== "undefined" && typeof require === "function") {
             if (!filePath) return builder.finish();
 
             let entry = plugin.getCachedIndex(filePath);
-            if (!entry || entry.text !== view.state.doc.toString()) {
-              // 仅在必要时建索引；文档极大时依赖 editor-change/file-open 更新
-              if (!entry) {
-                entry = plugin.setCachedIndex(filePath, view.state.doc.toString());
-              }
+            if (!entry || (forceRefreshCache && entry.text !== view.state.doc.toString())) {
+              entry = plugin.setCachedIndex(filePath, view.state.doc.toString());
             }
             if (!entry || entry.index.figures.length === 0) return builder.finish();
 
-            const lineToAnchors = entry.index.lineToAnchors;
+            const posMode = plugin.settings.badgePosition || "line-end";
             const doc = view.state.doc;
             const processedLines = new Set();
+
+            if (posMode === "heading") {
+              const headingLineToItems = new Map();
+              for (const fig of entry.index.figures) {
+                const hl = fig.headingLine;
+                if (!headingLineToItems.has(hl)) headingLineToItems.set(hl, []);
+                headingLineToItems.get(hl).push({
+                  figIndex: fig.index,
+                  figLabel: fig.figLabel,
+                  caption: fig.caption,
+                  line: hl,
+                  isFallback: false,
+                });
+              }
+
+              for (const { from, to } of view.visibleRanges) {
+                const startLine = doc.lineAt(from).number;
+                const endLine = doc.lineAt(to).number;
+                for (let ln = startLine; ln <= endLine; ln++) {
+                  if (processedLines.has(ln)) continue;
+                  processedLines.add(ln);
+                  const items = headingLineToItems.get(ln);
+                  if (!items || items.length === 0) continue;
+                  const lineInfo = doc.line(ln);
+                  if (!HEADING_RE.test(lineInfo.text)) continue;
+                  items.sort((a, b) => a.figIndex - b.figIndex);
+                  builder.add(
+                    lineInfo.to,
+                    lineInfo.to,
+                    Decoration.widget({
+                      widget: new FigureBadgeGroupWidget(plugin, filePath, items, true),
+                      side: 1,
+                    })
+                  );
+                }
+              }
+              return builder.finish();
+            }
+
+            const lineToAnchors = entry.index.lineToAnchors;
 
             for (const { from, to } of view.visibleRanges) {
               const startLine = doc.lineAt(from).number;
@@ -2541,14 +2755,40 @@ if (typeof window !== "undefined" && typeof require === "function") {
                   if (anchors.length === 0) continue;
                 }
                 const lineInfo = doc.line(ln);
-                const groups = groupAnchorsByPosition(anchors);
-                for (const g of groups) {
-                  const pos = Math.min(lineInfo.to, lineInfo.from + g.chEnd);
+
+                if (posMode === "inline") {
+                  const groups = groupAnchorsByPosition(anchors);
+                  for (const g of groups) {
+                    const pos = Math.min(lineInfo.to, lineInfo.from + g.chEnd);
+                    builder.add(
+                      pos,
+                      pos,
+                      Decoration.widget({
+                        widget: new FigureBadgeWidget(plugin, filePath, g.items, false),
+                        side: 1,
+                      })
+                    );
+                  }
+                } else {
+                  // 默认 "line-end"：跳过表格行与图片/注释行，避免干扰 Live Preview 表格控件
+                  if (
+                    /^\s*\|/.test(lineInfo.text) ||
+                    IMG_EMBED_RE.test(lineInfo.text) ||
+                    GOGOGA_META_RE.test(lineInfo.text)
+                  ) {
+                    continue;
+                  }
+                  const uniqMap = new Map();
+                  for (const a of anchors) {
+                    if (!uniqMap.has(a.figIndex)) uniqMap.set(a.figIndex, a);
+                  }
+                  const items = Array.from(uniqMap.values()).sort((a, b) => a.figIndex - b.figIndex);
+                  if (items.length === 0) continue;
                   builder.add(
-                    pos,
-                    pos,
+                    lineInfo.to,
+                    lineInfo.to,
                     Decoration.widget({
-                      widget: new FigureBadgeWidget(plugin, filePath, g.items, false),
+                      widget: new FigureBadgeGroupWidget(plugin, filePath, items, HEADING_RE.test(lineInfo.text)),
                       side: 1,
                     })
                   );
@@ -2576,6 +2816,35 @@ if (typeof window !== "undefined" && typeof require === "function") {
       return found;
     }
 
+    getListItemOwnText(li) {
+      let out = "";
+      for (const child of li.childNodes) {
+        if (child.nodeType === 3) {
+          out += child.nodeValue || "";
+        } else if (child.nodeType === 1) {
+          const tag = child.tagName;
+          if (tag === "UL" || tag === "OL") continue;
+          if (child.classList?.contains("fsc-line-end-badges") || child.classList?.contains("fsc-inline-badge")) {
+            continue;
+          }
+          out += child.textContent || "";
+        }
+      }
+      return out.trim();
+    }
+
+    appendGroupToListItem(li, groupEl) {
+      const subList = Array.from(li.children).find((c) => c.tagName === "UL" || c.tagName === "OL");
+      const firstP = Array.from(li.children).find((c) => c.tagName === "P");
+      if (firstP && (!subList || firstP.compareDocumentPosition(subList) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        firstP.appendChild(groupEl);
+      } else if (subList) {
+        li.insertBefore(groupEl, subList);
+      } else {
+        li.appendChild(groupEl);
+      }
+    }
+
     processReadingViewElement(el, ctx) {
       if (!this.settings.enableInlineBadges) return;
       const sourcePath = ctx?.sourcePath;
@@ -2586,10 +2855,106 @@ if (typeof window !== "undefined" && typeof require === "function") {
       const entry = this.getCachedIndex(sourcePath);
       if (!entry || entry.index.figures.length === 0) return;
 
-      const { lineToAnchors } = entry.index;
+      // 防止重复注入
+      if (el.querySelector(".fsc-inline-badge, .fsc-line-end-badges")) return;
+
+      const posMode = this.settings.badgePosition || "line-end";
       const startLn = info.lineStart + 1;
       const endLn = info.lineEnd + 1;
 
+      if (posMode === "heading") {
+        const headingEl = el.querySelector("h1, h2, h3, h4, h5, h6");
+        if (!headingEl) return;
+        const items = entry.index.figures
+          .filter((f) => f.headingLine >= startLn && f.headingLine <= endLn)
+          .sort((a, b) => a.index - b.index)
+          .map((f) => ({
+            figIndex: f.index,
+            figLabel: f.figLabel,
+            caption: f.caption,
+            line: f.headingLine,
+            isFallback: false,
+          }));
+        if (items.length === 0) return;
+        headingEl.appendChild(this.createBadgeGroupElement(sourcePath, items, true));
+        return;
+      }
+
+      const { lineToAnchors } = entry.index;
+
+      if (posMode === "line-end") {
+        // 跳过纯表格块，避免破坏表格布局
+        if (el.querySelector("table") && !el.querySelector("p, li, h1, h2, h3, h4, h5, h6")) {
+          return;
+        }
+        const byLine = new Map();
+        for (let ln = startLn; ln <= endLn; ln++) {
+          const arr = lineToAnchors.get(ln);
+          if (!arr || arr.length === 0) continue;
+          const uniqMap = new Map();
+          for (const a of arr) {
+            if (!this.settings.showFallbackBadges && a.isFallback) continue;
+            if (!uniqMap.has(a.figIndex)) uniqMap.set(a.figIndex, a);
+          }
+          if (uniqMap.size > 0) {
+            byLine.set(
+              ln,
+              Array.from(uniqMap.values()).sort((a, b) => a.figIndex - b.figIndex)
+            );
+          }
+        }
+        if (byLine.size === 0) return;
+
+        const listItems = Array.from(el.querySelectorAll("li"));
+        if (listItems.length > 0) {
+          const sourceLines = String(info.text || entry.text || "").split(/\r?\n/);
+          for (const [ln, items] of byLine.entries()) {
+            const relIdx = ln - startLn;
+            let targetLi = listItems.find((li) => {
+              const dl = li.getAttribute("data-line");
+              return dl !== null && Number(dl) === relIdx;
+            });
+            if (!targetLi) {
+              const rawSrc = (sourceLines[ln - 1] || "")
+                .replace(/^\s*(?:>\s*)?(?:\t*[-*+]\s*|\d+[.．、]\s*)/, "")
+                .trim();
+              const normSrc = normalizeKey(rawSrc).slice(0, 24);
+              targetLi = listItems.find((li) => {
+                const own = this.getListItemOwnText(li);
+                if (!own) return false;
+                if (items.some((a) => a.matchedText && own.includes(a.matchedText))) return true;
+                return normSrc.length >= 6 && normalizeKey(own).startsWith(normSrc.slice(0, 12));
+              });
+            }
+            if (targetLi) {
+              this.appendGroupToListItem(targetLi, this.createBadgeGroupElement(sourcePath, items, false));
+            }
+          }
+          return;
+        }
+
+        // 标题 / 普通段落 / Callout 块
+        const mergedMap = new Map();
+        for (const items of byLine.values()) {
+          for (const a of items) {
+            if (!mergedMap.has(a.figIndex)) mergedMap.set(a.figIndex, a);
+          }
+        }
+        const mergedItems = Array.from(mergedMap.values()).sort((a, b) => a.figIndex - b.figIndex);
+        if (mergedItems.length === 0) return;
+
+        const headingEl = el.querySelector("h1, h2, h3, h4, h5, h6");
+        if (headingEl) {
+          headingEl.appendChild(this.createBadgeGroupElement(sourcePath, mergedItems, true));
+          return;
+        }
+        const paras = Array.from(el.querySelectorAll("p")).filter((p) => !p.closest(".ggi-block"));
+        const target = paras.length > 0 ? paras[paras.length - 1] : el;
+        target.appendChild(this.createBadgeGroupElement(sourcePath, mergedItems, false));
+        return;
+      }
+
+      // 兼容旧版 "inline" 模式：在匹配词后行内插入
       const matchedAnchors = [];
       for (let ln = startLn; ln <= endLn; ln++) {
         const arr = lineToAnchors.get(ln);
@@ -2602,10 +2967,6 @@ if (typeof window !== "undefined" && typeof require === "function") {
       }
       if (matchedAnchors.length === 0) return;
 
-      // 防止重复注入
-      if (el.querySelector(".fsc-inline-badge")) return;
-
-      // 在文本节点内查找并紧跟插入徽章（跳过链接、代码、公式和图片）
       const injectedKeys = new Set();
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
