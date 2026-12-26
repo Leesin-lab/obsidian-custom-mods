@@ -2466,22 +2466,78 @@ return "OK_KEYS"
   async ensureOmniChatOpen(preferredLeaf = null) {
     let targetLeaf = preferredLeaf || this.getOmniChatLeaves()[0] || null;
     const omniPlugin = this.app?.plugins?.plugins?.["aibrowser-chat"];
+    const hoverPlugin = this.app?.plugins?.plugins?.["obsidian-hover-editor"];
+
+    const activateHoverPopover = (leaf) => {
+      const container = leaf?.view?.containerEl || leaf?.containerEl;
+      const popEl = container?.closest?.(".hover-popover.hover-editor") || container?.closest?.(".hover-editor");
+      if (!popEl) return false;
+      const popObj = Array.isArray(hoverPlugin?.activePopovers)
+        ? hoverPlugin.activePopovers.find((p) => p && p.hoverEl === popEl)
+        : null;
+      if (popEl.style.display === "none") {
+        popEl.style.display = "";
+      }
+      if (popEl.classList.contains("is-minimized")) {
+        if (popObj && typeof popObj.toggleMinimized === "function") {
+          try { popObj.toggleMinimized(); } catch (_) {}
+        } else {
+          popEl.classList.remove("is-minimized");
+        }
+      }
+      if (popObj && typeof popObj.activate === "function") {
+        try { popObj.activate(); } catch (_) {}
+      }
+      try { this.app.workspace.setActiveLeaf(leaf, { focus: true }); } catch (_) {}
+      try { omniPlugin?._ocSyncHeaderButtons?.(); } catch (_) {}
+      return true;
+    };
+
+    const getActiveWebviewForLeaf = (leaf) => {
+      const view = leaf?.view;
+      if (!view) return null;
+      const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
+      const ctrl = (host && this.omniTabControllers.get(host)) || null;
+      const activeTab = ctrl?.tabs?.find((t) => t.id === ctrl.activeId);
+      return activeTab?.webview || view.webview || null;
+    };
 
     if (targetLeaf) {
-      const container = targetLeaf.view?.containerEl;
-      const hoverPopover = container?.closest?.(".hover-editor");
-      if (hoverPopover) {
-        const hidden = hoverPopover.style.display === "none" || hoverPopover.offsetParent === null;
-        if (hidden) {
-          if (omniPlugin && typeof omniPlugin.toggleHoverView === "function") {
-            try { await omniPlugin.toggleHoverView(); } catch (_) {}
-          } else {
-            hoverPopover.style.display = "";
-          }
-        }
-      } else if (container && container.offsetParent === null) {
-        try { this.app.workspace.revealLeaf(targetLeaf); } catch (_) {}
+      if (activateHoverPopover(targetLeaf)) {
+        this.syncOmniSuggestDocks();
+        return targetLeaf;
       }
+
+      const rightSplit = this.app.workspace.rightSplit;
+      const inRightSplit = typeof targetLeaf.getRoot === "function" && targetLeaf.getRoot() === rightSplit;
+      const rightAutoHidden = !document.body.classList.contains("is-mobile")
+        && !document.body.classList.contains("disable-autohide-right-sidebar");
+      const rightVisiblyDocked = Boolean(rightSplit && !rightSplit.collapsed && !rightAutoHidden);
+
+      if (inRightSplit && !rightVisiblyDocked && omniPlugin && typeof omniPlugin.toggleHoverView === "function"
+          && hoverPlugin && typeof hoverPlugin.spawnPopover === "function") {
+        try {
+          await omniPlugin.toggleHoverView();
+        } catch (e) {
+          console.error("[ask-gemini] toggleHoverView error:", e);
+        }
+        await new Promise((r) => setTimeout(r, 450));
+        targetLeaf = this.getOmniChatLeaves()[0] || targetLeaf;
+        activateHoverPopover(targetLeaf);
+        const wv = getActiveWebviewForLeaf(targetLeaf);
+        if (wv) {
+          await this.waitForWebviewInputReady(wv, 12000);
+        }
+        activateHoverPopover(targetLeaf);
+        this.syncOmniSuggestDocks();
+        return targetLeaf;
+      }
+
+      if (inRightSplit && rightSplit?.collapsed) {
+        try { rightSplit.expand(); } catch (_) {}
+      }
+      try { this.app.workspace.revealLeaf(targetLeaf); } catch (_) {}
+      try { this.app.workspace.setActiveLeaf(targetLeaf, { focus: true }); } catch (_) {}
       this.syncOmniSuggestDocks();
       return targetLeaf;
     }
@@ -2496,11 +2552,19 @@ return "OK_KEYS"
       } catch (e) {
         console.error("[ask-gemini] open OmniChat error:", e);
       }
-      const deadline = Date.now() + 2500;
+      const deadline = Date.now() + 3500;
       while (Date.now() < deadline) {
         targetLeaf = this.getOmniChatLeaves()[0] || null;
-        if (targetLeaf && targetLeaf.view?.webview) break;
+        if (targetLeaf && getActiveWebviewForLeaf(targetLeaf)) break;
         await new Promise((r) => setTimeout(r, 150));
+      }
+      if (targetLeaf) {
+        activateHoverPopover(targetLeaf);
+        const wv = getActiveWebviewForLeaf(targetLeaf);
+        if (wv) {
+          await this.waitForWebviewInputReady(wv, 12000);
+        }
+        activateHoverPopover(targetLeaf);
       }
       this.syncOmniSuggestDocks();
     }
@@ -2753,7 +2817,8 @@ return "OK_KEYS"
 
     const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
     const ctrl = (host && this.omniTabControllers.get(host)) || this.getPrimaryOmniTabController();
-    let targetWv = view.webview;
+    const activeTabObj = ctrl?.tabs?.find((t) => t.id === ctrl.activeId);
+    let targetWv = activeTabObj?.webview || view.webview;
     let needWaitReady = false;
 
     if (openNewService && ctrl && typeof this.createOmniTab === "function") {

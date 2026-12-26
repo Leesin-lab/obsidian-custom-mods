@@ -4485,7 +4485,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       fab.type = 'button';
       fab.className = 'mirb-pdf-ask-fab mirb-pdf-injected';
       fab.setAttribute('aria-label', '框选 PDF 区域问 AI');
-      fab.setAttribute('title', '点击进入框选模式，拖选题目/图表直发 OmniChat / Chrome Gemini（Esc 退出）');
+      fab.setAttribute('title', '点击进入框选模式，拖选题目/图表直发 OmniChat / Chrome Gemini');
       const ic = document.createElement('span');
       ic.className = 'mirb-pdf-ask-fab-icon';
       obsidian.setIcon(ic, 'sparkles');
@@ -4802,7 +4802,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     const hintEl = document.createElement('div');
     hintEl.className = 'mirb-pdf-ask-hint';
-    hintEl.textContent = '拖动框选 PDF 题目/图表区域，直接发给 Ask Gemini · Esc 退出';
+    hintEl.textContent = '拖动框选 PDF 题目/图表区域，直接发给 OmniChat';
     overlayEl.appendChild(hintEl);
 
     const marqueeEl = document.createElement('div');
@@ -4811,6 +4811,29 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     dimEl.className = 'mirb-pdf-ask-dim';
     marqueeEl.appendChild(dimEl);
     overlayEl.appendChild(marqueeEl);
+
+    const exitBtn = document.createElement('button');
+    exitBtn.type = 'button';
+    exitBtn.className = 'mirb-pdf-ask-exit-btn';
+    exitBtn.setAttribute('aria-label', '退出框选模式');
+    exitBtn.setAttribute('title', '退出框选模式');
+    const exitIcon = document.createElement('span');
+    exitIcon.className = 'mirb-pdf-ask-exit-icon';
+    obsidian.setIcon(exitIcon, 'x');
+    exitBtn.appendChild(exitIcon);
+    const exitLabel = document.createElement('span');
+    exitLabel.textContent = '退出框选';
+    exitBtn.appendChild(exitLabel);
+    const stopExitEvt = (ev) => {
+      ev.stopPropagation();
+    };
+    exitBtn.addEventListener('pointerdown', stopExitEvt);
+    exitBtn.addEventListener('mousedown', stopExitEvt);
+    exitBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.exitPdfRegionAskMode();
+    });
 
     const menuEl = document.createElement('div');
     menuEl.className = 'mirb-pdf-ask-menu';
@@ -4822,6 +4845,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       overlayEl,
       marqueeEl,
       dimEl,
+      exitBtn,
       menuEl,
       dragging: false,
       startX: 0,
@@ -4924,7 +4948,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'mirb-pdf-ask-btn is-icon';
-      cancelBtn.title = '清除选区（Esc 退出框选模式）';
+      cancelBtn.title = '清除当前选区';
       cancelBtn.textContent = '×';
       cancelBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
@@ -5016,27 +5040,18 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       renderMenu(data, snapshotRect);
     };
 
-    const onKeyDown = (ev) => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.exitPdfRegionAskMode();
-      }
-    };
-
     overlayEl.addEventListener('pointerdown', onPointerDown);
     overlayEl.addEventListener('pointermove', onPointerMove);
     overlayEl.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('keydown', onKeyDown, true);
 
     ctx.cleanup.push(() => {
       overlayEl.removeEventListener('pointerdown', onPointerDown);
       overlayEl.removeEventListener('pointermove', onPointerMove);
       overlayEl.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('keydown', onKeyDown, true);
     });
 
     stageEl.appendChild(overlayEl);
+    stageEl.appendChild(exitBtn);
     this.activePdfAsk = ctx;
   }
 
@@ -5048,6 +5063,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       try { fn(); } catch (_e) {}
     }
     try { ctx.overlayEl.remove(); } catch (_e) {}
+    try { ctx.exitBtn?.remove(); } catch (_e) {}
     try { ctx.menuEl.remove(); } catch (_e) {}
     if (ctx.rootEl) {
       ctx.rootEl.classList.remove('mirb-pdf-ask-mode');
