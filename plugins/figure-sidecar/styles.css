@@ -1,5 +1,29 @@
 /* figure-sidecar — 零改动正文的伴读随行图板 */
 
+/* 明暗模式自适应标记色（暗色模式对齐 Nord 冰蓝，解决深靛青 #4757a9 低对比度问题） */
+:root,
+body {
+  --fsc-mark-color: color-mix(in srgb, var(--interactive-accent, #4757a9) 76%, var(--text-muted));
+  --fsc-mark-hover: var(--interactive-accent, #4757a9);
+  --fsc-mark-underline: color-mix(in srgb, var(--interactive-accent, #4757a9) 62%, currentColor);
+  --fsc-mark-icon: color-mix(in srgb, var(--interactive-accent, #4757a9) 78%, currentColor);
+  --fsc-gutter-opacity: 0.5;
+  --fsc-gutter-fallback-opacity: 0.3;
+  --fsc-link-icon-opacity: 0.54;
+  --fsc-mark-line-thickness: 1.15px;
+}
+
+body.theme-dark {
+  --fsc-mark-color: color-mix(in srgb, #88c0d0 82%, var(--text-normal, #e5e9f0));
+  --fsc-mark-hover: #b4e2f2;
+  --fsc-mark-underline: color-mix(in srgb, #88c0d0 84%, #e5e9f0);
+  --fsc-mark-icon: color-mix(in srgb, #88c0d0 88%, #eef4f8);
+  --fsc-gutter-opacity: 0.78;
+  --fsc-gutter-fallback-opacity: 0.5;
+  --fsc-link-icon-opacity: 0.82;
+  --fsc-mark-line-thickness: 1.3px;
+}
+
 /* ---------- 正文行内虚拟图徽章 ---------- */
 .fsc-inline-badge {
   display: inline-flex;
@@ -67,15 +91,33 @@
   border-radius: 5px;
   font-size: 0.72em;
   line-height: 1.38;
-  color: color-mix(in srgb, var(--interactive-accent) 88%, var(--text-muted));
-  background: color-mix(in srgb, var(--interactive-accent) 9%, transparent);
-  border-color: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+  color: var(--fsc-mark-color);
+  background: color-mix(in srgb, var(--fsc-mark-color) 11%, transparent);
+  border-color: color-mix(in srgb, var(--fsc-mark-color) 28%, transparent);
 }
 
 .fsc-line-end-badges .fsc-inline-badge:hover {
-  color: var(--interactive-accent);
-  background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
-  border-color: color-mix(in srgb, var(--interactive-accent) 46%, transparent);
+  color: var(--fsc-mark-hover);
+  background: color-mix(in srgb, var(--fsc-mark-hover) 20%, transparent);
+  border-color: color-mix(in srgb, var(--fsc-mark-hover) 55%, transparent);
+}
+
+body.theme-dark .fsc-inline-badge {
+  color: var(--fsc-mark-color);
+  background: color-mix(in srgb, #88c0d0 16%, transparent);
+  border-color: color-mix(in srgb, #88c0d0 42%, transparent);
+}
+
+body.theme-dark .fsc-inline-badge:hover {
+  color: var(--fsc-mark-hover);
+  background: color-mix(in srgb, #88c0d0 26%, transparent);
+  border-color: color-mix(in srgb, #88c0d0 68%, transparent);
+}
+
+body.theme-dark .fsc-inline-badge.is-active {
+  background: #88c0d0;
+  color: #1c222b;
+  border-color: #88c0d0;
 }
 
 .fsc-line-end-badges.is-heading-bar {
@@ -99,8 +141,8 @@
   gap: 1.5px;
   margin-left: 4px;
   padding: 0 2px;
-  color: color-mix(in srgb, var(--interactive-accent, #4757a9) 72%, var(--text-muted));
-  opacity: 0.42;
+  color: var(--fsc-mark-color);
+  opacity: var(--fsc-gutter-opacity);
   vertical-align: 0.16em;
   line-height: 1;
   font-style: normal;
@@ -114,7 +156,7 @@
 
 .fsc-gutter-anchor:hover {
   opacity: 1;
-  color: var(--interactive-accent, #4757a9);
+  color: var(--fsc-mark-hover);
 }
 
 .fsc-gutter-anchor:active {
@@ -122,25 +164,25 @@
 }
 
 .fsc-gutter-anchor.is-fallback {
-  opacity: 0.26;
+  opacity: var(--fsc-gutter-fallback-opacity);
 }
 
 .fsc-gutter-anchor.is-fallback:hover {
-  opacity: 0.88;
+  opacity: 0.96;
 }
 
 .fsc-gutter-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
 }
 
 .fsc-gutter-icon svg {
   display: block;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
 }
 
 .fsc-gutter-count {
@@ -182,7 +224,7 @@
   left: calc(100% + 12px);
   top: 0.2em;
   margin-left: 0;
-  opacity: 0.36;
+  opacity: var(--fsc-gutter-opacity);
   z-index: 2;
 }
 
@@ -195,7 +237,7 @@
 
 .is-mobile .fsc-gutter-anchor {
   padding: 0 3px;
-  opacity: 0.52;
+  opacity: calc(var(--fsc-gutter-opacity) + 0.14);
 }
 
 /* ---------- 含配图词条链接：细点线 + 极小线框图上标（兼容 fakelink-underline-only 与 Cloze） ---------- */
@@ -205,9 +247,9 @@ body a.virtual-link-a.fsc-has-img,
 body a.internal-link.fsc-has-img {
   text-decoration-line: underline !important;
   text-decoration-style: dotted !important;
-  text-decoration-thickness: 1.15px !important;
+  text-decoration-thickness: var(--fsc-mark-line-thickness) !important;
   text-underline-offset: 3px !important;
-  text-decoration-color: color-mix(in srgb, var(--interactive-accent, #4757a9) 62%, currentColor) !important;
+  text-decoration-color: var(--fsc-mark-underline) !important;
 }
 
 body .virtual-link > a.virtual-link-a.fsc-has-img:hover,
@@ -215,19 +257,19 @@ body .virtual-link-span > a.virtual-link-a.fsc-has-img:hover,
 body a.virtual-link-a.fsc-has-img:hover,
 body a.internal-link.fsc-has-img:hover {
   text-decoration-style: solid !important;
-  text-decoration-color: var(--interactive-accent, #4757a9) !important;
+  text-decoration-color: var(--fsc-mark-hover) !important;
 }
 
 body a.virtual-link-a.fsc-has-img::after,
 body a.internal-link.fsc-has-img::after {
   content: "";
   display: inline-block;
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   margin-left: 1.5px;
-  vertical-align: 0.28em;
-  background-color: color-mix(in srgb, var(--interactive-accent, #4757a9) 76%, currentColor);
-  opacity: 0.44;
+  vertical-align: 0.25em;
+  background-color: var(--fsc-mark-icon);
+  opacity: var(--fsc-link-icon-opacity);
   text-decoration: none;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
@@ -243,16 +285,16 @@ body a.internal-link.fsc-has-img::after {
 
 body a.virtual-link-a.fsc-has-img[data-fsc-img-multi="1"]::after,
 body a.internal-link.fsc-has-img[data-fsc-img-multi="1"]::after {
-  width: 11px;
-  height: 11px;
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 1.7h8a1.4 1.4 0 0 1 1.4 1.4v6.9'/%3E%3Crect x='1.3' y='4.1' width='9.8' height='8.8' rx='1.5'/%3E%3Ccircle cx='4.2' cy='7' r='0.9'/%3E%3Cpath d='M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2'/%3E%3C/svg%3E");
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 1.7h8a1.4 1.4 0 0 1 1.4 1.4v6.9'/%3E%3Crect x='1.3' y='4.1' width='9.8' height='8.8' rx='1.5'/%3E%3Ccircle cx='4.2' cy='7' r='0.9'/%3E%3Cpath d='M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2'/%3E%3C/svg%3E");
+  width: 12px;
+  height: 12px;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 1.7h8a1.4 1.4 0 0 1 1.4 1.4v6.9'/%3E%3Crect x='1.3' y='4.1' width='9.8' height='8.8' rx='1.5'/%3E%3Ccircle cx='4.2' cy='7' r='0.9'/%3E%3Cpath d='M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 1.7h8a1.4 1.4 0 0 1 1.4 1.4v6.9'/%3E%3Crect x='1.3' y='4.1' width='9.8' height='8.8' rx='1.5'/%3E%3Ccircle cx='4.2' cy='7' r='0.9'/%3E%3Cpath d='M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2'/%3E%3C/svg%3E");
 }
 
 body a.virtual-link-a.fsc-has-img:hover::after,
 body a.internal-link.fsc-has-img:hover::after {
   opacity: 1;
-  background-color: var(--interactive-accent, #4757a9);
+  background-color: var(--fsc-mark-hover);
 }
 
 /* 兼容 Cloze 遮挡态：隐藏态下连同点线与微图标一并透明 */
