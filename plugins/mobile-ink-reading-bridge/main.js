@@ -1429,12 +1429,13 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', () => {
-        this.flushAllPdfPositions(false);
+        this.handlePdfActiveLeafChange();
         this.installMobileInkSystemUiOptimizer();
         this.hideToolbar();
         this.dismissLiveToolbar(true);
         this.scheduleRefreshAllViews(40);
-        this.scheduleSyncPdfViews(80);
+        this.scheduleSyncPdfViews(25);
+        window.setTimeout(() => this.scheduleSyncPdfViews(20), 180);
       })
     );
     this.registerEvent(
@@ -3762,12 +3763,25 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         this.attachPdfRoot(rootEl);
       } else {
         const st = this.pdfRootStates.get(rootEl);
-        const { sourcePath } = this.getPdfInfoForRoot(rootEl);
+        const { sourcePath, leaf } = this.getPdfInfoForRoot(rootEl);
+        const isVisible = rootEl.offsetParent !== null;
         if (sourcePath && sourcePath !== st.sourcePath) {
           this.savePdfPositionForState(st, false);
           st.sourcePath = sourcePath;
+          st.lastGoodPos = this.getSavedPdfPosition(rootEl, sourcePath) || null;
           st.userInteracted = false;
+          st.lastUserInteractAt = 0;
           this.beginPdfPositionRestore(st);
+        } else if (st.wasHidden && isVisible) {
+          // Tab switched back from display:none — block Mobile Ink's 2x+0.5 scroll jump!
+          st.wasHidden = false;
+          st.isActive = this.app.workspace.activeLeaf === leaf;
+          st.userInteracted = false;
+          st.lastUserInteractAt = 0;
+          this.beginPdfPositionRestore(st, st.lastGoodPos);
+        } else if (!isVisible) {
+          st.wasHidden = true;
+          st.isActive = false;
         }
         const scrollEl = rootEl.querySelector('.mobile-ink-scroll');
         if (scrollEl && scrollEl !== st.scrollEl) {
@@ -3785,19 +3799,93 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     document.querySelectorAll('.mobile-ink-pdf-text-menu').forEach((menu) => this.enhanceTextMenuElement(menu));
   }
 
+  handlePdfActiveLeafChange() {
+    const activeLeaf = this.app.workspace.activeLeaf;
+    for (const rootEl of Array.from(this.activePdfRoots)) {
+      if (!rootEl || !rootEl.isConnected) continue;
+      const st = this.pdfRootStates.get(rootEl);
+      if (!st) continue;
+      const { leaf } = this.getPdfInfoForRoot(rootEl);
+      const isNowActive = Boolean(leaf && activeLeaf === leaf);
+      const isVisible = rootEl.offsetParent !== null;
+      if (st.isActive && !isNowActive) {
+        // Leaving this PDF tab: flush last valid user-driven position (never hidden/jumped DOM)
+        if (isVisible && !st.restoring && Date.now() - st.lastUserInteractAt < 4000) {
+          this.savePdfPositionForState(st, false);
+        }
+        st.isActive = false;
+        if (!isVisible) st.wasHidden = true;
+        this.cancelPdfRestore(st);
+      } else if (!st.isActive && isNowActive) {
+        const shouldRestore = st.wasHidden || !isVisible || this.didPdfScrollJump(st);
+        st.isActive = true;
+        if (isVisible) st.wasHidden = false;
+        if (shouldRestore) {
+          st.userInteracted = false;
+          st.lastUserInteractAt = 0;
+          this.beginPdfPositionRestore(st, st.lastGoodPos);
+        }
+      } else if (!isVisible) {
+        st.wasHidden = true;
+      }
+    }
+  }
+
+  computeExpectedScrollTop(rootEl, scrollEl, target) {
+    if (!rootEl || !scrollEl || !target) return null;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    if (maxScroll < 60) return null;
+
+    let targetTop = null;
+    const pageEls = Array.from(rootEl.querySelectorAll('.mobile-ink-pdf-page-background'));
+    const pageIdx = Math.max(0, (Number(target.pageNumber) || 1) - 1);
+    if (pageEls.length > pageIdx) {
+      const pageEl = pageEls[pageIdx];
+      const pRect = pageEl.getBoundingClientRect();
+      const sRect = scrollEl.getBoundingClientRect();
+      if (pRect.height > 20) {
+        const offsetPx = (Number(target.pageOffsetRatio) || 0) * pRect.height;
+        targetTop = (pRect.top - sRect.top) + scrollEl.scrollTop + offsetPx;
+      }
+    }
+    if (targetTop === null && Number(target.scrollRatio) > 0) {
+      targetTop = Number(target.scrollRatio) * maxScroll;
+    }
+    if (targetTop === null && Number(target.scrollTop) > 0 && scrollEl.scrollHeight >= Number(target.scrollTop)) {
+      targetTop = Number(target.scrollTop);
+    }
+    if (targetTop === null) return null;
+    return Math.max(0, Math.min(maxScroll, Math.round(targetTop)));
+  }
+
+  didPdfScrollJump(state) {
+    if (!state || !state.lastGoodPos || !state.rootEl || state.rootEl.offsetParent === null) return false;
+    const scrollEl = state.scrollEl || state.rootEl.querySelector('.mobile-ink-scroll');
+    if (!scrollEl) return false;
+    const expected = this.computeExpectedScrollTop(state.rootEl, scrollEl, state.lastGoodPos);
+    if (expected === null) return false;
+    return Math.abs(scrollEl.scrollTop - expected) > 80;
+  }
+
   attachPdfRoot(rootEl) {
-    const { sourcePath, view } = this.getPdfInfoForRoot(rootEl);
+    const { sourcePath, view, leaf } = this.getPdfInfoForRoot(rootEl);
+    const savedSeed = this.getSavedPdfPosition(rootEl, sourcePath);
     const state = {
       rootEl,
       scrollEl: null,
       sourcePath,
       view,
+      leaf,
+      isActive: Boolean(leaf && this.app.workspace.activeLeaf === leaf),
+      wasHidden: rootEl.offsetParent === null,
+      lastGoodPos: savedSeed || null,
       restoring: false,
       userInteracted: false,
+      lastUserInteractAt: 0,
       restoreTimer: null,
       saveTimer: null,
       resizeObs: null,
-      lastSavedTop: -1,
+      lastSavedTop: savedSeed?.scrollTop ?? -1,
       cleanupFns: [],
       scrollCleanupFns: [],
       lastTextSelection: '',
@@ -3829,11 +3917,27 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     };
     const onUserInteract = () => {
-      if (!state.userInteracted) {
-        state.userInteracted = true;
-      }
+      state.userInteracted = true;
+      state.lastUserInteractAt = Date.now();
       if (state.restoring) {
         this.cancelPdfRestore(state);
+      }
+    };
+    // Allow explicit TOC / outline / page-nav clicks outside rootEl to count as intentional jumps
+    const onDocNavPointerDown = (ev) => {
+      if (!state.isActive) return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      if (
+        target.closest(
+          '.mobile-ink-pdf-page-nav, .mobile-ink-pdf-link, .workspace-leaf-content[data-type*="outline"], .xu-quiet-outline, .mobile-ink-outline, .workspace-leaf-content[data-type*="pdf"]'
+        )
+      ) {
+        state.userInteracted = true;
+        state.lastUserInteractAt = Date.now();
+        if (state.restoring) {
+          this.cancelPdfRestore(state);
+        }
       }
     };
     const onMouseUpTrackSel = () => {
@@ -3853,6 +3957,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     rootEl.addEventListener('touchstart', onUserInteract, { capture: true, passive: true });
     rootEl.addEventListener('keydown', onUserInteract, { capture: true });
     rootEl.addEventListener('mouseup', onMouseUpTrackSel, { capture: true });
+    document.addEventListener('pointerdown', onDocNavPointerDown, true);
 
     state.cleanupFns.push(() => {
       rootEl.removeEventListener('selectstart', onSelectStart, true);
@@ -3862,6 +3967,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       rootEl.removeEventListener('touchstart', onUserInteract, true);
       rootEl.removeEventListener('keydown', onUserInteract, true);
       rootEl.removeEventListener('mouseup', onMouseUpTrackSel, true);
+      document.removeEventListener('pointerdown', onDocNavPointerDown, true);
     });
 
     this.pdfRootStates.set(rootEl, state);
@@ -3872,7 +3978,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.bindPdfScrollElement(state, scrollEl);
     }
 
-    this.beginPdfPositionRestore(state);
+    this.beginPdfPositionRestore(state, savedSeed);
   }
 
   isPdfInkDrawingOrOverlayMode(rootEl) {
@@ -3897,15 +4003,28 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     state.scrollEl = scrollEl;
 
     const onScroll = () => {
-      if (state.restoring || !state.userInteracted) return;
+      if (state.restoring) return;
+      if (state.rootEl.offsetParent === null || scrollEl.scrollHeight < 100) {
+        state.wasHidden = true;
+        return;
+      }
+      const recentUser = state.userInteracted && Date.now() - state.lastUserInteractAt < 2500;
+      if (!recentUser) {
+        // Programmatic scroll jump (e.g. Mobile Ink's 2x*p+0.5 bug on zoom/tab restore): block save & snap back!
+        if (state.lastGoodPos && this.didPdfScrollJump(state)) {
+          this.beginPdfPositionRestore(state, state.lastGoodPos);
+        }
+        return;
+      }
       if (state.saveTimer !== null) window.clearTimeout(state.saveTimer);
       state.saveTimer = window.setTimeout(() => {
         state.saveTimer = null;
         this.savePdfPositionForState(state, false);
-      }, 280);
+      }, 220);
     };
     const onScrollBarDown = () => {
       state.userInteracted = true;
+      state.lastUserInteractAt = Date.now();
       if (state.restoring) this.cancelPdfRestore(state);
     };
 
@@ -4026,22 +4145,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   savePdfPositionForState(state, immediate = false) {
     if (!state || !state.sourcePath || !state.rootEl || !state.rootEl.isConnected) return;
     if (state.restoring || !state.userInteracted) return;
+    if (state.rootEl.offsetParent === null) return;
+    if (Date.now() - state.lastUserInteractAt > 4000) return;
     const scrollEl = state.scrollEl || state.rootEl.querySelector('.mobile-ink-scroll');
-    if (!scrollEl) return;
+    if (!scrollEl || scrollEl.scrollHeight < 100) return;
     const pos = this.measurePdfPosition(state.rootEl, scrollEl);
     if (!pos) return;
-    // Extra safety: never clobber a valid saved non-zero position with 0 right after mount
-    const prev = this.settings.pdfPositions[state.sourcePath];
-    if (
-      pos.scrollTop === 0 &&
-      pos.pageNumber <= 1 &&
-      prev &&
-      (prev.pageNumber > 1 || prev.scrollTop > 60) &&
-      !state.userInteracted
-    ) {
-      return;
-    }
     this.settings.pdfPositions[state.sourcePath] = pos;
+    state.lastGoodPos = pos;
     state.lastSavedTop = pos.scrollTop;
     if (immediate) {
       if (this.saveDataTimer !== null) {
@@ -4050,7 +4161,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
       void this.saveData(this.settings);
     } else {
-      this.scheduleSaveSettings(350);
+      this.scheduleSaveSettings(300);
     }
   }
 
@@ -4084,62 +4195,48 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     return own || null;
   }
 
-  beginPdfPositionRestore(state) {
+  beginPdfPositionRestore(state, explicitTarget = null) {
     if (!state || !state.sourcePath || !state.rootEl) return;
-    const target = this.getSavedPdfPosition(state.rootEl, state.sourcePath);
+    const target = explicitTarget || state.lastGoodPos || this.getSavedPdfPosition(state.rootEl, state.sourcePath);
     if (!target || (target.pageNumber <= 1 && (target.scrollTop || 0) <= 24 && (target.scrollRatio || 0) <= 0.005)) {
       return;
     }
 
     this.cancelPdfRestore(state);
     state.restoring = true;
-    const deadline = Date.now() + 6500;
-    let appliedCount = 0;
+    const startTs = Date.now();
+    const deadline = startTs + 6500;
+    let settledCount = 0;
 
     const applyOnce = () => {
       if (!state.restoring || state.userInteracted || !state.rootEl?.isConnected) {
         this.cancelPdfRestore(state);
         return true;
       }
+      if (state.rootEl.offsetParent === null) {
+        return false;
+      }
       const scrollEl = state.scrollEl || state.rootEl.querySelector('.mobile-ink-scroll');
       if (!scrollEl) return false;
       if (scrollEl !== state.scrollEl) this.bindPdfScrollElement(state, scrollEl);
 
-      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-      if (maxScroll < 60) return false;
-
-      let targetTop = null;
-      const pageEls = Array.from(state.rootEl.querySelectorAll('.mobile-ink-pdf-page-background'));
-      const pageIdx = Math.max(0, (Number(target.pageNumber) || 1) - 1);
-      if (pageEls.length > pageIdx) {
-        const pageEl = pageEls[pageIdx];
-        const pRect = pageEl.getBoundingClientRect();
-        const sRect = scrollEl.getBoundingClientRect();
-        if (pRect.height > 20) {
-          const offsetPx = (Number(target.pageOffsetRatio) || 0) * pRect.height;
-          targetTop = (pRect.top - sRect.top) + scrollEl.scrollTop + offsetPx;
-        }
-      }
-      if (targetTop === null && Number(target.scrollRatio) > 0) {
-        targetTop = Number(target.scrollRatio) * maxScroll;
-      }
-      if (targetTop === null && Number(target.scrollTop) > 0 && scrollEl.scrollHeight >= Number(target.scrollTop)) {
-        targetTop = Number(target.scrollTop);
-      }
-      if (targetTop === null) return false;
-
-      const clamped = Math.max(0, Math.min(maxScroll, Math.round(targetTop)));
+      const clamped = this.computeExpectedScrollTop(state.rootEl, scrollEl, target);
+      if (clamped === null) return false;
       if (clamped <= 4 && (target.pageNumber > 1 || (target.scrollTop || 0) > 24)) return false;
 
-      scrollEl.scrollTop = clamped;
-      if (Number(target.scrollLeft) > 0) {
-        scrollEl.scrollLeft = Math.max(0, Number(target.scrollLeft));
+      if (Math.abs(scrollEl.scrollTop - clamped) > 4) {
+        scrollEl.scrollTop = clamped;
+        if (Number(target.scrollLeft) > 0) {
+          scrollEl.scrollLeft = Math.max(0, Number(target.scrollLeft));
+        }
+        try {
+          scrollEl.dispatchEvent(new Event('scroll'));
+        } catch (_e) {}
+        settledCount = 0;
+        return false;
       }
-      try {
-        scrollEl.dispatchEvent(new Event('scroll'));
-      } catch (_e) {}
-      appliedCount++;
-      return appliedCount >= 3;
+      settledCount++;
+      return settledCount >= 4 && Date.now() - startTs >= 1200;
     };
 
     const tick = () => {
@@ -4148,18 +4245,11 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         return;
       }
       const done = applyOnce();
-      if (done && Date.now() > deadline - 4500) {
-        // Leave restoring guard on briefly so plugin's layout scroll events can't overwrite saved position
-        state.restoreTimer = window.setTimeout(() => {
-          this.cancelPdfRestore(state);
-        }, 450);
-        return;
-      }
-      if (Date.now() >= deadline) {
+      if (done || Date.now() >= deadline) {
         this.cancelPdfRestore(state);
         return;
       }
-      state.restoreTimer = window.setTimeout(tick, appliedCount > 0 ? 320 : 140);
+      state.restoreTimer = window.setTimeout(tick, settledCount > 0 ? 280 : 120);
     };
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -4170,11 +4260,20 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
             if (state.restoring && !state.userInteracted) applyOnce();
           });
           state.resizeObs.observe(scrollEl);
+          // Observe pageFrame too so zoom: 0.5 <-> 1.0 height doubling re-anchors immediately!
+          const pageFrame = state.rootEl.querySelector('.mobile-ink-page-frame') || scrollEl.firstElementChild;
+          if (pageFrame && pageFrame !== scrollEl) {
+            state.resizeObs.observe(pageFrame);
+          }
         } catch (_e) {}
       }
     }
 
-    state.restoreTimer = window.setTimeout(tick, 120);
+    // Also run once synchronously on next frame to minimize any visible jump flash
+    window.requestAnimationFrame(() => {
+      if (state.restoring && !state.userInteracted) applyOnce();
+    });
+    state.restoreTimer = window.setTimeout(tick, 100);
   }
 
   injectPdfAskToolbarButton(rootEl) {
