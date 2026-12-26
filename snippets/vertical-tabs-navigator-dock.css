@@ -1,8 +1,7 @@
-/* 垂直标签栏 + 底部 Notebook Navigator 无缝融合排版
+/* 垂直标签栏：顶部「+ 新建分组」+ 内置可折叠「文件导航」分组（v2）
  * 1. 「+ 新建分组」置于顶部工具栏正下方，紧凑留白
- * 2. 左侧边栏下方停靠的独立 Notebook Navigator 窗格隐藏多余单标签顶栏，
- *    与上方垂直标签栏组区域视觉无缝合一，但各自独立渲染与独立滚动，
- *    且中间保留原生可拖拽调整高度的分隔线
+ * 2. 内置文件导航以原生 .tree-item.is-group 分组直接融入 div.vertical-tabs 单一滚动容器，
+ *    与上方标签分组视觉 100% 统一，无分栏割裂、无嵌套双滚动条、展开后可自然占满左侧边栏全部上下空间
  */
 
 /* 1. 顶部「+ 新建分组」紧凑间距 */
@@ -15,26 +14,280 @@
 
 .workspace-split.mod-left-split .workspace-leaf-content[data-type="vertical-tabs"] div.vertical-tabs {
   padding-top: 6px !important;
-  padding-bottom: 10px !important;
+  padding-bottom: 24px !important;
 }
 
-/* 2. 左侧边栏下方独立停靠的 Notebook Navigator：隐藏冗余单标签页头，保留清晰顶部分隔线 */
-.workspace-split.mod-left-split .workspace-tabs:not(:first-of-type):has(.workspace-leaf-content[data-type="notebook-navigator"]):not(:has(.workspace-tab-header:nth-child(2))) > .workspace-tab-header-container {
-  display: none !important;
-}
-
-.workspace-split.mod-left-split .workspace-tabs:not(:first-of-type):has(.workspace-leaf-content[data-type="notebook-navigator"]) {
+/* 2. 内置「文件导航」分组容器 */
+.obsidian-vertical-tabs-container .vt-nav-group {
+  margin-top: 8px;
+  padding-top: 6px;
   border-top: 1px solid var(--background-modifier-border);
 }
 
-/* 中间拖拽分隔条悬停高亮提示可上下调节比例 */
-.workspace-split.mod-left-split > .workspace-leaf-resize-handle {
-  height: 5px !important;
-  background-color: transparent;
-  transition: background-color 140ms ease;
+.obsidian-vertical-tabs-container .vt-nav-group-header {
+  position: sticky;
+  top: -6px;
+  z-index: 4;
+  background-color: var(--background-secondary);
+  border-radius: var(--radius-s);
+  align-items: center;
 }
 
-.workspace-split.mod-left-split > .workspace-leaf-resize-handle:hover,
-.workspace-split.mod-left-split > .workspace-leaf-resize-handle:active {
-  background-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent);
+.obsidian-vertical-tabs-container .vt-nav-group.is-collapsed .vt-nav-group-header {
+  position: static;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-group-header .vt-nav-header-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--font-medium);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-group-header .tree-item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-group-header .tree-item-icon svg.svg-icon.right-triangle {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2px;
+  transition: transform 0.1s ease-in-out;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-group.is-collapsed .vt-nav-group-header .tree-item-icon svg.svg-icon.right-triangle {
+  transform: rotate(calc(var(--direction, 1) * -1 * 90deg));
+}
+
+.obsidian-vertical-tabs-container .vt-nav-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.72;
+  transition: opacity 120ms ease;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-group-header:hover .vt-nav-header-actions,
+.obsidian-vertical-tabs-container .vt-nav-header-actions:has(.is-active) {
+  opacity: 1;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-svg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-svg svg {
+  width: var(--icon-xs, 14px);
+  height: var(--icon-xs, 14px);
+}
+
+/* 3. 子项容器：自然撑开高度，跟随 div.vertical-tabs 单一滚动 */
+.obsidian-vertical-tabs-container .vt-nav-children {
+  height: auto !important;
+  overflow: visible !important;
+  padding-top: 2px;
+}
+
+/* 4. 紧凑筛选输入框（仅点击搜索图标后出现） */
+.obsidian-vertical-tabs-container .vt-nav-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 2px 4px 5px;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-search-input {
+  width: 100%;
+  height: 26px;
+  padding: 2px 24px 2px 8px;
+  font-size: var(--font-ui-smaller);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-modifier-form-field);
+  color: var(--text-normal);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-search-input:focus {
+  border-color: var(--interactive-accent);
+  box-shadow: none;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-search-clear {
+  position: absolute;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-search-clear:hover {
+  color: var(--text-normal);
+}
+
+/* 5. 面包屑路径 */
+.obsidian-vertical-tabs-container .vt-nav-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 3px;
+  padding: 2px 6px 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-crumb {
+  border-radius: var(--radius-s);
+  padding: 0 3px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-crumb.is-clickable:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-crumb.is-current {
+  color: var(--text-normal);
+  font-weight: var(--font-medium);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-crumb-sep {
+  color: var(--text-faint);
+}
+
+/* 6. 快捷方式小节 */
+.obsidian-vertical-tabs-container .vt-nav-shortcuts {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed var(--background-modifier-border);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-section-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  border-radius: var(--radius-s);
+  user-select: none;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-section-label:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-mini-tri svg {
+  width: 9px;
+  height: 9px;
+  transition: transform 0.1s ease-in-out;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-shortcuts.is-collapsed .vt-nav-mini-tri svg {
+  transform: rotate(-90deg);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-mini-star svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* 7. 文件夹与文件行：与 Vertical Tabs 标签页同款样式 */
+.obsidian-vertical-tabs-container .vt-nav-item .tree-item-self {
+  align-items: center;
+  min-height: 26px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  border-radius: var(--radius-s);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-item .tree-item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--icon-color);
+  opacity: 0.82;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-item .tree-item-inner {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-item .tree-item-inner-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-subpath {
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-count {
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  min-width: 14px;
+  text-align: right;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-drill-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-drill-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-folder .tree-item-self:hover .vt-nav-drill-chevron {
+  opacity: 0.9;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-pin {
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-pin svg {
+  width: 12px;
+  height: 12px;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-empty {
+  padding: 10px 8px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+  text-align: center;
 }
