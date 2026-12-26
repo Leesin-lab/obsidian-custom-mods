@@ -905,29 +905,7 @@
 }
 
 .mirb-pdf-ask-fab {
-  position: absolute !important;
-  right: 18px !important;
-  bottom: 18px !important;
-  z-index: 90 !important;
-  display: inline-flex !important;
-  align-items: center;
-  gap: 5px;
-  height: 32px !important;
-  padding: 0 12px !important;
-  border-radius: 999px !important;
-  border: 1px solid color-mix(in srgb, var(--interactive-accent) 42%, var(--background-modifier-border)) !important;
-  background: color-mix(in srgb, var(--background-primary) 92%, transparent) !important;
-  color: var(--interactive-accent) !important;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.08) !important;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  line-height: 1 !important;
-  white-space: nowrap;
-  cursor: pointer;
-  opacity: 0.82;
-  transition: opacity 140ms ease, transform 140ms ease, background 140ms ease, color 140ms ease;
+  display: none !important;
 }
 
 .mirb-pdf-ask-fab:hover {
@@ -955,28 +933,30 @@
   pointer-events: none;
 }
 
-/* 框选模式下隐藏右下角“框选问 AI”，原地替换为实体“退出框选”按键 */
+/* 框选模式下在屏幕下方正中显示“退出框选”按键，避开底部状态栏 */
 .mirb-pdf-ask-mode .mirb-pdf-ask-fab {
   display: none !important;
 }
 
 .mirb-pdf-ask-exit-btn {
-  position: absolute !important;
-  right: 18px !important;
-  bottom: 18px !important;
-  z-index: 96 !important;
+  position: fixed !important;
+  left: 50% !important;
+  right: auto !important;
+  bottom: 48px !important;
+  transform: translateX(-50%) !important;
+  z-index: 9999 !important;
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
   gap: 6px;
   height: 36px !important;
-  padding: 0 15px !important;
-  border-radius: 10px !important;
+  padding: 0 18px !important;
+  border-radius: 999px !important;
   border: 1px solid color-mix(in srgb, var(--color-red, #e05252) 70%, #000) !important;
   border-bottom-width: 3px !important;
   background: linear-gradient(180deg, color-mix(in srgb, var(--color-red, #e05252) 92%, #fff 8%), var(--color-red, #d94848)) !important;
   color: #ffffff !important;
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24), 0 1px 0 rgba(255, 255, 255, 0.25) inset !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28), 0 1px 0 rgba(255, 255, 255, 0.25) inset !important;
   font-size: 13px !important;
   font-weight: 600 !important;
   line-height: 1 !important;
@@ -990,11 +970,11 @@
 
 .mirb-pdf-ask-exit-btn:hover {
   filter: brightness(1.06);
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.28), 0 1px 0 rgba(255, 255, 255, 0.3) inset !important;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.32), 0 1px 0 rgba(255, 255, 255, 0.3) inset !important;
 }
 
 .mirb-pdf-ask-exit-btn:active {
-  transform: translateY(2px);
+  transform: translateX(-50%) translateY(2px) !important;
   border-bottom-width: 1px !important;
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22) !important;
 }

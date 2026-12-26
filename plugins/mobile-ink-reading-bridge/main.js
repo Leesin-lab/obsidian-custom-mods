@@ -1529,6 +1529,24 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         }
       })
     );
+    this.registerEvent(
+      this.app.workspace.on('pdf-menu', (menu) => {
+        if (!menu || typeof menu.addItem !== 'function') return;
+        if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
+        const rootEl = this.getActivePdfInkRoot();
+        if (!rootEl) return;
+        const active = Boolean(this.activePdfAsk && this.activePdfAsk.rootEl === rootEl);
+        menu.addItem((item) => {
+          item
+            .setSection('page')
+            .setTitle(active ? '退出框选问 Gemini' : '框选问 Gemini')
+            .setIcon(active ? 'x' : 'sparkles')
+            .onClick(() => {
+              this.togglePdfRegionAskMode(rootEl);
+            });
+        });
+      })
+    );
 
     this.addCommand({
       id: 'add-mobile-ink-reading-source-annotation',
@@ -4548,30 +4566,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       host.appendChild(btn);
     }
 
-    // Also mount a crisp, always-discoverable floating pill at bottom-right of .pdf-container
+    // Bottom-right floating pill removed in favor of PDF right-click menu ("框选问 Gemini").
+    // Clean up any stale pill left over from an earlier plugin session.
     const stage = rootEl.querySelector('.pdf-container') || rootEl.querySelector('.view-content');
-    if (stage && !stage.querySelector('.mirb-pdf-ask-fab')) {
-      const fab = document.createElement('button');
-      fab.type = 'button';
-      fab.className = 'mirb-pdf-ask-fab mirb-pdf-injected';
-      fab.setAttribute('aria-label', '框选 PDF 区域问 AI');
-      fab.setAttribute('title', '点击进入框选模式，拖选题目/图表直发 OmniChat / Chrome Gemini');
-      const ic = document.createElement('span');
-      ic.className = 'mirb-pdf-ask-fab-icon';
-      obsidian.setIcon(ic, 'sparkles');
-      fab.appendChild(ic);
-      const lb = document.createElement('span');
-      lb.textContent = '框选问 AI';
-      fab.appendChild(lb);
-      fab.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-      fab.addEventListener('mousedown', (ev) => ev.stopPropagation());
-      fab.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.togglePdfRegionAskMode(rootEl);
-      });
-      stage.appendChild(fab);
-    }
+    stage?.querySelectorAll('.mirb-pdf-ask-fab').forEach((el) => el.remove());
   }
 
   ensureNativePdfSelectionPill() {
@@ -5121,7 +5119,8 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     });
 
     stageEl.appendChild(overlayEl);
-    stageEl.appendChild(exitBtn);
+    // Mount exit button on body with fixed bottom-center positioning so status bar / split panes never clip it.
+    document.body.appendChild(exitBtn);
     this.activePdfAsk = ctx;
   }
 
