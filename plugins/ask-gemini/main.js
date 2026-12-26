@@ -2490,13 +2490,27 @@ return "OK_KEYS"
   }
 
   async ensureOmniChatOpen(preferredLeaf = null) {
-    let targetLeaf = preferredLeaf || this.getOmniChatLeaves()[0] || null;
     const omniPlugin = this.app?.plugins?.plugins?.["aibrowser-chat"];
     const hoverPlugin = this.app?.plugins?.plugins?.["obsidian-hover-editor"];
+    const rightSplit = this.app.workspace.rightSplit;
+
+    const getHoverEl = (leaf) => {
+      const container = leaf?.view?.containerEl || leaf?.containerEl;
+      return container?.closest?.(".hover-popover.hover-editor") || container?.closest?.(".hover-editor") || null;
+    };
+
+    const isHoverVisible = (leaf) => {
+      const popEl = getHoverEl(leaf);
+      return Boolean(popEl && popEl.style.display !== "none" && !popEl.classList.contains("is-minimized"));
+    };
+
+    const isSidebarLeaf = (leaf) => {
+      if (!leaf || getHoverEl(leaf)) return false;
+      return typeof leaf.getRoot === "function" && leaf.getRoot() === rightSplit;
+    };
 
     const activateHoverPopover = (leaf) => {
-      const container = leaf?.view?.containerEl || leaf?.containerEl;
-      const popEl = container?.closest?.(".hover-popover.hover-editor") || container?.closest?.(".hover-editor");
+      const popEl = getHoverEl(leaf);
       if (!popEl) return false;
       const popObj = Array.isArray(hoverPlugin?.activePopovers)
         ? hoverPlugin.activePopovers.find((p) => p && p.hoverEl === popEl)
@@ -2519,6 +2533,16 @@ return "OK_KEYS"
       return true;
     };
 
+    const revealSidebarLeaf = (leaf) => {
+      if (!leaf) return;
+      if (rightSplit?.collapsed && isSidebarLeaf(leaf)) {
+        try { rightSplit.expand(); } catch (_) {}
+      }
+      try { this.app.workspace.revealLeaf(leaf); } catch (_) {}
+      try { this.app.workspace.setActiveLeaf(leaf, { focus: true }); } catch (_) {}
+      try { omniPlugin?._ocSyncHeaderButtons?.(); } catch (_) {}
+    };
+
     const getActiveWebviewForLeaf = (leaf) => {
       const view = leaf?.view;
       if (!view) return null;
@@ -2528,69 +2552,61 @@ return "OK_KEYS"
       return activeTab?.webview || view.webview || null;
     };
 
-    if (targetLeaf) {
-      if (activateHoverPopover(targetLeaf)) {
-        this.syncOmniSuggestDocks();
-        return targetLeaf;
+    // P0: Explicit preferred leaf (e.g. chosen from dropdown)
+    if (preferredLeaf) {
+      if (getHoverEl(preferredLeaf)) {
+        activateHoverPopover(preferredLeaf);
+      } else {
+        revealSidebarLeaf(preferredLeaf);
       }
-
-      const rightSplit = this.app.workspace.rightSplit;
-      const inRightSplit = typeof targetLeaf.getRoot === "function" && targetLeaf.getRoot() === rightSplit;
-      const rightAutoHidden = !document.body.classList.contains("is-mobile")
-        && !document.body.classList.contains("disable-autohide-right-sidebar");
-      const rightVisiblyDocked = Boolean(rightSplit && !rightSplit.collapsed && !rightAutoHidden);
-
-      if (inRightSplit && !rightVisiblyDocked && omniPlugin && typeof omniPlugin.toggleHoverView === "function"
-          && hoverPlugin && typeof hoverPlugin.spawnPopover === "function") {
-        try {
-          await omniPlugin.toggleHoverView();
-        } catch (e) {
-          console.error("[ask-gemini] toggleHoverView error:", e);
-        }
-        await new Promise((r) => setTimeout(r, 450));
-        targetLeaf = this.getOmniChatLeaves()[0] || targetLeaf;
-        activateHoverPopover(targetLeaf);
-        const wv = getActiveWebviewForLeaf(targetLeaf);
-        if (wv) {
-          await this.waitForWebviewInputReady(wv, 12000);
-        }
-        activateHoverPopover(targetLeaf);
-        this.syncOmniSuggestDocks();
-        return targetLeaf;
-      }
-
-      if (inRightSplit && rightSplit?.collapsed) {
-        try { rightSplit.expand(); } catch (_) {}
-      }
-      try { this.app.workspace.revealLeaf(targetLeaf); } catch (_) {}
-      try { this.app.workspace.setActiveLeaf(targetLeaf, { focus: true }); } catch (_) {}
       this.syncOmniSuggestDocks();
-      return targetLeaf;
+      return preferredLeaf;
     }
 
+    const leaves = this.getOmniChatLeaves();
+
+    // P1: If user manually opened a Hover Editor OmniChat and it is visibly open, use it
+    const visibleHoverLeaf = leaves.find((l) => isHoverVisible(l)) || null;
+    if (visibleHoverLeaf) {
+      activateHoverPopover(visibleHoverLeaf);
+      this.syncOmniSuggestDocks();
+      return visibleHoverLeaf;
+    }
+
+    // P2: If a Sidebar OmniChat leaf already exists in rightSplit, reveal & use it (never auto-pop Hover)
+    const sidebarLeaf = leaves.find((l) => isSidebarLeaf(l)) || null;
+    if (sidebarLeaf) {
+      revealSidebarLeaf(sidebarLeaf);
+      this.syncOmniSuggestDocks();
+      return sidebarLeaf;
+    }
+
+    // P3: Nothing visibly open (0 leaves, or only hidden/minimized Hover) -> default to Sidebar OmniChat
+    let targetLeaf = null;
     if (omniPlugin) {
       try {
-        if (typeof omniPlugin.toggleHoverView === "function") {
-          await omniPlugin.toggleHoverView();
+        if (leaves.length > 0 && typeof omniPlugin.toggleView === "function") {
+          await omniPlugin.toggleView();
         } else if (typeof omniPlugin.activateView === "function") {
           await omniPlugin.activateView();
         }
       } catch (e) {
-        console.error("[ask-gemini] open OmniChat error:", e);
+        console.error("[ask-gemini] open sidebar OmniChat error:", e);
       }
       const deadline = Date.now() + 3500;
       while (Date.now() < deadline) {
-        targetLeaf = this.getOmniChatLeaves()[0] || null;
+        const curLeaves = this.getOmniChatLeaves();
+        targetLeaf = curLeaves.find((l) => isSidebarLeaf(l)) || curLeaves[0] || null;
         if (targetLeaf && getActiveWebviewForLeaf(targetLeaf)) break;
         await new Promise((r) => setTimeout(r, 150));
       }
       if (targetLeaf) {
-        activateHoverPopover(targetLeaf);
+        revealSidebarLeaf(targetLeaf);
         const wv = getActiveWebviewForLeaf(targetLeaf);
         if (wv) {
           await this.waitForWebviewInputReady(wv, 12000);
         }
-        activateHoverPopover(targetLeaf);
+        revealSidebarLeaf(targetLeaf);
       }
       this.syncOmniSuggestDocks();
     }
