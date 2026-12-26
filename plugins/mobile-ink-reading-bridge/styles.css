@@ -680,7 +680,7 @@
 
 .mirb-pdf-ask-hint {
   position: absolute;
-  top: 12px;
+  top: 48px;
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;

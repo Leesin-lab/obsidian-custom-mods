@@ -3736,10 +3736,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     if (kind === 'native') {
       return {
         scroll: '.pdf-viewer-container',
-        pageFrame: '.pdf-viewer',
-        page: '.pdf-viewer .page',
+        pageFrame: '.pdf-viewer, .pdfViewer',
+        page: '.pdf-viewer .page, .pdfViewer .page, div.page[data-page-number]',
         stage: '.pdf-container',
-        toolbar: '.pdf-toolbar',
+        toolbar: '.pdf-toolbar:not(.pdf-findbar)',
         textLayer: '.textLayer',
       };
     }
@@ -4903,7 +4903,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       dimEl.textContent = `${Math.round(w)} × ${Math.round(h)}`;
     };
 
-    const onPointerUp = (ev) => {
+    const onPointerUp = async (ev) => {
       if (!ctx.dragging) return;
       ctx.dragging = false;
       ev.preventDefault();
@@ -4914,13 +4914,25 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         clearSelectionBox();
         return;
       }
-      const data = this.compositePdfRegionToPng(rootEl, rect);
+      const snapshotRect = {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      };
+      let data = this.compositePdfRegionToPng(rootEl, snapshotRect);
+      if (!data) {
+        data = await this.captureRegionFallbackViaElectron(rootEl, snapshotRect, overlayEl);
+      }
+      if (this.activePdfAsk !== ctx) return;
       if (!data) {
         clearSelectionBox();
-        new obsidian.Notice('未能截取该区域图像，请确保 PDF 页面已渲染完成');
+        new obsidian.Notice('未能截取该区域图像，请打开开发者工具查看 [mirb] 日志');
         return;
       }
-      renderMenu(data, rect);
+      renderMenu(data, snapshotRect);
     };
 
     const onKeyDown = (ev) => {
@@ -4962,11 +4974,126 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
   }
 
+  collectPdfPageTextInRect(rootEl, viewportRect, kind, sel) {
+    const textChunks = [];
+    const pageEls = Array.from(rootEl.querySelectorAll(sel.page)).filter(
+      (el) => !el.closest('.pdf-thumbnails, .pdf-sidebar-container')
+    );
+    for (const pEl of pageEls) {
+      const r = pEl.getBoundingClientRect();
+      const ix = Math.max(viewportRect.left, r.left);
+      const iy = Math.max(viewportRect.top, r.top);
+      const ir = Math.min(viewportRect.right, r.right);
+      const ib = Math.min(viewportRect.bottom, r.bottom);
+      if (ir - ix < 2 || ib - iy < 2) continue;
+
+      const spans = pEl.querySelectorAll(`${sel.textLayer} span`);
+      const items = [];
+      for (const sp of spans) {
+        const t = String(sp.textContent || '');
+        if (!t.trim()) continue;
+        const sr = sp.getBoundingClientRect();
+        if (sr.width < 1 || sr.height < 1) continue;
+        const cx = sr.left + sr.width / 2;
+        const cy = sr.top + sr.height / 2;
+        if (cx >= ix && cx <= ir && cy >= iy && cy <= ib) {
+          items.push({ text: t, top: sr.top, left: sr.left, h: sr.height });
+        }
+      }
+      if (items.length > 0) {
+        items.sort((a, b) => (Math.abs(a.top - b.top) < Math.min(a.h, b.h) * 0.6 ? a.left - b.left : a.top - b.top));
+        let pageText = '';
+        let prevTop = null;
+        for (const it of items) {
+          if (prevTop !== null && Math.abs(it.top - prevTop) >= Math.max(6, it.h * 0.65)) {
+            pageText += '\n';
+          }
+          pageText += it.text;
+          prevTop = it.top;
+        }
+        const cleaned = pageText.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        if (cleaned) textChunks.push(cleaned);
+      }
+    }
+    return textChunks.join('\n').trim();
+  }
+
+  async captureRegionFallbackViaElectron(rootEl, viewportRect, overlayEl = null) {
+    let wc = null;
+    try {
+      const electron = require('electron');
+      wc = electron?.remote?.getCurrentWebContents?.() || null;
+    } catch (_e) {}
+    if (!wc) {
+      try {
+        const remote = require('@electron/remote');
+        wc = remote?.getCurrentWebContents?.() || null;
+      } catch (_e) {}
+    }
+    if (!wc || typeof wc.capturePage !== 'function') {
+      console.warn('[mirb] capturePage unavailable on this platform');
+      return null;
+    }
+
+    const prevVis = overlayEl ? overlayEl.style.visibility : '';
+    try {
+      if (overlayEl) overlayEl.style.visibility = 'hidden';
+      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+      const clip = {
+        x: Math.max(0, Math.round(viewportRect.left)),
+        y: Math.max(0, Math.round(viewportRect.top)),
+        width: Math.max(1, Math.round(viewportRect.width)),
+        height: Math.max(1, Math.round(viewportRect.height)),
+      };
+      const img = await wc.capturePage(clip);
+      if (!img || (typeof img.isEmpty === 'function' && img.isEmpty())) {
+        console.warn('[mirb] capturePage returned empty image', clip);
+        return null;
+      }
+      const pngDataUrl = img.toDataURL();
+      const size = typeof img.getSize === 'function' ? img.getSize() : { width: clip.width, height: clip.height };
+      const kind = this.getPdfRootKind(rootEl) || 'native';
+      const sel = this.getPdfSelectors(kind);
+      const { basename, sourcePath } = this.getPdfInfoForRoot(rootEl);
+      const scrollEl = rootEl.querySelector(sel.scroll);
+      const pos = scrollEl ? this.measurePdfPosition(rootEl, scrollEl, kind) : null;
+      const pageLabel = pos?.pageNumber ? String(pos.pageNumber) : '1';
+      const safeFile = `${(basename || 'pdf').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)}_p${pageLabel}.png`;
+      const extractedText = this.collectPdfPageTextInRect(rootEl, viewportRect, kind, sel);
+
+      return {
+        pngDataUrl,
+        filename: safeFile,
+        basename: basename || 'PDF',
+        sourcePath,
+        pageLabel,
+        extractedText,
+        width: size.width,
+        height: size.height,
+        via: 'capturePage',
+      };
+    } catch (e) {
+      console.error('[mirb] captureRegionFallbackViaElectron failed:', e);
+      return null;
+    } finally {
+      if (overlayEl) overlayEl.style.visibility = prevVis;
+    }
+  }
+
   compositePdfRegionToPng(rootEl, viewportRect) {
     if (!rootEl || !viewportRect || viewportRect.width < 4 || viewportRect.height < 4) return null;
-    const kind = this.getPdfRootKind(rootEl) || 'ink';
+    const kind = this.getPdfRootKind(rootEl) || 'native';
     const sel = this.getPdfSelectors(kind);
-    const pageEls = Array.from(rootEl.querySelectorAll(sel.page));
+
+    let pageEls = Array.from(rootEl.querySelectorAll(sel.page)).filter(
+      (el) => !el.closest('.pdf-thumbnails, .pdf-sidebar-container')
+    );
+    if (pageEls.length === 0 && kind === 'native') {
+      pageEls = Array.from(rootEl.querySelectorAll('[data-page-number]')).filter(
+        (el) => !el.closest('.pdf-thumbnails, .pdf-sidebar-container')
+      );
+    }
+
     const hits = [];
     for (let i = 0; i < pageEls.length; i++) {
       const pEl = pageEls[i];
@@ -4987,7 +5114,6 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         });
       }
     }
-    if (hits.length === 0) return null;
 
     const rawScale = Math.min(2.5, Math.max(1.5, window.devicePixelRatio || 2));
     const maxSide = 2000;
@@ -5008,18 +5134,33 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     ctx2d.fillStyle = '#ffffff';
     ctx2d.fillRect(0, 0, outW, outH);
 
+    let drewAnyCanvas = false;
+    const skippedReasons = [];
+    const drawnCanvasSet = new Set();
     const drawCanvasLayer = (canvasEl) => {
-      if (!(canvasEl instanceof HTMLCanvasElement)) return;
-      if (!canvasEl.width || !canvasEl.height) return;
+      if (!canvasEl || canvasEl.tagName !== 'CANVAS' || drawnCanvasSet.has(canvasEl)) return;
+      if (!canvasEl.width || !canvasEl.height) {
+        skippedReasons.push('zero-bitmap');
+        return;
+      }
       const st = window.getComputedStyle(canvasEl);
-      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return;
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) {
+        skippedReasons.push(`hidden:${st.display}/${st.visibility}/${st.opacity}`);
+        return;
+      }
       const cRect = canvasEl.getBoundingClientRect();
-      if (cRect.width < 2 || cRect.height < 2) return;
+      if (cRect.width < 2 || cRect.height < 2) {
+        skippedReasons.push('zero-rect');
+        return;
+      }
       const ix = Math.max(viewportRect.left, cRect.left);
       const iy = Math.max(viewportRect.top, cRect.top);
       const ir = Math.min(viewportRect.right, cRect.right);
       const ib = Math.min(viewportRect.bottom, cRect.bottom);
-      if (ir - ix < 1 || ib - iy < 1) return;
+      if (ir - ix < 1 || ib - iy < 1) {
+        skippedReasons.push('no-overlap');
+        return;
+      }
 
       const sx = ((ix - cRect.left) / cRect.width) * canvasEl.width;
       const sy = ((iy - cRect.top) / cRect.height) * canvasEl.height;
@@ -5031,7 +5172,11 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const dh = (ib - iy) * fitScale;
       try {
         ctx2d.drawImage(canvasEl, sx, sy, sw, sh, dx, dy, dw, dh);
-      } catch (_e) {}
+        drawnCanvasSet.add(canvasEl);
+        drewAnyCanvas = true;
+      } catch (e) {
+        skippedReasons.push(`drawErr:${e?.message || e}`);
+      }
     };
 
     const textChunks = [];
@@ -5085,6 +5230,45 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     }
 
+    // Last-resort pure-DOM canvas scan for native PDF (handles unexpected wrapper structures)
+    const fallbackPageNums = [];
+    if (!drewAnyCanvas && kind === 'native') {
+      const allCanvases = Array.from(rootEl.querySelectorAll('canvas')).filter(
+        (c) => !c.closest('.pdf-thumbnails, .pdf-sidebar-container')
+      );
+      for (const c of allCanvases) {
+        const before = drewAnyCanvas;
+        const prevCount = drawnCanvasSet.size;
+        drawCanvasLayer(c);
+        if (drawnCanvasSet.size > prevCount || (!before && drewAnyCanvas)) {
+          const holder = c.closest('[data-page-number]');
+          if (holder) {
+            const pn = this.getPdfPageNumberFromEl(holder, 0);
+            if (!fallbackPageNums.includes(pn)) fallbackPageNums.push(pn);
+          }
+        }
+      }
+      if (drewAnyCanvas && textChunks.length === 0) {
+        const t = this.collectPdfPageTextInRect(rootEl, viewportRect, kind, sel);
+        if (t) textChunks.push(t);
+      }
+    }
+
+    if (!drewAnyCanvas) {
+      console.warn('[mirb] compositePdfRegionToPng: 0 canvas pixels drawn, will fallback to capturePage', {
+        kind,
+        pageSel: sel.page,
+        pageCount: pageEls.length,
+        hitCount: hits.length,
+        totalRootCanvases: rootEl.querySelectorAll('canvas').length,
+        canvasesInHits: hits.map((h) => h.pageEl.querySelectorAll('canvas').length),
+        skippedReasons: skippedReasons.slice(0, 12),
+        rect: viewportRect,
+        rootClass: rootEl.className,
+      });
+      return null;
+    }
+
     let pngDataUrl = '';
     try {
       pngDataUrl = outCanvas.toDataURL('image/png');
@@ -5094,7 +5278,16 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
 
     const { basename, sourcePath } = this.getPdfInfoForRoot(rootEl);
-    const pageNums = hits.map((h) => h.pageNumber);
+    let pageNums = hits.map((h) => h.pageNumber);
+    if (pageNums.length === 0) {
+      if (fallbackPageNums.length > 0) {
+        pageNums = fallbackPageNums.sort((a, b) => a - b);
+      } else {
+        const scrollEl = rootEl.querySelector(sel.scroll);
+        const pos = scrollEl ? this.measurePdfPosition(rootEl, scrollEl, kind) : null;
+        pageNums = [pos?.pageNumber || 1];
+      }
+    }
     const pageLabel = pageNums.length > 1
       ? `${pageNums[0]}-${pageNums[pageNums.length - 1]}`
       : String(pageNums[0]);
