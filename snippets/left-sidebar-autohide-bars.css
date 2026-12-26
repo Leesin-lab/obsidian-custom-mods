@@ -148,7 +148,6 @@ body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mo
   left: 0 !important;
   height: 100% !important;
   z-index: 44 !important;
-  contain: layout style !important;
   -webkit-app-region: no-drag !important;
   background-color: var(--background-secondary) !important;
   border-right: 1px solid var(--background-modifier-border) !important;
@@ -267,7 +266,6 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.m
   right: 0 !important;
   height: 100% !important;
   z-index: 44 !important;
-  contain: layout style !important;
   overflow: hidden !important;
   -webkit-app-region: no-drag !important;
   background-color: var(--background-secondary) !important;
@@ -295,8 +293,8 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.m
   transition-delay: 50ms !important;
 }
 
-/* 仅聚焦原生输入框（大纲搜索/Claudian 文本域）或打开菜单时保持展开；排除 OmniChat <webview> 自动 focus 导致移出鼠标后弹回卡死 */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):has(input:focus, textarea:focus, [contenteditable="true"]:focus),
+/* 聚焦输入框（Claudian/OmniChat/大纲搜索）或打开菜单时 0ms 立即展开并保持 */
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):focus-within,
 body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):has(.has-active-menu) {
   transform: translateX(0) !important;
   opacity: 1 !important;
@@ -305,6 +303,6 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.m
 }
 
 /* 收起态屏蔽内部子元素点击，避免点击文章右缘或滚动条时误触右侧栏 */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):not(:hover):not(:has(input:focus, textarea:focus, [contenteditable="true"]:focus)):not(:has(.has-active-menu)) > * {
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):not(:hover):not(:focus-within):not(:has(.has-active-menu)) > * {
   pointer-events: none;
 }
