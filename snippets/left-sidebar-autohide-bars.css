@@ -285,16 +285,17 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar).mod-macos.is-hidden-fr
   height: calc(100% - var(--header-height, 40px)) !important;
 }
 
-/* 鼠标移至右缘 10px 触发区时滑出（带 50ms 轻微防误触延迟，避免轻扫滚动条误弹出） */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):hover {
+/* 鼠标移至右缘 10px 触发区或由坐标控制器激活 .is-autohide-open 时滑出 */
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):hover,
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed).is-autohide-open {
   transform: translateX(0) !important;
   opacity: 1 !important;
   box-shadow: -10px 0 28px rgba(0, 0, 0, 0.34) !important;
-  transition-delay: 50ms !important;
+  transition-delay: 0ms !important;
 }
 
-/* 聚焦输入框（Claudian/OmniChat/大纲搜索）或打开菜单时 0ms 立即展开并保持 */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):focus-within,
+/* 仅聚焦原生输入框（大纲搜索/Claudian 文本域）或打开菜单时保持展开；<webview> 焦点由坐标状态机平滑托管，防止跳动或卡死 */
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):has(input:focus, textarea:focus, [contenteditable="true"]:focus),
 body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):has(.has-active-menu) {
   transform: translateX(0) !important;
   opacity: 1 !important;
@@ -302,7 +303,7 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.m
   transition-delay: 0ms !important;
 }
 
-/* 收起态屏蔽内部子元素点击，避免点击文章右缘或滚动条时误触右侧栏 */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):not(:hover):not(:focus-within):not(:has(.has-active-menu)) > * {
+/* 收起态屏蔽内部子元素点击，展开态（含 .is-autohide-open）稳定放行防止 <webview> 命中区振荡跳动 */
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):not(:hover):not(.is-autohide-open):not(:has(input:focus, textarea:focus, [contenteditable="true"]:focus)):not(:has(.has-active-menu)) > * {
   pointer-events: none;
 }

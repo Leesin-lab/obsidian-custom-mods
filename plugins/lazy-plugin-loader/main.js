@@ -1,6 +1,6 @@
 "use strict";
 
-const { Plugin, Notice } = require("obsidian");
+const { Plugin, Notice, Platform } = require("obsidian");
 
 const LAZY_TARGETS = [
   "gogoga-mindmap",
@@ -106,6 +106,160 @@ class LazyPluginLoader extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       checkActiveAndVisibleLeaves();
     });
+
+    if (!Platform.isMobile) {
+      this.installRightSidebarAutoHideController();
+    }
+  }
+
+  onunload() {
+    this._cleanupRightAutoHide?.();
+  }
+
+  installRightSidebarAutoHideController() {
+    let isOpen = false;
+    let openTimer = 0;
+    let closeTimer = 0;
+    let cachedVw = window.innerWidth || 1200;
+    let cachedDrawerW = 380;
+
+    const getRightSplitEl = () =>
+      document.querySelector(".workspace-split.mod-right-split, .workspace-split.mod-secondary-split");
+
+    const isAutoHideActive = () =>
+      !Platform.isMobile && !document.body.classList.contains("disable-autohide-right-sidebar");
+
+    const syncGeometry = () => {
+      cachedVw = window.innerWidth || cachedVw;
+      const rs = getRightSplitEl();
+      if (rs) {
+        const w = rs.offsetWidth;
+        if (w > 120) cachedDrawerW = w;
+      }
+    };
+
+    const hasNativeInputOrMenu = (rs) => {
+      if (!rs) return false;
+      if (rs.querySelector(".has-active-menu")) return true;
+      const ae = document.activeElement;
+      if (ae && rs.contains(ae)) {
+        const tag = ae.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || ae.getAttribute?.("contenteditable") === "true") {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const cancelOpen = () => {
+      if (openTimer) {
+        window.clearTimeout(openTimer);
+        openTimer = 0;
+      }
+    };
+    const cancelClose = () => {
+      if (closeTimer) {
+        window.clearTimeout(closeTimer);
+        closeTimer = 0;
+      }
+    };
+
+    const openDrawer = () => {
+      cancelOpen();
+      cancelClose();
+      if (!isAutoHideActive()) return;
+      const rsObj = this.app.workspace.rightSplit;
+      if (rsObj && rsObj.collapsed) {
+        try { rsObj.expand(); } catch (_) {}
+      }
+      const rs = getRightSplitEl();
+      if (!rs) return;
+      syncGeometry();
+      if (!rs.classList.contains("is-autohide-open")) {
+        rs.classList.add("is-autohide-open");
+      }
+      isOpen = true;
+    };
+
+    const closeDrawer = () => {
+      cancelClose();
+      const rs = getRightSplitEl();
+      if (hasNativeInputOrMenu(rs)) return;
+      if (rs) {
+        rs.classList.remove("is-autohide-open");
+        const ae = document.activeElement;
+        if (ae && ae.tagName === "WEBVIEW" && rs.contains(ae)) {
+          try { ae.blur(); } catch (_) {}
+        }
+      }
+      isOpen = false;
+    };
+
+    const scheduleOpen = () => {
+      if (isOpen || openTimer) return;
+      openTimer = window.setTimeout(openDrawer, 45);
+    };
+
+    const scheduleClose = (delay = 220) => {
+      if (!isOpen || closeTimer) return;
+      closeTimer = window.setTimeout(closeDrawer, delay);
+    };
+
+    const onPointerMove = (ev) => {
+      if (!isAutoHideActive()) {
+        if (isOpen) closeDrawer();
+        return;
+      }
+      const x = ev.clientX;
+      if (isOpen) {
+        const threshold = cachedVw - cachedDrawerW - 14;
+        if (x < threshold) {
+          scheduleClose(220);
+        } else {
+          cancelClose();
+        }
+      } else {
+        if (x >= cachedVw - 12) {
+          scheduleOpen();
+        } else {
+          cancelOpen();
+        }
+      }
+    };
+
+    const onDocLeave = () => {
+      cancelOpen();
+      if (isOpen) scheduleClose(200);
+    };
+
+    const onWinBlur = () => {
+      cancelOpen();
+      // Do not close when focus moves into an embedded <webview> inside the right sidebar
+      const rs = getRightSplitEl();
+      const ae = document.activeElement;
+      if (rs && ae && ae.tagName === "WEBVIEW" && rs.contains(ae)) return;
+      if (isOpen) scheduleClose(180);
+    };
+
+    const onResize = () => syncGeometry();
+
+    syncGeometry();
+    document.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
+    document.documentElement.addEventListener("mouseleave", onDocLeave, { passive: true });
+    window.addEventListener("blur", onWinBlur, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+    this.registerEvent(this.app.workspace.on("layout-change", onResize));
+
+    this._cleanupRightAutoHide = () => {
+      cancelOpen();
+      cancelClose();
+      document.removeEventListener("pointermove", onPointerMove, { capture: true });
+      document.documentElement.removeEventListener("mouseleave", onDocLeave);
+      window.removeEventListener("blur", onWinBlur);
+      window.removeEventListener("resize", onResize);
+      const rs = getRightSplitEl();
+      if (rs) rs.classList.remove("is-autohide-open");
+    };
   }
 
   isPluginLoaded(id) {
