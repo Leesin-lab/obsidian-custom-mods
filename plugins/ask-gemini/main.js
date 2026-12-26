@@ -163,6 +163,11 @@ class AskGeminiPlugin extends Plugin {
     this.aiNotesWindowFocusHandler = null;
     this.aiNotesWindowFocusTimer = null;
 
+    // 渲染 ChatGPT/OmniChat 同步保存的结构化视觉卡片（网格卡 / 步骤流）
+    this.registerMarkdownCodeBlockProcessor("oc-card", (source, el) => {
+      this.renderOcCardBlock(source, el);
+    });
+
     this.addCommand({
       id: "send-selection",
       name: "问 OmniChat：带上下文填入当前对话",
@@ -3412,6 +3417,67 @@ return "OK"
     this.omniAutoSaveInterval = null;
   }
 
+  renderOcCardBlock(source, el) {
+    let data = null;
+    try {
+      data = JSON.parse(String(source || "").trim());
+    } catch (_e) {
+      const pre = el.createEl("pre", { cls: "ag-oc-card-fallback" });
+      pre.setText(String(source || "").trim());
+      return;
+    }
+    const blocks = data && Array.isArray(data.blocks) ? data.blocks : [];
+    if (!blocks.length) {
+      const pre = el.createEl("pre", { cls: "ag-oc-card-fallback" });
+      pre.setText(String(source || "").trim());
+      return;
+    }
+
+    const card = el.createDiv({ cls: "ag-oc-card" });
+    if (data.title) {
+      card.createDiv({ cls: "ag-oc-card-heading", text: String(data.title) });
+    }
+    for (const blk of blocks) {
+      if (!blk || typeof blk !== "object") continue;
+      if (blk.type === "heading" && blk.text) {
+        card.createDiv({ cls: "ag-oc-card-heading", text: String(blk.text) });
+      } else if (blk.type === "note" && blk.text) {
+        card.createDiv({ cls: "ag-oc-card-note", text: String(blk.text) });
+      } else if (blk.type === "text" && blk.text) {
+        card.createDiv({ cls: "ag-oc-card-text", text: String(blk.text) });
+      } else if (blk.type === "grid" && Array.isArray(blk.items) && blk.items.length) {
+        const cols = Math.max(2, Math.min(6, Number(blk.cols) || blk.items.length));
+        const grid = card.createDiv({ cls: "ag-oc-card-grid" });
+        grid.style.setProperty("--ag-oc-cols", String(cols));
+        for (const it of blk.items) {
+          if (!it || typeof it !== "object") continue;
+          const tile = grid.createDiv({ cls: "ag-oc-card-tile" });
+          if (it.title !== undefined && String(it.title).trim()) {
+            tile.createDiv({ cls: "ag-oc-card-tile-title", text: String(it.title).trim() });
+          }
+          if (it.sub !== undefined && String(it.sub).trim()) {
+            tile.createDiv({ cls: "ag-oc-card-tile-sub", text: String(it.sub).trim() });
+          }
+        }
+      } else if (blk.type === "steps" && Array.isArray(blk.items) && blk.items.length) {
+        const list = card.createDiv({ cls: "ag-oc-card-steps" });
+        blk.items.forEach((it, idx) => {
+          if (!it || typeof it !== "object") return;
+          const row = list.createDiv({ cls: "ag-oc-card-step" });
+          row.createDiv({ cls: "ag-oc-card-step-num", text: String(it.num !== undefined ? it.num : idx + 1) });
+          const content = row.createDiv({ cls: "ag-oc-card-step-content" });
+          if (it.title) content.createDiv({ cls: "ag-oc-card-step-title", text: String(it.title) });
+          if (it.body) content.createDiv({ cls: "ag-oc-card-step-body", text: String(it.body) });
+        });
+      } else if (blk.type === "bullets" && Array.isArray(blk.items) && blk.items.length) {
+        const ul = card.createEl("ul", { cls: "ag-oc-card-bullets" });
+        for (const it of blk.items) {
+          if (it !== undefined && String(it).trim()) ul.createEl("li", { text: String(it).trim() });
+        }
+      }
+    }
+  }
+
   buildOmniExtractConversationJS(forceFull = false) {
     function omniExtractConversationInPage(FORCE_FULL) {
       try {
@@ -3640,6 +3706,220 @@ return "OK"
           return s;
         }
 
+        function parseAlphaFromColor(c) {
+          const s = String(c || "").trim().toLowerCase();
+          if (!s || s === "transparent") return 0;
+          const m = s.match(/rgba?\(([^)]+)\)/);
+          if (!m) return 1;
+          const parts = m[1].split(/[,/]/).map(function (x) { return parseFloat(x.trim()); });
+          if (parts.length >= 4 && !isNaN(parts[3])) return parts[3];
+          return 1;
+        }
+
+        function hasVisibleBoxBorder(el) {
+          try {
+            const cs = getComputedStyle(el);
+            const bt = parseFloat(cs.borderTopWidth) || 0;
+            const bb = parseFloat(cs.borderBottomWidth) || 0;
+            const bl = parseFloat(cs.borderLeftWidth) || 0;
+            const br = parseFloat(cs.borderRightWidth) || 0;
+            if (bt < 0.5 || bb < 0.5 || bl < 0.5 || br < 0.5) return false;
+            return parseAlphaFromColor(cs.borderTopColor) > 0.04;
+          } catch (_e) {
+            return false;
+          }
+        }
+
+        function isHorizontalCardRow(el) {
+          if (!el || el.nodeType !== 1) return false;
+          const kids = Array.from(el.children || []).filter(function (c) {
+            return c.nodeType === 1 && !skipEl(c) && (c.innerText || c.textContent || "").trim().length > 0;
+          });
+          if (kids.length < 2 || kids.length > 6) return false;
+          try {
+            const cs = getComputedStyle(el);
+            const disp = cs.display || "";
+            if (disp.indexOf("grid") !== -1) {
+              const cols = String(cs.gridTemplateColumns || "").trim().split(/\s+/).filter(Boolean);
+              if (cols.length >= 2) {
+                const r0 = kids[0].getBoundingClientRect();
+                const r1 = kids[1].getBoundingClientRect();
+                if (r0.width > 16 && r1.width > 16 && Math.abs(r0.top - r1.top) <= 18 && r1.left >= r0.right - 8) {
+                  return true;
+                }
+              }
+            }
+            if (disp.indexOf("flex") !== -1 && String(cs.flexDirection || "row").indexOf("row") !== -1) {
+              let aligned = true;
+              const top0 = kids[0].getBoundingClientRect().top;
+              for (let i = 1; i < kids.length; i++) {
+                const prevR = kids[i - 1].getBoundingClientRect();
+                const curR = kids[i].getBoundingClientRect();
+                if (curR.width < 20 || Math.abs(curR.top - top0) > 18 || curR.left < prevR.right - 8) {
+                  aligned = false;
+                  break;
+                }
+              }
+              if (aligned) {
+                const boxed = kids.filter(function (k) {
+                  if (hasVisibleBoxBorder(k)) return true;
+                  try { return parseAlphaFromColor(getComputedStyle(k).backgroundColor) > 0.04; } catch (_e) { return false; }
+                }).length;
+                if (boxed >= 2) return true;
+              }
+            }
+          } catch (_e) {}
+          return false;
+        }
+
+        function getCleanLines(el) {
+          const raw = String(el.innerText || el.textContent || "");
+          return raw.split(/\r?\n/).map(function (s) { return s.replace(/\s+/g, " ").trim(); }).filter(Boolean);
+        }
+
+        function extractOcCardData(shell) {
+          if (!shell || !isChatGPT || shell.nodeType !== 1) return null;
+          if (shell.querySelector("form, textarea, input, pre, table, code-block")) return null;
+          const totalText = String(shell.innerText || shell.textContent || "").trim();
+          if (!totalText || totalText.length > 1800) return null;
+
+          const blocks = [];
+          let hasRichLayout = false;
+
+          function pushHeadingOrText(node) {
+            const text = String(node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+            if (!text) return;
+            try {
+              const cs = getComputedStyle(node);
+              const fw = parseInt(cs.fontWeight, 10) || 400;
+              const fs = parseFloat(cs.fontSize) || 14;
+              const op = parseFloat(cs.opacity);
+              if (/^H[1-6]$/.test(node.tagName) || (fw >= 600 && text.length <= 36 && text.indexOf("。") === -1)) {
+                blocks.push({ type: "heading", text: text });
+                return;
+              }
+              if (text.length <= 90 && (fs <= 12.6 || (!isNaN(op) && op < 0.85))) {
+                blocks.push({ type: "note", text: text });
+                return;
+              }
+            } catch (_e) {}
+            blocks.push({ type: "text", text: text });
+          }
+
+          function walk(container) {
+            const kids = Array.from(container.children || []).filter(function (c) {
+              return c.nodeType === 1 && !skipEl(c);
+            });
+            if (!kids.length) {
+              pushHeadingOrText(container);
+              return;
+            }
+            for (let i = 0; i < kids.length; i++) {
+              const ch = kids[i];
+              const txt = String(ch.innerText || ch.textContent || "").trim();
+              if (!txt) continue;
+
+              if (isHorizontalCardRow(ch)) {
+                const tileEls = Array.from(ch.children || []).filter(function (c) {
+                  return c.nodeType === 1 && !skipEl(c) && String(c.innerText || c.textContent || "").trim().length > 0;
+                });
+                const items = tileEls.map(function (te) {
+                  const lines = getCleanLines(te);
+                  return {
+                    title: lines[0] || "",
+                    sub: lines.slice(1).join(" · "),
+                  };
+                });
+                if (items.length >= 2) {
+                  hasRichLayout = true;
+                  blocks.push({ type: "grid", cols: Math.min(items.length, 6), items: items });
+                  continue;
+                }
+              }
+
+              if (ch.tagName === "OL") {
+                const lis = Array.from(ch.children || []).filter(function (c) { return c.tagName === "LI"; });
+                if (lis.length >= 2) {
+                  const items = lis.map(function (li, idx) {
+                    const lines = getCleanLines(li);
+                    let num = String(idx + 1);
+                    let title = lines[0] || "";
+                    let body = lines.slice(1).join(" ");
+                    if (/^\d{1,2}$/.test(title) && lines.length >= 2) {
+                      num = title;
+                      title = lines[1];
+                      body = lines.slice(2).join(" ");
+                    }
+                    return { num: num, title: title, body: body };
+                  });
+                  hasRichLayout = true;
+                  blocks.push({ type: "steps", items: items });
+                  continue;
+                }
+              }
+
+              if (ch.tagName === "UL") {
+                const lis = Array.from(ch.children || []).filter(function (c) { return c.tagName === "LI"; });
+                const bullets = lis.map(function (li) { return String(li.innerText || li.textContent || "").replace(/\s+/g, " ").trim(); }).filter(Boolean);
+                if (bullets.length) {
+                  blocks.push({ type: "bullets", items: bullets });
+                  continue;
+                }
+              }
+
+              // 检测由 div 组成的编号步骤列表（如左侧圆形数字 1/2/3 + 右侧标题与描述）
+              const subKids = Array.from(ch.children || []).filter(function (c) {
+                return c.nodeType === 1 && !skipEl(c) && String(c.innerText || c.textContent || "").trim().length > 0;
+              });
+              if (subKids.length >= 2) {
+                const stepItems = [];
+                let allSteps = true;
+                for (let s = 0; s < subKids.length; s++) {
+                  const sk = subKids[s];
+                  const skLines = getCleanLines(sk);
+                  if (skLines.length >= 2 && /^\d{1,2}$/.test(skLines[0])) {
+                    stepItems.push({ num: skLines[0], title: skLines[1], body: skLines.slice(2).join(" ") });
+                  } else {
+                    allSteps = false;
+                    break;
+                  }
+                }
+                if (allSteps && stepItems.length >= 2) {
+                  hasRichLayout = true;
+                  blocks.push({ type: "steps", items: stepItems });
+                  continue;
+                }
+              }
+
+              if (subKids.length > 0 && (ch.tagName === "DIV" || ch.tagName === "SECTION" || ch.tagName === "ARTICLE")) {
+                walk(ch);
+              } else {
+                pushHeadingOrText(ch);
+              }
+            }
+          }
+
+          walk(shell);
+          if (!hasRichLayout || !blocks.length) return null;
+          return { blocks: blocks };
+        }
+
+        function maybeConvertChatGPTCard(node) {
+          if (!isChatGPT || !node || node.nodeType !== 1) return "";
+          if (node.tagName !== "DIV" && node.tagName !== "SECTION") return "";
+          const cls = typeof node.className === "string" ? node.className : "";
+          if (/\b(markdown|prose|katex|katex-display)\b/.test(cls)) return "";
+          if (node.closest && node.closest("pre, code-block, table")) return "";
+          let radius = 0;
+          try { radius = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0; } catch (_e) {}
+          const isBorderedCard = hasVisibleBoxBorder(node) && radius >= 6;
+          const isBareGrid = isHorizontalCardRow(node);
+          if (!isBorderedCard && !isBareGrid) return "";
+          const cardData = extractOcCardData(node);
+          if (!cardData) return "";
+          return "\n\n```oc-card\n" + JSON.stringify(cardData, null, 2) + "\n```\n\n";
+        }
+
         function convert(node) {
           if (!node) return '';
           if (node.nodeType === 3) {
@@ -3762,6 +4042,8 @@ return "OK"
             return ticks + t.replace(/\n/g, ' ') + ticks;
           }
           if (tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE' || tag === 'MESSAGE-CONTENT' || tag === 'QUERY-TEXT-LINE') {
+            const cardMd = maybeConvertChatGPTCard(node);
+            if (cardMd) return cardMd;
             const divInner = children(node);
             if (!divInner) return '';
             return '\n' + divInner + '\n';
