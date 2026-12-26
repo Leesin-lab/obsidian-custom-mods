@@ -925,3 +925,110 @@
 	color: var(--text-normal);
 	word-break: break-word;
 }
+
+/* Draggable vertical split divider for Float Search dual-pane modal */
+.float-search-modal-content.srs-has-splitter > .float-search-modal-search-ctn {
+	flex: 0 0 var(--srs-fs-left-ratio, 50%) !important;
+	width: var(--srs-fs-left-ratio, 50%) !important;
+	min-width: 220px;
+	max-width: calc(100% - 220px);
+	border-right: none !important;
+	box-sizing: border-box;
+}
+
+.float-search-modal-content.srs-has-splitter > .float-search-modal-file-ctn {
+	flex: 1 1 0% !important;
+	width: auto !important;
+	min-width: 220px;
+	box-sizing: border-box;
+	overflow: hidden;
+}
+
+.srs-fs-splitter {
+	position: relative;
+	flex: 0 0 10px;
+	width: 10px;
+	height: 100%;
+	margin-left: -3px;
+	margin-right: -7px;
+	z-index: 25;
+	cursor: col-resize;
+	user-select: none;
+	touch-action: none;
+}
+
+.srs-fs-splitter::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 3px;
+	width: 1px;
+	background: var(--background-modifier-border);
+	transition: background-color 120ms ease, width 120ms ease, transform 120ms ease;
+	pointer-events: none;
+}
+
+.srs-fs-splitter:hover::before,
+.srs-fs-splitter.is-dragging::before {
+	width: 3px;
+	transform: translateX(-1px);
+	background: var(--interactive-accent);
+}
+
+.srs-fs-splitter::after {
+	content: "";
+	position: absolute;
+	top: 50%;
+	left: 3.5px;
+	width: 4px;
+	height: 36px;
+	transform: translate(-50%, -50%);
+	border-radius: 999px;
+	background: var(--text-faint);
+	opacity: 0;
+	transition: opacity 120ms ease, background-color 120ms ease;
+	pointer-events: none;
+}
+
+.srs-fs-splitter:hover::after,
+.srs-fs-splitter.is-dragging::after {
+	opacity: 0.9;
+	background: var(--interactive-accent);
+}
+
+.srs-fs-split-badge {
+	position: fixed;
+	z-index: 1100;
+	padding: 3px 8px;
+	border-radius: 999px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+	color: var(--text-normal);
+	font-size: 11.5px;
+	font-weight: 500;
+	line-height: 1.25;
+	font-variant-numeric: tabular-nums;
+	pointer-events: none;
+	user-select: none;
+	white-space: nowrap;
+}
+
+body.srs-fs-resizing,
+body.srs-fs-resizing * {
+	cursor: col-resize !important;
+	user-select: none !important;
+}
+
+.is-phone .float-search-modal-content.srs-has-splitter > .float-search-modal-search-ctn,
+.is-phone .float-search-modal-content.srs-has-splitter > .float-search-modal-file-ctn {
+	flex: 0 0 50% !important;
+	width: 100% !important;
+	min-width: 0;
+	max-width: none;
+}
+
+.is-phone .srs-fs-splitter {
+	display: none !important;
+}

@@ -65,6 +65,7 @@ const PATH_PREFIX_RE = /^\s*path:"([^"]+)"\s*/i;
 const RECENT_FOLDERS_KEY = "srs_recent_folders_v1";
 const EXPANDED_FOLDERS_KEY = "srs_expanded_folders_v1";
 const SEARCH_HISTORY_KEY = "srs_search_history_v1";
+const FLOAT_SEARCH_SPLIT_RATIO_KEY = "srs_fs_split_ratio_v1";
 const OPERATOR_SUGGEST_RE = /(?:^|\s)(?:tag|file|path|line|block|section|task|task-todo|task-done):[^\s]*$|(?:^|\s)\[[^\]]*$/i;
 const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/;
 const GGT_META_RE = /^\s*<!--\s*gogoga-table:[\s\S]*?-->\s*$/i;
@@ -513,6 +514,8 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.folderPopoverCleanup = null;
     this.activeJumpToken = 0;
     this.activeJumpCleanup = null;
+    this.activeSplitDragCleanup = null;
+    this.splitBadgeEl = null;
 
     // Capture clicks and Enter jumps from Float Search / sidebar search
     // so we can recalibrate scroll position after gogoga-table async rendering
@@ -679,6 +682,7 @@ class SearchRenderAndScopePlugin extends Plugin {
             if (node instanceof HTMLElement && (node.matches(".float-search-modal, .float-search-modal-container") || node.querySelector?.(".float-search-modal"))) {
               checkNativeSuggest = true;
               if (this.imgHoverEl || this.imgHoverTimer) this.hideImgHoverPreview();
+              if (this.activeSplitDragCleanup) this.activeSplitDragCleanup();
             }
           }
         }
@@ -710,6 +714,7 @@ class SearchRenderAndScopePlugin extends Plugin {
       if (needScanControls) {
         this._syncScopedSearchObservers?.();
         this.scanSearchControls();
+        this.syncFloatSearchSplitters();
         this.scanAllFileTitles();
         this.suppressFloatSearchNativeSuggest();
       } else if (checkNativeSuggest) {
@@ -731,19 +736,28 @@ class SearchRenderAndScopePlugin extends Plugin {
         const obs = new MutationObserver((mutations) => {
           if (this.isApplyingRender) return;
           let needScan = false;
+          let needSplitterSync = false;
           for (const m of mutations) {
             if (m.type === "childList") {
               for (const node of m.addedNodes) {
                 if (!(node instanceof HTMLElement)) continue;
+                if (node.classList.contains("srs-fs-splitter")) continue;
                 if (node.closest(".srs-rendered, .srs-file-path")) continue;
+                if (node.matches(".float-search-modal-file-ctn, .float-search-modal-content")) needSplitterSync = true;
                 if (node.matches(".search-input-container, .search-row") || node.querySelector(".search-input-container")) needScan = true;
                 if (node.matches(".search-result-file-title")) this.decorateFileTitle(node);
                 else if (node.querySelectorAll) node.querySelectorAll(".search-result-file-title").forEach((el) => this.decorateFileTitle(el));
                 if (node.matches(".search-result-file-match")) this.enqueueMatch(node);
                 else if (node.querySelectorAll) node.querySelectorAll(".search-result-file-match").forEach((el) => this.enqueueMatch(el));
               }
+              for (const node of m.removedNodes) {
+                if (!(node instanceof HTMLElement)) continue;
+                if (node.classList.contains("srs-fs-splitter")) continue;
+                if (node.matches(".float-search-modal-file-ctn, .float-search-modal-content")) needSplitterSync = true;
+              }
             }
           }
+          if (needSplitterSync) this.syncFloatSearchSplitters();
           if (needScan) {
             this.scanSearchControls();
             this.scanAllFileTitles();
@@ -758,6 +772,7 @@ class SearchRenderAndScopePlugin extends Plugin {
 
     window.setTimeout(() => {
       this.scanSearchControls();
+      this.syncFloatSearchSplitters();
       this.scanAllFileTitles();
       this.scanAllMatches();
       this.suppressFloatSearchNativeSuggest();
@@ -769,6 +784,8 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.hideImgHoverPreview();
     this.closeImgLightbox();
     this.cancelActiveJump();
+    if (this.activeSplitDragCleanup) this.activeSplitDragCleanup();
+    this.cleanupFloatSearchSplitters();
     document.querySelectorAll(".suggestion-container.mod-search-suggestion.srs-hidden-suggest").forEach((el) => el.classList.remove("srs-hidden-suggest"));
     if (this.mutationObs) this.mutationObs.disconnect();
     if (this.intersectionObs) this.intersectionObs.disconnect();
@@ -808,6 +825,205 @@ class SearchRenderAndScopePlugin extends Plugin {
     try {
       window.localStorage.setItem(key, val ? "true" : "false");
     } catch (_) {}
+  }
+
+  loadSplitRatio() {
+    try {
+      const raw = Number.parseFloat(window.localStorage.getItem(FLOAT_SEARCH_SPLIT_RATIO_KEY) || "");
+      if (Number.isFinite(raw) && raw >= 20 && raw <= 80) return raw;
+    } catch (_) {}
+    return 50;
+  }
+
+  saveSplitRatio(pct) {
+    const clamped = Math.max(20, Math.min(80, Number(pct) || 50));
+    try {
+      window.localStorage.setItem(FLOAT_SEARCH_SPLIT_RATIO_KEY, clamped.toFixed(2));
+    } catch (_) {}
+  }
+
+  applySplitRatio(contentEl, splitterEl, pct) {
+    const clamped = Math.max(20, Math.min(80, Number(pct) || 50));
+    contentEl.style.setProperty("--srs-fs-left-ratio", `${clamped.toFixed(2)}%`);
+    if (splitterEl) {
+      splitterEl.setAttribute("aria-valuenow", String(Math.round(clamped)));
+    }
+    return clamped;
+  }
+
+  updateSplitBadge(splitterEl, leftPct) {
+    const left = Math.round(leftPct);
+    const right = 100 - left;
+    if (!this.splitBadgeEl) {
+      const badge = document.createElement("div");
+      badge.className = "srs-fs-split-badge";
+      document.body.appendChild(badge);
+      this.splitBadgeEl = badge;
+    }
+    const badge = this.splitBadgeEl;
+    badge.textContent = `${left}% / ${right}%`;
+    const rect = splitterEl.getBoundingClientRect();
+    const x = Math.max(48, Math.min(window.innerWidth - 48, rect.left + 3));
+    const y = Math.max(20, Math.min(window.innerHeight - 24, rect.top + 18));
+    badge.style.left = `${x}px`;
+    badge.style.top = `${y}px`;
+    badge.style.transform = "translate(-50%, 0)";
+  }
+
+  hideSplitBadge() {
+    if (this.splitBadgeEl) {
+      this.splitBadgeEl.remove();
+      this.splitBadgeEl = null;
+    }
+  }
+
+  refreshVisibleSearchVirtualHeights(searchCtn) {
+    if (!searchCtn) return;
+    try {
+      const scroller = searchCtn.querySelector(".search-result-container");
+      const matches = searchCtn.querySelectorAll(".search-result-file-match");
+      matches.forEach((m) => this.syncVirtualChildHeight(m));
+      if (scroller) this.reconcileScrollAnchor(scroller, false);
+    } catch (_) {}
+  }
+
+  syncFloatSearchSplitters() {
+    if (document.body.classList.contains("is-phone")) return;
+    const contents = document.querySelectorAll(".float-search-modal .float-search-modal-content");
+    for (const contentEl of contents) {
+      const searchCtn = contentEl.querySelector(":scope > .float-search-modal-search-ctn");
+      const fileCtn = contentEl.querySelector(":scope > .float-search-modal-file-ctn");
+      const existing = contentEl.querySelector(":scope > .srs-fs-splitter");
+      if (!searchCtn || !fileCtn) {
+        if (existing) existing.remove();
+        contentEl.classList.remove("srs-has-splitter");
+        contentEl.style.removeProperty("--srs-fs-left-ratio");
+        continue;
+      }
+      let splitter = existing;
+      if (!splitter) {
+        splitter = document.createElement("div");
+        splitter.className = "srs-fs-splitter";
+        splitter.setAttribute("role", "separator");
+        splitter.setAttribute("aria-orientation", "vertical");
+        splitter.setAttribute("aria-valuemin", "20");
+        splitter.setAttribute("aria-valuemax", "80");
+        splitter.setAttribute("title", "左右拖拽调整宽度占比（双击恢复 50:50）");
+        this.bindFloatSearchSplitterEvents(contentEl, searchCtn, fileCtn, splitter);
+      }
+      if (splitter.nextElementSibling !== fileCtn || splitter.previousElementSibling !== searchCtn) {
+        contentEl.insertBefore(splitter, fileCtn);
+      }
+      contentEl.classList.add("srs-has-splitter");
+      this.applySplitRatio(contentEl, splitter, this.loadSplitRatio());
+    }
+  }
+
+  bindFloatSearchSplitterEvents(contentEl, searchCtn, _fileCtn, splitter) {
+    splitter.addEventListener("mousemove", (ev) => {
+      ev.stopPropagation();
+    });
+    splitter.addEventListener("mousedown", (ev) => {
+      ev.stopPropagation();
+    });
+    splitter.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const pct = this.applySplitRatio(contentEl, splitter, 50);
+      this.saveSplitRatio(pct);
+      this.updateSplitBadge(splitter, pct);
+      this.refreshVisibleSearchVirtualHeights(searchCtn);
+      window.setTimeout(() => {
+        if (!this.activeSplitDragCleanup) this.hideSplitBadge();
+      }, 650);
+    });
+    splitter.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (this.activeSplitDragCleanup) this.activeSplitDragCleanup();
+      const rect = contentEl.getBoundingClientRect();
+      if (!(rect.width > 0)) return;
+      const pointerId = ev.pointerId;
+      let latestPct = this.loadSplitRatio();
+      let rafId = 0;
+      let pendingClientX = ev.clientX;
+      splitter.classList.add("is-dragging");
+      document.body.classList.add("srs-fs-resizing");
+      try {
+        splitter.setPointerCapture(pointerId);
+      } catch (_) {}
+
+      const computePct = (clientX) => {
+        const liveRect = contentEl.getBoundingClientRect();
+        const totalW = liveRect.width || rect.width;
+        const minPx = Math.min(220, totalW * 0.25);
+        const rawPx = Math.max(minPx, Math.min(totalW - minPx, clientX - liveRect.left));
+        return Math.max(20, Math.min(80, (rawPx / totalW) * 100));
+      };
+
+      const flush = () => {
+        rafId = 0;
+        latestPct = this.applySplitRatio(contentEl, splitter, computePct(pendingClientX));
+        this.updateSplitBadge(splitter, latestPct);
+      };
+
+      latestPct = this.applySplitRatio(contentEl, splitter, computePct(ev.clientX));
+      this.updateSplitBadge(splitter, latestPct);
+
+      const onMove = (moveEv) => {
+        if (moveEv.pointerId !== pointerId) return;
+        moveEv.preventDefault();
+        pendingClientX = moveEv.clientX;
+        if (!rafId) rafId = window.requestAnimationFrame(flush);
+      };
+
+      const finish = (endEv) => {
+        if (endEv && endEv.pointerId !== pointerId) return;
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+          latestPct = this.applySplitRatio(contentEl, splitter, computePct(pendingClientX));
+        }
+        cleanup();
+        this.saveSplitRatio(latestPct);
+        this.refreshVisibleSearchVirtualHeights(searchCtn);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove, true);
+        window.removeEventListener("pointerup", finish, true);
+        window.removeEventListener("pointercancel", finish, true);
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        try {
+          if (splitter.hasPointerCapture?.(pointerId)) {
+            splitter.releasePointerCapture(pointerId);
+          }
+        } catch (_) {}
+        splitter.classList.remove("is-dragging");
+        document.body.classList.remove("srs-fs-resizing");
+        this.hideSplitBadge();
+        this.activeSplitDragCleanup = null;
+      };
+
+      this.activeSplitDragCleanup = cleanup;
+      window.addEventListener("pointermove", onMove, true);
+      window.addEventListener("pointerup", finish, true);
+      window.addEventListener("pointercancel", finish, true);
+    });
+  }
+
+  cleanupFloatSearchSplitters() {
+    this.hideSplitBadge();
+    document.body.classList.remove("srs-fs-resizing");
+    document.querySelectorAll(".srs-fs-splitter").forEach((el) => el.remove());
+    document.querySelectorAll(".float-search-modal-content.srs-has-splitter").forEach((el) => {
+      el.classList.remove("srs-has-splitter");
+      el.style.removeProperty("--srs-fs-left-ratio");
+    });
   }
 
   loadRecentFolders() {
