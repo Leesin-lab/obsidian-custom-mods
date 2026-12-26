@@ -42,7 +42,7 @@ BACKUP_JS = os.path.join(
 MARKER_START = "/* OTS_EXCLUDE_HOVER_START */"
 MARKER_END = "/* OTS_EXCLUDE_HOVER_END */"
 
-HELPER_JS = (
+HELPER_JS_OLD = (
     MARKER_START
     + "function _otsIsHoverLeaf(o){"
     + "if(!o)return!1;"
@@ -83,10 +83,57 @@ HELPER_JS = (
     + MARKER_END
 )
 
+HELPER_JS = (
+    MARKER_START
+    + "function _otsIsHoverLeaf(o){"
+    + "if(!o)return!1;"
+    + 'const _sel=".hover-popover,.fs-leaf-view,.float-search-modal";'
+    + "try{"
+    + "if(o.containerEl&&o.containerEl.closest&&o.containerEl.closest(_sel))return!0;"
+    + "if(o.view&&o.view.containerEl&&o.view.containerEl.closest&&o.view.containerEl.closest(_sel))return!0;"
+    + "let p=o.parent;"
+    + "for(let i=0;i<6&&p;i++,p=p.parent){"
+    + "if(p.containerEl&&p.containerEl.closest&&p.containerEl.closest(_sel))return!0"
+    + "}"
+    + 'let he=o.app&&o.app.plugins&&o.app.plugins.plugins&&o.app.plugins.plugins["obsidian-hover-editor"];'
+    + "if(he&&Array.isArray(he.activePopovers)){"
+    + "for(let pop of he.activePopovers){"
+    + "if(!pop||!pop.rootSplit)continue;"
+    + "let q=o.parent;"
+    + "for(let i=0;i<6&&q;i++,q=q.parent){if(q===pop.rootSplit)return!0}"
+    + "}"
+    + "}"
+    + "}catch(_e){}"
+    + "return!1"
+    + "}"
+    + "function _otsFindMainLeaf(ws){"
+    + "let best=null,bestVis=null;"
+    + "let scan=root=>{"
+    + "if(!root)return;"
+    + "ws.iterateLeaves(lf=>{"
+    + "if(!lf||_otsIsHoverLeaf(lf)||!(lf.parent instanceof y.WorkspaceTabs))return;"
+    + "let p=lf.parent,vis=p.children[p.currentTab]===lf||p.isStacked;"
+    + "if(vis&&(!bestVis||(lf.activeTime||0)>(bestVis.activeTime||0)))bestVis=lf;"
+    + "if(!best||(lf.activeTime||0)>(best.activeTime||0))best=lf"
+    + "},root)"
+    + "};"
+    + "scan(ws.rootSplit);"
+    + "if(!bestVis&&!best&&ws.floatingSplit)scan(ws.floatingSplit);"
+    + "return bestVis||best||null"
+    + "}"
+    + "function H(o){if(_otsIsHoverLeaf(o))return!1;let e=o.getRoot();return(e instanceof y.WorkspaceRoot||e instanceof y.WorkspaceFloating)&&o.parent}"
+    + MARKER_END
+)
+
 HUNKS = [
     (
-        "exclude hover leaves in H() + add helpers",
+        "exclude hover & float-search preview leaves in H() + add helpers",
         "function H(o){let e=o.getRoot();return(e instanceof y.WorkspaceRoot||e instanceof y.WorkspaceFloating)&&o.parent}",
+        HELPER_JS,
+    ),
+    (
+        "upgrade previous hover-only helper to also exclude float-search preview",
+        HELPER_JS_OLD,
         HELPER_JS,
     ),
     (
@@ -126,14 +173,17 @@ def cmd_check() -> int:
         print(f"ERROR: {MAIN_JS} not found", file=sys.stderr)
         return 1
     src = open(MAIN_JS, "r", encoding="utf-8").read()
-    all_patched = all(new in src for _, _, new in HUNKS)
-    if all_patched:
+    if all(new in src for _, _, new in HUNKS):
         print(f"ALREADY_PATCHED: {len(HUNKS)}/{len(HUNKS)} hunks active.")
         return 0
     missing = []
     ready = []
     for name, old, new in HUNKS:
         if new in src:
+            continue
+        if name.startswith("exclude hover & float-search") and HELPER_JS_OLD in src:
+            continue
+        if name.startswith("upgrade previous hover-only") and HELPER_JS_OLD not in src:
             continue
         cnt = src.count(old)
         if cnt == 1:
@@ -163,6 +213,10 @@ def cmd_apply() -> int:
     missing = []
     for name, old, new in HUNKS:
         if new in src:
+            continue
+        if name.startswith("exclude hover & float-search") and HELPER_JS_OLD in src:
+            continue
+        if name.startswith("upgrade previous hover-only") and HELPER_JS_OLD not in src:
             continue
         cnt = src.count(old)
         if cnt == 1:
