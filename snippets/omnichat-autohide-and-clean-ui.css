@@ -155,6 +155,46 @@
 	animation: ag-oc-pulse 1.15s ease-in-out infinite !important;
 }
 
+/* 悬浮窗（含最小化标题栏）与右侧栏 OmniChat 快捷图标的「生成中」呼吸提示 */
+.hover-popover.hover-editor[data-ag-oc-streaming="1"] .popover-title::after {
+	content: " · 生成中";
+	display: inline-block;
+	margin-left: 6px;
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+	line-height: 1.5;
+	color: #f59e0b;
+	background: rgba(245, 158, 11, 0.16);
+	animation: ag-oc-pulse 1.15s ease-in-out infinite;
+}
+
+.oc-right-sidebar-shortcut {
+	cursor: pointer !important;
+}
+
+.oc-right-sidebar-shortcut[data-ag-oc-streaming="1"] .workspace-tab-header-inner-icon,
+.workspace-tab-header[data-type="aibrowser-chat-view"][data-ag-oc-streaming="1"] .workspace-tab-header-inner-icon,
+.oc-header-toggle-btn[data-ag-oc-streaming="1"] {
+	position: relative !important;
+	color: #f59e0b !important;
+}
+
+.oc-right-sidebar-shortcut[data-ag-oc-streaming="1"] .workspace-tab-header-inner-icon::after,
+.workspace-tab-header[data-type="aibrowser-chat-view"][data-ag-oc-streaming="1"] .workspace-tab-header-inner-icon::after,
+.oc-header-toggle-btn[data-ag-oc-streaming="1"]::after {
+	content: "";
+	position: absolute;
+	top: 2px;
+	right: 2px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: #f59e0b;
+	animation: ag-oc-pulse 1.15s ease-in-out infinite;
+}
+
 @keyframes ag-oc-pulse {
 	0%, 100% {
 		opacity: 0.35;

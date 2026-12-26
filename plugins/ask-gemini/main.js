@@ -2261,6 +2261,32 @@ return "OK_KEYS"
     if (tab.streaming === next) return;
     tab.streaming = next;
     if (tab.el) tab.el.classList.toggle("is-streaming", next);
+    this.syncOmniGlobalStreamingIndicators();
+  }
+
+  syncOmniGlobalStreamingIndicators() {
+    try {
+      const leaves = this.getOmniChatLeaves();
+      let anyStreaming = this.aiNotesStreamingByWv.size > 0;
+      for (const leaf of leaves) {
+        const view = leaf?.view;
+        const leafStreaming = Boolean(
+          Array.isArray(view?._ocTabs) && view._ocTabs.some((t) => t && t.streaming)
+        );
+        if (leafStreaming) anyStreaming = true;
+        const popEl = (view?.containerEl || leaf?.containerEl)?.closest?.(".hover-popover.hover-editor");
+        if (popEl) {
+          if (leafStreaming) popEl.setAttribute("data-ag-oc-streaming", "1");
+          else popEl.removeAttribute("data-ag-oc-streaming");
+        }
+      }
+      document
+        .querySelectorAll('.oc-right-sidebar-shortcut, .workspace-tab-header[data-type="aibrowser-chat-view"], .oc-header-toggle-btn')
+        .forEach((el) => {
+          if (anyStreaming) el.setAttribute("data-ag-oc-streaming", "1");
+          else el.removeAttribute("data-ag-oc-streaming");
+        });
+    } catch (_e) {}
   }
 
   updateOmniTabTitleFromSync(view, wv, title, url) {
@@ -3256,11 +3282,21 @@ return "OK"
         }
         const chatId = getChatId();
 
+        const viewportCollapsed =
+          (window.innerWidth || 0) < 10 ||
+          (window.innerHeight || 0) < 10 ||
+          document.visibilityState === 'hidden';
+
         function isVisibleEl(el) {
           if (!el || !el.isConnected) return false;
           try {
-            const cs = getComputedStyle(el);
-            if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+            let cur = el;
+            for (let depth = 0; cur && depth < 6; depth++, cur = cur.parentElement) {
+              if (cur.hidden || cur.getAttribute?.('aria-hidden') === 'true') return false;
+              const cs = getComputedStyle(cur);
+              if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+            }
+            if (viewportCollapsed) return true;
             const r = el.getBoundingClientRect();
             return r.width > 2 && r.height > 2;
           } catch (_e) {
@@ -3286,7 +3322,7 @@ return "OK"
             }
             return false;
           }
-          const gemStop = document.querySelector('.stop-icon');
+          const gemStop = document.querySelector('.stop-icon, button.stop, mat-icon[fonticon="stop"], .blue-circle.stop-icon, response-container[aria-busy="true"], model-response[aria-busy="true"]');
           if (gemStop && isVisibleEl(gemStop)) return true;
           const buttons = document.querySelectorAll('button');
           for (let i = 0; i < buttons.length; i++) {
@@ -6367,7 +6403,10 @@ return "OK"
       url: String(url || ""),
       startedAt: prev ? prev.startedAt : Date.now()
     });
-    if (changed) this.scheduleAiNotesStatusRender();
+    if (changed) {
+      this.scheduleAiNotesStatusRender();
+      this.syncOmniGlobalStreamingIndicators();
+    }
   }
 
   clearAiNoteStreamingForWebview(wv) {
@@ -6375,6 +6414,7 @@ return "OK"
     if (!wvKey || !this.aiNotesStreamingByWv.has(wvKey)) return;
     this.aiNotesStreamingByWv.delete(wvKey);
     this.scheduleAiNotesStatusRender();
+    this.syncOmniGlobalStreamingIndicators();
   }
 
   sweepStaleAiNoteStreaming(seenWvKeys) {
