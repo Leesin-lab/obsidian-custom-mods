@@ -62,13 +62,29 @@ class LazyPluginLoader extends Plugin {
       },
     });
 
-    // 3. Lightweight ribbon entry for Doc Works if not yet loaded
-    this.addRibbonIcon("file-text", "按需打开 Doc Works", async () => {
+    // 3. Lightweight ribbon entries for lazy-loaded plugins before wakeup
+    this._proxyRibbonEls = [];
+    const docWorksRibbon = this.addRibbonIcon("file-text", "按需打开 Doc Works", async () => {
       await this.ensureLoaded("doc-works");
       const cmds = this.app.commands?.commands || {};
       const openCmd = Object.keys(cmds).find((k) => k.startsWith("doc-works:") && /open|show|toggle/i.test(k));
       if (openCmd) this.app.commands.executeCommandById(openCmd);
     });
+    if (docWorksRibbon) this._proxyRibbonEls.push(docWorksRibbon);
+
+    const claudianRibbon = this.addRibbonIcon("bot", "Claudian（点击按需唤醒）", async () => {
+      const ok = await this.ensureLoaded("realclaudian");
+      if (ok) {
+        try { claudianRibbon?.remove?.(); } catch (_) {}
+        this.app.commands?.executeCommandById?.("realclaudian:open-view");
+      } else {
+        new Notice("Claudian 加载失败，请在设置 → 第三方插件中检查。");
+      }
+    });
+    if (claudianRibbon) {
+      claudianRibbon.setAttribute("data-lpl-proxy", "realclaudian");
+      this._proxyRibbonEls.push(claudianRibbon);
+    }
 
     // 4. Contextual leaf triggers
     const checkActiveAndVisibleLeaves = () => {
@@ -280,6 +296,9 @@ class LazyPluginLoader extends Plugin {
         if (!this.app.plugins?.manifests?.[id]) return false;
         await this.app.plugins.loadPlugin(id);
         this._loaded.add(id);
+        if (id === "realclaudian") {
+          document.querySelectorAll('.clickable-icon[data-lpl-proxy="realclaudian"]').forEach((el) => el.remove());
+        }
         return this.isPluginLoaded(id);
       } catch (err) {
         console.error(`[lazy-plugin-loader] Failed to load ${id}:`, err);

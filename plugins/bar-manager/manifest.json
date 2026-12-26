@@ -1,0 +1,9 @@
+{
+  "id": "bar-manager",
+  "name": "Bar Manager（工具栏总管）",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "可视化管理 Obsidian 所有栏位（左侧 Ribbon、左右边栏标签栏、Vertical Tabs 工具栏、页面右上角动作栏、底部状态栏）：实时预览图标、闪烁定位、显示/隐藏、拖动/按钮排序、自定义命令快捷方式，以及与 ui-tweaker / CSS 片段重合提示。",
+  "author": "Local",
+  "isDesktopOnly": true
+}
