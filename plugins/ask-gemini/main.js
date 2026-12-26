@@ -317,9 +317,14 @@ class AskGeminiPlugin extends Plugin {
           endLine: toCursor ? toCursor.line : (fromCursor ? fromCursor.line : null),
           source: "editor"
         };
-        menu.addSeparator();
+        const topSection = "__ask_gemini_top__";
+        let askItem = null;
         menu.addItem((item) => {
-          item.setTitle("问 OmniChat").setIcon("lucide-sparkles");
+          askItem = item;
+          item
+            .setSection(topSection)
+            .setTitle("问 OmniChat")
+            .setIcon("lucide-sparkles");
           if (typeof item.setSubmenu === "function") {
             const sub = item.setSubmenu();
             this.populateMenuWithTargets(sub, captured);
@@ -329,6 +334,35 @@ class AskGeminiPlugin extends Plugin {
             });
           }
         });
+        // Guarantee Ask item sits at the very top of editor right-click menu
+        if (Array.isArray(menu.sections)) {
+          menu.sections = [topSection, ...menu.sections.filter((s) => s !== topSection)];
+        } else {
+          menu.sections = [topSection];
+        }
+        const reorder = (m) => {
+          if (!m || !Array.isArray(m.items) || m.items.length < 2) return;
+          const head = [];
+          const tail = [];
+          for (const it of m.items) {
+            if (it && it.section === topSection) head.push(it);
+            else tail.push(it);
+          }
+          if (head.length > 0 && tail.length > 0) m.items = [...head, ...tail];
+        };
+        reorder(menu);
+        if (typeof menu.sort === "function" && !menu.__askTopPatched) {
+          menu.__askTopPatched = true;
+          const origSort = menu.sort.bind(menu);
+          menu.sort = function () {
+            const res = origSort();
+            reorder(this);
+            return res;
+          };
+        }
+        if (menu.dom && askItem && askItem.dom && menu.dom.firstChild !== askItem.dom) {
+          menu.dom.prepend(askItem.dom);
+        }
       })
     );
 

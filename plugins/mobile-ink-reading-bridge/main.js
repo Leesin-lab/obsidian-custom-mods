@@ -1530,21 +1530,80 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       })
     );
     this.registerEvent(
-      this.app.workspace.on('pdf-menu', (menu) => {
+      this.app.workspace.on('pdf-menu', (menu, ctx) => {
         if (!menu || typeof menu.addItem !== 'function') return;
-        if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
+        const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
+        if (!askPlugin) return;
         const rootEl = this.getActivePdfInkRoot();
         if (!rootEl) return;
+        const topSection = '__ask_gemini_top__';
+        const topItems = [];
+        const selText = typeof ctx?.selection === 'string' ? ctx.selection.trim() : '';
+        if (selText && typeof askPlugin.sendToOmniChat === 'function') {
+          const { basename } = this.getPdfInfoForRoot(rootEl);
+          const pageNum = ctx?.pageNumber || null;
+          const wrapped = `来自《${basename}》${pageNum ? ' 第 ' + pageNum + ' 页' : ''}：\n${selText}`;
+          menu.addItem((item) => {
+            item
+              .setSection(topSection)
+              .setTitle('问 Gemini（选中文字）')
+              .setIcon('sparkles')
+              .onClick(() => {
+                void askPlugin.sendToOmniChat({
+                  autoSubmit: false,
+                  suffix: askPlugin.settings?.defaultSuffix || '',
+                  captured: { text: wrapped, line: null },
+                });
+              });
+            topItems.push(item);
+          });
+        }
         const active = Boolean(this.activePdfAsk && this.activePdfAsk.rootEl === rootEl);
         menu.addItem((item) => {
           item
-            .setSection('page')
+            .setSection(topSection)
             .setTitle(active ? '退出框选问 Gemini' : '框选问 Gemini')
             .setIcon(active ? 'x' : 'sparkles')
             .onClick(() => {
               this.togglePdfRegionAskMode(rootEl);
             });
+          topItems.push(item);
         });
+        // Guarantee Ask items sit at the very top of menu.sections / menu.items / menu.dom
+        if (Array.isArray(menu.sections)) {
+          menu.sections = [topSection, ...menu.sections.filter((s) => s !== topSection)];
+        } else {
+          menu.sections = [topSection];
+        }
+        const reorder = (m) => {
+          if (!m || !Array.isArray(m.items) || m.items.length < 2) return;
+          const head = [];
+          const tail = [];
+          for (const it of m.items) {
+            if (it && it.section === topSection) head.push(it);
+            else tail.push(it);
+          }
+          if (head.length > 0 && tail.length > 0) m.items = [...head, ...tail];
+        };
+        reorder(menu);
+        if (typeof menu.sort === 'function' && !menu.__askTopPatched) {
+          menu.__askTopPatched = true;
+          const origSort = menu.sort.bind(menu);
+          menu.sort = function () {
+            const res = origSort();
+            reorder(this);
+            return res;
+          };
+        }
+        if (menu.dom && topItems.length > 0) {
+          const frag = document.createDocumentFragment();
+          for (const it of topItems) {
+            if (it && it.dom) frag.appendChild(it.dom);
+          }
+          if (frag.childNodes.length > 0 && menu.dom.firstChild !== topItems[0]?.dom) {
+            menu.dom.prepend(frag);
+          }
+        }
       })
     );
 
