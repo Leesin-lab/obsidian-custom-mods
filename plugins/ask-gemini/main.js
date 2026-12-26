@@ -29,7 +29,9 @@ const DEFAULT_SETTINGS = {
   aiNotesGroupEnabled: true,
   aiNotesGroupFolder: "AI Notes",
   aiNotesGroupName: "AI Notes",
-  aiNotesGroupId: ""
+  aiNotesGroupId: "",
+  aiNotesStatusEnabled: true,
+  aiNotesUnreadPaths: {}
 };
 
 const OPENCODE_FREE_TITLE_MODELS = [
@@ -146,6 +148,20 @@ class AskGeminiPlugin extends Plugin {
     this.aiTitleRunning = false;
     this.aiTitleDoneKeys = new Set();
     this.aiTitleBatchRunning = false;
+    this.aiNotesWvIds = new WeakMap();
+    this.aiNotesWvSeq = 1;
+    this.aiNotesStreamingByWv = new Map();
+    this.aiNotesActiveTitleCounts = new Map();
+    this.aiNotesErrorMap = new Map();
+    this.aiNotesStateCache = new Map();
+    this.aiNotesUnreadSaveTimer = null;
+    this.aiNotesVtRefreshRaf = null;
+    this.aiNotesVtObserver = null;
+    this.aiNotesVtObservedEl = null;
+    this.aiNotesStatusGraceUntil = Date.now() + 5000;
+    this.aiNotesStatusWatcherRegistered = false;
+    this.aiNotesWindowFocusHandler = null;
+    this.aiNotesWindowFocusTimer = null;
 
     this.addCommand({
       id: "send-selection",
@@ -281,6 +297,14 @@ class AskGeminiPlugin extends Plugin {
       }
     });
 
+    this.addCommand({
+      id: "clear-ai-notes-unread",
+      name: "问 Gemini：将所有 AI Notes 标为已查看",
+      callback: () => {
+        this.clearAllAiNotesUnread({ showNotice: true });
+      }
+    });
+
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor) => {
         const sel = editor && editor.getSelection ? this.stripInlineStyleHtml(editor.getSelection()) : "";
@@ -333,6 +357,7 @@ class AskGeminiPlugin extends Plugin {
       window.setTimeout(syncBridge, 400);
       this.syncOmniSuggestDocks();
       this.setupAiNotesGroupWatcher();
+      this.setupAiNotesStatusWatcher();
     });
   }
 
@@ -364,6 +389,7 @@ class AskGeminiPlugin extends Plugin {
     if (this.aiNotesPendingFiles) {
       this.aiNotesPendingFiles.clear();
     }
+    this.teardownAiNotesStatusWatcher();
     if (this.omniTabControllers) {
       for (const ctrl of this.omniTabControllers.values()) {
         this.destroyOmniTabController(ctrl);
@@ -467,6 +493,12 @@ class AskGeminiPlugin extends Plugin {
     if (this.settings.aiTitleModel === "gemini-2.5-flash-lite" || this.settings.aiTitleModel === "gemini-2.0-flash") {
       this.settings.aiTitleModel = "gemini-3.5-flash-lite";
       void this.saveSettings();
+    }
+    if (!this.settings.aiNotesUnreadPaths || typeof this.settings.aiNotesUnreadPaths !== "object" || Array.isArray(this.settings.aiNotesUnreadPaths)) {
+      this.settings.aiNotesUnreadPaths = {};
+    }
+    if (typeof this.settings.aiNotesStatusEnabled !== "boolean") {
+      this.settings.aiNotesStatusEnabled = true;
     }
   }
 
@@ -2075,6 +2107,7 @@ return "OK_KEYS"
     if (idx === -1) return;
     const tab = ctrl.tabs[idx];
     if (ctrl.tabs.length <= 1) {
+      if (tab.webview) this.clearAiNoteStreamingForWebview(tab.webview);
       tab.url = GEMINI_APP_URL;
       tab.title = "新对话";
       tab.streaming = false;
@@ -2090,6 +2123,7 @@ return "OK_KEYS"
       return;
     }
     if (tab.webview) {
+      this.clearAiNoteStreamingForWebview(tab.webview);
       try { tab.webview.remove(); } catch (e) {}
       tab.webview = null;
     }
@@ -3156,7 +3190,6 @@ return "OK"
           return m ? m[1] : "";
         }
         const chatId = getChatId();
-        if (!chatId) return { ok: false, skip: "no_chat_id", debug: { service: service, href: location.href, pathname: location.pathname, title: document.title || "" } };
 
         function isVisibleEl(el) {
           if (!el || !el.isConnected) return false;
@@ -3201,7 +3234,17 @@ return "OK"
           }
           return false;
         }
-        if (isStreaming()) return { ok: false, skip: "streaming" };
+        if (isStreaming()) {
+          return {
+            ok: false,
+            skip: "streaming",
+            service: service,
+            chatId: chatId || "",
+            url: location.href,
+            title: document.title || ""
+          };
+        }
+        if (!chatId) return { ok: false, skip: "no_chat_id", debug: { service: service, href: location.href, pathname: location.pathname, title: document.title || "" } };
 
         function getTex(el) {
           if (!el || !el.querySelector) return '';
@@ -5132,6 +5175,7 @@ return "OK"
       if (existIdx !== -1) this.aiTitleQueue[existIdx] = item;
       else this.aiTitleQueue.push(item);
     }
+    this.scheduleAiNotesStatusRender();
     void this.processAiTitleQueue();
   }
 
@@ -5142,10 +5186,15 @@ return "OK"
       while (this.aiTitleQueue.length > 0) {
         const item = this.aiTitleQueue.shift();
         if (!item || !this.isAiTitleConfigured()) break;
-        const title = await this.requestAiRoundTitle(item.userMd, item.assistantMd);
-        if (title) {
-          await this.patchRoundTitleInFile(item.filePath, item.userHash, title, item.occurrenceIndex || 0);
-          this.aiTitleDoneKeys.add(item.key);
+        const relPath = this.beginAiNoteTitling(item.filePath);
+        try {
+          const title = await this.requestAiRoundTitle(item.userMd, item.assistantMd);
+          if (title) {
+            await this.patchRoundTitleInFile(item.filePath, item.userHash, title, item.occurrenceIndex || 0);
+            this.aiTitleDoneKeys.add(item.key);
+          }
+        } finally {
+          this.endAiNoteTitling(relPath);
         }
         if (this.aiTitleQueue.length > 0 && item.delayMs > 0) {
           await new Promise((r) => window.setTimeout(r, item.delayMs));
@@ -5153,6 +5202,7 @@ return "OK"
       }
     } finally {
       this.aiTitleRunning = false;
+      this.scheduleAiNotesStatusRender();
     }
   }
 
@@ -5171,20 +5221,25 @@ return "OK"
     let updated = 0;
     let failed = 0;
     const failedRounds = [];
-    for (let i = 0; i < pairs.length; i++) {
-      const pair = pairs[i];
-      const title = await this.requestAiRoundTitle(pair.userMd, pair.assistantMd);
-      if (title) {
-        const changed = await this.patchRoundTitleInFile(filePath, pair.userHash, title, pair.occurrenceIndex || 0);
-        if (changed) updated++;
-        this.aiTitleDoneKeys.add(`${filePath}::${pair.userHash}#${pair.occurrenceIndex || 0}::${pair.assistantHash || ""}`);
-      } else {
-        failed++;
-        failedRounds.push(i + 1);
+    const titlingRelPath = this.beginAiNoteTitling(filePath);
+    try {
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        const title = await this.requestAiRoundTitle(pair.userMd, pair.assistantMd);
+        if (title) {
+          const changed = await this.patchRoundTitleInFile(filePath, pair.userHash, title, pair.occurrenceIndex || 0);
+          if (changed) updated++;
+          this.aiTitleDoneKeys.add(`${filePath}::${pair.userHash}#${pair.occurrenceIndex || 0}::${pair.assistantHash || ""}`);
+        } else {
+          failed++;
+          failedRounds.push(i + 1);
+        }
+        if (i + 1 < pairs.length && delayMs > 0) {
+          await new Promise((r) => window.setTimeout(r, delayMs));
+        }
       }
-      if (i + 1 < pairs.length && delayMs > 0) {
-        await new Promise((r) => window.setTimeout(r, delayMs));
-      }
+    } finally {
+      this.endAiNoteTitling(titlingRelPath);
     }
     if (showNotice) {
       const failText = failed ? `（失败 ${failed}：第 ${failedRounds.join("、")} 轮）` : "";
@@ -5475,6 +5530,7 @@ return "OK"
     let handledAny = false;
     let sawStreaming = false;
     let lastSkipDiag = "";
+    const seenWvKeys = new Set();
     try {
       const extractJS = this.buildOmniExtractConversationJS(manual);
       for (const leaf of leaves) {
@@ -5487,6 +5543,7 @@ return "OK"
           : this.getAllOmniViewWebviews(view);
         for (const wv of webviews) {
           if (!wv || typeof wv.executeJavaScript !== "function") continue;
+          seenWvKeys.add(this.getAiNotesWvKey(wv));
           let curUrl = "";
           try {
             curUrl = (typeof wv.getURL === "function" ? wv.getURL() : "") || wv.src || "";
@@ -5494,6 +5551,7 @@ return "OK"
           const isGptUrl = /chatgpt\.com|chat\.openai\.com/i.test(curUrl);
           if (curUrl && !/gemini\.google\.com|chatgpt\.com|chat\.openai\.com/i.test(curUrl)) {
             this.setOmniTabStreaming(view, wv, false);
+            this.clearAiNoteStreamingForWebview(wv);
             continue;
           }
 
@@ -5501,6 +5559,7 @@ return "OK"
           try {
             res = await wv.executeJavaScript(extractJS);
           } catch (e) {
+            this.clearAiNoteStreamingForWebview(wv);
             const errMsg = String(e && e.message || e);
             if (isGptUrl || manual) {
               console.warn("[ask-gemini] executeJavaScript error:", curUrl, errMsg);
@@ -5512,6 +5571,12 @@ return "OK"
           if (!res || !res.ok || !res.data) {
             if (res && res.skip === "streaming") {
               this.setOmniTabStreaming(view, wv, true);
+              this.setAiNoteStreamingForWebview(wv, {
+                service: res.service || (isGptUrl ? "chatgpt" : "gemini"),
+                chatId: res.chatId || "",
+                url: res.url || curUrl,
+                title: res.title || ""
+              });
               sawStreaming = true;
               if (manual) {
                 new Notice("AI 正在生成回复，完成后将立即自动保存");
@@ -5519,6 +5584,7 @@ return "OK"
               }
             } else {
               this.setOmniTabStreaming(view, wv, false);
+              this.clearAiNoteStreamingForWebview(wv);
               const skipReason = res ? (res.skip || "unknown") : "empty_result";
               if (skipReason !== "unchanged" && (isGptUrl || manual)) {
                 lastSkipDiag = `${skipReason}${res && res.error ? ": " + String(res.error).slice(0, 60) : ""}`;
@@ -5537,6 +5603,7 @@ return "OK"
             this.updateOmniTabTitleFromSync(view, wv, data.title, data.url);
           }
           if (this.isChatExcluded(data.chatId, data.title)) {
+            this.clearAiNoteStreamingForWebview(wv);
             if (manual) {
               new Notice("当前对话已在同步排除名单中，已跳过", 2800);
               handledAny = true;
@@ -5548,6 +5615,7 @@ return "OK"
           const fpKey = `${svc}:${data.chatId}`;
           const fp = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 16);
           if (!manual && this.omniSavedFingerprints.get(fpKey) === fp) {
+            this.clearAiNoteStreamingForWebview(wv);
             continue;
           }
 
@@ -5569,6 +5637,9 @@ return "OK"
             try {
               out = await this.saveChatLocally(data);
             } catch (localErr) {
+              this.clearAiNoteStreamingForWebview(wv);
+              const errPath = this.resolveAiNotePathByChatId(svc, data.chatId);
+              if (errPath) this.setAiNoteError(errPath, String(localErr && localErr.message || localErr));
               console.error("[ask-gemini] saveChatLocally error:", localErr);
               if (svc === "chatgpt") this.writeChatGPTDebugTrace({ stage: "saveChatLocally_throw", url: data.url, chatId: data.chatId, error: String(localErr && localErr.message || localErr) }, true);
               if (manual) new Notice("本地保存失败：" + String(localErr && localErr.message || localErr), 4500);
@@ -5591,6 +5662,17 @@ return "OK"
                 this.enqueueAiTitlePairs(out.path, this.extractRoundPairsFromMessages(cleanMsgs, extIndices), { delayMs: 250 });
               }
             }
+            const savedRelPath = this.toVaultRelPath(out.path) || this.resolveAiNotePathByChatId(svc, data.chatId);
+            if (savedRelPath) {
+              this.clearAiNoteError(savedRelPath);
+              if ((out.created || (out.appended || 0) > 0) && !this.isFileCurrentlyViewedInRoot(savedRelPath)) {
+                this.markAiNoteUnread(savedRelPath, {
+                  service: svc,
+                  reason: out.created ? "created" : "appended"
+                });
+              }
+            }
+            this.clearAiNoteStreamingForWebview(wv);
             this.omniSavedFingerprints.set(fpKey, fp);
             if (out.created || (out.appended || 0) > 0 || out.renamed) {
               const fname = out.path ? path.basename(out.path) : data.title;
@@ -5604,11 +5686,17 @@ return "OK"
               new Notice(`当前 ${svcLabel} 对话已是最新，无需追加`, 2500);
             }
           } else if (out && !out.ok) {
+            this.clearAiNoteStreamingForWebview(wv);
+            const errPath = this.toVaultRelPath(out.path) || this.resolveAiNotePathByChatId(svc, data.chatId);
+            if (errPath) this.setAiNoteError(errPath, out.error || "保存未成功");
             console.warn("[ask-gemini] saveChatLocally returned not ok:", out);
             if (svc === "chatgpt") this.writeChatGPTDebugTrace({ stage: "saveChatLocally_fail", url: data.url, chatId: data.chatId, error: out.error || "unknown" }, true);
             if (manual) new Notice(`${svcLabel} 保存未成功：${out.error || "未知原因"}`, 4000);
           }
         }
+      }
+      if (!manual) {
+        this.sweepStaleAiNoteStreaming(seenWvKeys);
       }
       if (manual && !handledAny) {
         new Notice(lastSkipDiag ? `当前对话未保存（${lastSkipDiag}）` : "当前 OmniChat 未打开可保存的 Gemini 或 ChatGPT 对话页", 4000);
@@ -6105,6 +6193,715 @@ return "OK"
       }
     }, 1500);
   }
+
+  // ===== Vertical Tabs AI Notes Status Indicators (generating / titling / unread / error) =====
+
+  getAiNotesWvKey(wv) {
+    if (!wv || (typeof wv !== "object" && typeof wv !== "function")) return 0;
+    if (!this.aiNotesWvIds) this.aiNotesWvIds = new WeakMap();
+    let id = this.aiNotesWvIds.get(wv);
+    if (!id) {
+      id = (this.aiNotesWvSeq = (this.aiNotesWvSeq || 0) + 1);
+      this.aiNotesWvIds.set(wv, id);
+    }
+    return id;
+  }
+
+  normalizeAiNoteService(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "chatgpt" || s === "openai") return "chatgpt";
+    if (s === "gemini" || s === "google") return "gemini";
+    return "";
+  }
+
+  getAiNoteServiceForFile(file) {
+    if (!file || typeof file.path !== "string") return "";
+    const folder = this.getNormalizedAiNotesFolder();
+    const lower = file.path.toLowerCase();
+    const base = folder.toLowerCase();
+    if (lower.startsWith(base + "/gemini/")) return "gemini";
+    if (lower.startsWith(base + "/chatgpt/")) return "chatgpt";
+    try {
+      const fm = this.app?.metadataCache?.getFileCache?.(file)?.frontmatter;
+      if (fm && typeof fm.service === "string") {
+        const svc = this.normalizeAiNoteService(fm.service);
+        if (svc) return svc;
+      }
+    } catch (_e) {}
+    return "";
+  }
+
+  readSaverStateChatMap(service) {
+    const svc = this.normalizeAiNoteService(service);
+    if (!svc) return new Map();
+    const dir = this.getLocalSaveDir(svc);
+    if (!dir) return new Map();
+    const statePath = path.join(dir, svc === "chatgpt" ? ".chatgpt-md-saver-state.json" : ".gemini-md-saver-state.json");
+    try {
+      if (!fs.existsSync(statePath)) return new Map();
+      const stat = fs.statSync(statePath);
+      const cached = this.aiNotesStateCache.get(svc);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.statePath === statePath) {
+        return cached.chatToFile;
+      }
+      const raw = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      const map = new Map();
+      const chats = raw && typeof raw.chats === "object" ? raw.chats : {};
+      for (const [cid, entry] of Object.entries(chats)) {
+        if (!entry || typeof entry.path !== "string" || !entry.path.trim()) continue;
+        const abs = path.join(dir, entry.path);
+        const rel = this.toVaultRelPath(abs);
+        if (rel) map.set(String(cid), rel);
+      }
+      this.aiNotesStateCache.set(svc, { mtimeMs: stat.mtimeMs, statePath, chatToFile: map });
+      return map;
+    } catch (_e) {
+      return new Map();
+    }
+  }
+
+  resolveAiNotePathByChatId(service, chatId) {
+    const cid = String(chatId || "").trim();
+    if (!cid) return "";
+    const svc = this.normalizeAiNoteService(service);
+    const services = svc ? [svc] : ["gemini", "chatgpt"];
+    for (const s of services) {
+      const map = this.readSaverStateChatMap(s);
+      const cand = map.get(cid);
+      if (cand && this.app?.vault?.getAbstractFileByPath?.(cand)) return cand;
+    }
+    try {
+      const mdFiles = this.app?.vault?.getMarkdownFiles?.() || [];
+      for (const f of mdFiles) {
+        if (!this.isAiNotesMarkdownFile(f)) continue;
+        const fm = this.app?.metadataCache?.getFileCache?.(f)?.frontmatter;
+        if (fm && fm.chat_id !== undefined && String(fm.chat_id).trim() === cid) {
+          return f.path;
+        }
+      }
+    } catch (_e) {}
+    return "";
+  }
+
+  setAiNoteStreamingForWebview(wv, { service = "", chatId = "", url = "", title = "" } = {}) {
+    const wvKey = this.getAiNotesWvKey(wv);
+    if (!wvKey) return;
+    const svc = this.normalizeAiNoteService(service) || (/chatgpt\.com|chat\.openai\.com/i.test(url) ? "chatgpt" : "gemini");
+    const filePath = chatId ? this.resolveAiNotePathByChatId(svc, chatId) : "";
+    const prev = this.aiNotesStreamingByWv.get(wvKey);
+    const changed = !prev || prev.service !== svc || prev.chatId !== String(chatId || "") || prev.filePath !== filePath;
+    if (filePath && this.aiNotesErrorMap.has(filePath)) {
+      this.aiNotesErrorMap.delete(filePath);
+    }
+    this.aiNotesStreamingByWv.set(wvKey, {
+      wv,
+      service: svc,
+      chatId: String(chatId || ""),
+      filePath,
+      title: String(title || ""),
+      url: String(url || ""),
+      startedAt: prev ? prev.startedAt : Date.now()
+    });
+    if (changed) this.scheduleAiNotesStatusRender();
+  }
+
+  clearAiNoteStreamingForWebview(wv) {
+    const wvKey = this.getAiNotesWvKey(wv);
+    if (!wvKey || !this.aiNotesStreamingByWv.has(wvKey)) return;
+    this.aiNotesStreamingByWv.delete(wvKey);
+    this.scheduleAiNotesStatusRender();
+  }
+
+  sweepStaleAiNoteStreaming(seenWvKeys) {
+    let changed = false;
+    for (const [key, entry] of this.aiNotesStreamingByWv.entries()) {
+      const disconnected = !entry || !entry.wv || entry.wv.isConnected === false;
+      if (disconnected || (seenWvKeys && !seenWvKeys.has(key))) {
+        this.aiNotesStreamingByWv.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) this.scheduleAiNotesStatusRender();
+  }
+
+  normalizeAiNoteRelPath(filePath) {
+    const raw = String(filePath || "").trim();
+    if (!raw) return "";
+    const fromAbs = this.toVaultRelPath(raw);
+    if (fromAbs) return fromAbs;
+    if (!path.isAbsolute(raw)) {
+      const rel = raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+      if (rel && !rel.startsWith("../") && rel !== "..") return rel;
+    }
+    return "";
+  }
+
+  beginAiNoteTitling(filePath) {
+    const rel = this.normalizeAiNoteRelPath(filePath);
+    if (!rel) return "";
+    const next = (this.aiNotesActiveTitleCounts.get(rel) || 0) + 1;
+    this.aiNotesActiveTitleCounts.set(rel, next);
+    this.scheduleAiNotesStatusRender();
+    return rel;
+  }
+
+  endAiNoteTitling(relPath) {
+    if (!relPath) return;
+    const prev = this.aiNotesActiveTitleCounts.get(relPath) || 0;
+    if (prev <= 1) this.aiNotesActiveTitleCounts.delete(relPath);
+    else this.aiNotesActiveTitleCounts.set(relPath, prev - 1);
+    this.scheduleAiNotesStatusRender();
+  }
+
+  isAiNoteTitling(relPath) {
+    if (!relPath) return false;
+    if ((this.aiNotesActiveTitleCounts.get(relPath) || 0) > 0) return true;
+    if (Array.isArray(this.aiTitleQueue) && this.aiTitleQueue.length > 0) {
+      for (const item of this.aiTitleQueue) {
+        if (item && this.normalizeAiNoteRelPath(item.filePath) === relPath) return true;
+      }
+    }
+    return false;
+  }
+
+  setAiNoteError(relPath, message) {
+    if (!relPath) return;
+    this.aiNotesErrorMap.set(relPath, { message: String(message || "保存失败"), ts: Date.now() });
+    this.scheduleAiNotesStatusRender();
+  }
+
+  clearAiNoteError(relPath) {
+    if (!relPath || !this.aiNotesErrorMap.has(relPath)) return;
+    this.aiNotesErrorMap.delete(relPath);
+    this.scheduleAiNotesStatusRender();
+  }
+
+  getAiNotesUnreadMap() {
+    if (!this.settings.aiNotesUnreadPaths || typeof this.settings.aiNotesUnreadPaths !== "object" || Array.isArray(this.settings.aiNotesUnreadPaths)) {
+      this.settings.aiNotesUnreadPaths = {};
+    }
+    return this.settings.aiNotesUnreadPaths;
+  }
+
+  scheduleSaveAiNotesUnread() {
+    if (this.aiNotesUnreadSaveTimer !== null) {
+      window.clearTimeout(this.aiNotesUnreadSaveTimer);
+    }
+    this.aiNotesUnreadSaveTimer = window.setTimeout(() => {
+      this.aiNotesUnreadSaveTimer = null;
+      void this.saveSettings();
+    }, 400);
+  }
+
+  isFileCurrentlyViewedInRoot(relPath) {
+    if (!relPath) return false;
+    try {
+      const rootSplit = this.app?.workspace?.rootSplit;
+      const activeRootLeaf = this.app?.workspace?.getMostRecentLeaf?.(rootSplit);
+      if (!activeRootLeaf) return false;
+      if (this.getLeafFilePath(activeRootLeaf) !== relPath) return false;
+      if (typeof document !== "undefined") {
+        if (document.visibilityState === "hidden") return false;
+        if (typeof document.hasFocus === "function" && !document.hasFocus()) return false;
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  markAiNoteUnread(relPath, { service = "", reason = "updated" } = {}) {
+    if (!relPath) return;
+    const f = this.app?.vault?.getAbstractFileByPath?.(relPath);
+    if (f && !this.isAiNotesMarkdownFile(f)) return;
+    const map = this.getAiNotesUnreadMap();
+    const svc = this.normalizeAiNoteService(service) || (f ? this.getAiNoteServiceForFile(f) : "");
+    map[relPath] = {
+      ts: Date.now(),
+      service: svc,
+      reason: String(reason || "updated")
+    };
+    this.scheduleSaveAiNotesUnread();
+    this.scheduleAiNotesStatusRender();
+  }
+
+  markAiNoteRead(relPath) {
+    if (!relPath) return;
+    let changed = false;
+    const map = this.getAiNotesUnreadMap();
+    if (Object.prototype.hasOwnProperty.call(map, relPath)) {
+      delete map[relPath];
+      this.scheduleSaveAiNotesUnread();
+      changed = true;
+    }
+    if (this.aiNotesErrorMap.has(relPath)) {
+      this.aiNotesErrorMap.delete(relPath);
+      changed = true;
+    }
+    if (changed) this.scheduleAiNotesStatusRender();
+  }
+
+  clearAllAiNotesUnread({ showNotice = false } = {}) {
+    const map = this.getAiNotesUnreadMap();
+    const count = Object.keys(map).length;
+    const errCount = this.aiNotesErrorMap.size;
+    if (count > 0) {
+      this.settings.aiNotesUnreadPaths = {};
+      this.scheduleSaveAiNotesUnread();
+    }
+    if (errCount > 0) {
+      this.aiNotesErrorMap.clear();
+    }
+    this.scheduleAiNotesStatusRender();
+    if (showNotice) {
+      new Notice(count > 0 ? `已将 ${count} 篇 AI Notes 标为已查看` : "当前没有待查看的 AI Notes", 2400);
+    }
+  }
+
+  pruneAiNotesUnreadPaths() {
+    const map = this.getAiNotesUnreadMap();
+    let changed = false;
+    for (const relPath of Object.keys(map)) {
+      const f = this.app?.vault?.getAbstractFileByPath?.(relPath);
+      if (!f || !this.isAiNotesMarkdownFile(f)) {
+        delete map[relPath];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.scheduleSaveAiNotesUnread();
+      this.scheduleAiNotesStatusRender();
+    }
+  }
+
+  migrateAiNoteStatusPath(oldPath, newPath) {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    let changed = false;
+    const map = this.getAiNotesUnreadMap();
+    if (Object.prototype.hasOwnProperty.call(map, oldPath)) {
+      map[newPath] = map[oldPath];
+      delete map[oldPath];
+      this.scheduleSaveAiNotesUnread();
+      changed = true;
+    }
+    if (this.aiNotesErrorMap.has(oldPath)) {
+      this.aiNotesErrorMap.set(newPath, this.aiNotesErrorMap.get(oldPath));
+      this.aiNotesErrorMap.delete(oldPath);
+      changed = true;
+    }
+    if (this.aiNotesActiveTitleCounts.has(oldPath)) {
+      this.aiNotesActiveTitleCounts.set(
+        newPath,
+        (this.aiNotesActiveTitleCounts.get(newPath) || 0) + this.aiNotesActiveTitleCounts.get(oldPath)
+      );
+      this.aiNotesActiveTitleCounts.delete(oldPath);
+      changed = true;
+    }
+    for (const entry of this.aiNotesStreamingByWv.values()) {
+      if (entry && entry.filePath === oldPath) {
+        entry.filePath = newPath;
+        changed = true;
+      }
+    }
+    if (changed) this.scheduleAiNotesStatusRender();
+  }
+
+  removeAiNoteStatusPath(filePath) {
+    if (!filePath) return;
+    let changed = false;
+    const map = this.getAiNotesUnreadMap();
+    if (Object.prototype.hasOwnProperty.call(map, filePath)) {
+      delete map[filePath];
+      this.scheduleSaveAiNotesUnread();
+      changed = true;
+    }
+    if (this.aiNotesErrorMap.delete(filePath)) changed = true;
+    if (this.aiNotesActiveTitleCounts.delete(filePath)) changed = true;
+    for (const entry of this.aiNotesStreamingByWv.values()) {
+      if (entry && entry.filePath === filePath) {
+        entry.filePath = "";
+        changed = true;
+      }
+    }
+    if (changed) this.scheduleAiNotesStatusRender();
+  }
+
+  getAiNoteStreamingEntry(relPath) {
+    if (!relPath) return null;
+    for (const entry of this.aiNotesStreamingByWv.values()) {
+      if (entry && entry.filePath === relPath) return entry;
+    }
+    return null;
+  }
+
+  getAiNoteEffectiveStatus(relPath) {
+    if (!relPath) return null;
+    const unreadMap = this.getAiNotesUnreadMap();
+    const unreadEntry = unreadMap[relPath] || null;
+    const streamEntry = this.getAiNoteStreamingEntry(relPath);
+    if (streamEntry) {
+      const svcLabel = streamEntry.service === "chatgpt" ? "ChatGPT" : "Gemini";
+      return {
+        status: "generating",
+        label: "生成中",
+        service: streamEntry.service,
+        tooltip: `${svcLabel} · 正在生成回复…`
+      };
+    }
+    if (this.isAiNoteTitling(relPath)) {
+      return {
+        status: "titling",
+        label: unreadEntry ? "标题中" : "起标题",
+        service: unreadEntry ? unreadEntry.service : "",
+        tooltip: unreadEntry ? "回复已保存，正在后台生成大纲标题…" : "正在后台生成大纲标题…"
+      };
+    }
+    if (unreadEntry) {
+      const svcLabel = unreadEntry.service === "chatgpt"
+        ? "ChatGPT"
+        : (unreadEntry.service === "gemini" ? "Gemini" : "AI Notes");
+      const reasonText = unreadEntry.reason === "created" ? "新对话已生成" : "新回复已生成";
+      return {
+        status: "unread",
+        label: "待查看",
+        service: unreadEntry.service || "",
+        tooltip: `${svcLabel} · ${reasonText}，点击查看`
+      };
+    }
+    const errEntry = this.aiNotesErrorMap.get(relPath);
+    if (errEntry) {
+      return {
+        status: "error",
+        label: "失败",
+        service: "",
+        tooltip: `保存失败：${errEntry.message}`
+      };
+    }
+    return null;
+  }
+
+  setAttrIfChanged(el, name, val) {
+    if (!el) return;
+    if (val === null || val === undefined || val === "") {
+      if (el.hasAttribute(name)) el.removeAttribute(name);
+    } else {
+      const next = String(val);
+      if (el.getAttribute(name) !== next) el.setAttribute(name, next);
+    }
+  }
+
+  clearAiNotesVerticalTabDomAttrs() {
+    document.querySelectorAll(".obsidian-vertical-tabs-container [data-ag-ai-status], .obsidian-vertical-tabs-container [data-ag-ai-service], .obsidian-vertical-tabs-container [data-ag-ai-label], .obsidian-vertical-tabs-container [data-ag-ai-group-status], .obsidian-vertical-tabs-container [data-ag-ai-group-badge]").forEach((el) => {
+      el.removeAttribute("data-ag-ai-status");
+      el.removeAttribute("data-ag-ai-service");
+      el.removeAttribute("data-ag-ai-label");
+      el.removeAttribute("data-ag-ai-group-status");
+      el.removeAttribute("data-ag-ai-group-badge");
+    });
+    document.querySelectorAll(".obsidian-vertical-tabs-container [data-ag-ai-has-title]").forEach((el) => {
+      el.removeAttribute("title");
+      el.removeAttribute("data-ag-ai-has-title");
+    });
+  }
+
+  findAiNotesVtGroupEl(container, leafIdToPath) {
+    if (!container) return null;
+    const savedId = String(this.settings?.aiNotesGroupId || "").trim();
+    if (savedId) {
+      const groups = this.getRootTabGroups();
+      const targetGroup = groups.find((g) => g.id === savedId);
+      if (targetGroup && Array.isArray(targetGroup.children)) {
+        for (const leaf of targetGroup.children) {
+          if (!leaf || !leaf.id) continue;
+          const tabEl = container.querySelector(`.tree-item.is-tab[data-id="${CSS.escape ? CSS.escape(leaf.id) : leaf.id}"]`);
+          const groupEl = tabEl && tabEl.closest(".tree-item.is-group");
+          if (groupEl) return groupEl;
+        }
+      }
+    }
+    const groupName = this.getAiNotesGroupName();
+    const allGroups = container.querySelectorAll(".tree-item.is-group");
+    for (const g of allGroups) {
+      const textEl = g.querySelector(":scope > .tree-item-self .tree-item-inner-text");
+      if (textEl && String(textEl.textContent || "").trim() === groupName) {
+        return g;
+      }
+    }
+    for (const g of allGroups) {
+      const tabs = g.querySelectorAll(".tree-item.is-tab[data-id]");
+      let aiCount = 0;
+      let fileCount = 0;
+      for (const tab of tabs) {
+        const fp = leafIdToPath.get(tab.getAttribute("data-id") || "");
+        if (!fp) continue;
+        fileCount++;
+        if (fp.startsWith(this.getNormalizedAiNotesFolder() + "/")) aiCount++;
+      }
+      if (fileCount >= 2 && aiCount === fileCount) return g;
+    }
+    return null;
+  }
+
+  applyAiNotesVerticalTabStatuses() {
+    if (this.settings?.aiNotesStatusEnabled === false) {
+      this.clearAiNotesVerticalTabDomAttrs();
+      return;
+    }
+    const containers = document.querySelectorAll(".obsidian-vertical-tabs-container");
+    if (!containers.length) return;
+
+    const rootSplit = this.app?.workspace?.rootSplit;
+    const leafIdToFile = new Map();
+    const leafIdToPath = new Map();
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (!leaf || !leaf.id) return;
+      if (rootSplit && typeof leaf.getRoot === "function" && leaf.getRoot() !== rootSplit) return;
+      const fp = this.getLeafFilePath(leaf);
+      if (!fp) return;
+      leafIdToPath.set(leaf.id, fp);
+      const vf = leaf.view && leaf.view.file;
+      if (vf) leafIdToFile.set(leaf.id, vf);
+    });
+
+    const activeGeneratingPaths = new Set();
+    let unboundStreamingCount = 0;
+    for (const entry of this.aiNotesStreamingByWv.values()) {
+      if (!entry) continue;
+      if (entry.filePath) activeGeneratingPaths.add(entry.filePath);
+      else unboundStreamingCount++;
+    }
+    for (const [relPath, cnt] of this.aiNotesActiveTitleCounts.entries()) {
+      if (cnt > 0) activeGeneratingPaths.add(relPath);
+    }
+    if (Array.isArray(this.aiTitleQueue)) {
+      for (const item of this.aiTitleQueue) {
+        const rel = item && this.normalizeAiNoteRelPath(item.filePath);
+        if (rel) activeGeneratingPaths.add(rel);
+      }
+    }
+
+    const unreadMap = this.getAiNotesUnreadMap();
+    const totalUnreadCount = Object.keys(unreadMap).length;
+    const generatingTotal = activeGeneratingPaths.size + unboundStreamingCount;
+
+    let groupStatus = "";
+    let groupBadge = "";
+    let groupTooltip = "";
+    if (generatingTotal > 0 && totalUnreadCount > 0) {
+      groupStatus = "generating";
+      groupBadge = `${generatingTotal}+${totalUnreadCount}`;
+      groupTooltip = `AI Notes：${generatingTotal} 个正在生成，${totalUnreadCount} 篇待查看`;
+    } else if (generatingTotal > 0) {
+      groupStatus = "generating";
+      groupBadge = generatingTotal > 1 ? `生成 ${generatingTotal}` : "生成中";
+      groupTooltip = `AI Notes：${generatingTotal} 个对话正在生成`;
+    } else if (totalUnreadCount > 0) {
+      groupStatus = "unread";
+      groupBadge = String(totalUnreadCount);
+      groupTooltip = `AI Notes：${totalUnreadCount} 篇生成完毕待查看`;
+    }
+
+    for (const container of containers) {
+      const tabEls = container.querySelectorAll(".tree-item.is-tab[data-id]");
+      for (const tabEl of tabEls) {
+        const selfEl = tabEl.querySelector(":scope > .tree-item-self");
+        const innerEl = selfEl && selfEl.querySelector(":scope > .tree-item-inner");
+        if (tabEl.getAttribute("data-type") !== "markdown") {
+          this.setAttrIfChanged(tabEl, "data-ag-ai-status", null);
+          this.setAttrIfChanged(tabEl, "data-ag-ai-service", null);
+          this.setAttrIfChanged(innerEl, "data-ag-ai-label", null);
+          if (selfEl && selfEl.hasAttribute("data-ag-ai-has-title")) {
+            selfEl.removeAttribute("title");
+            selfEl.removeAttribute("data-ag-ai-has-title");
+          }
+          continue;
+        }
+        const leafId = tabEl.getAttribute("data-id") || "";
+        const fp = leafIdToPath.get(leafId) || "";
+        const fileObj = leafIdToFile.get(leafId) || (fp ? this.app?.vault?.getAbstractFileByPath?.(fp) : null);
+        const isAiNote = fileObj ? this.isAiNotesMarkdownFile(fileObj) : fp.startsWith(this.getNormalizedAiNotesFolder() + "/");
+        if (!isAiNote || !fp) {
+          this.setAttrIfChanged(tabEl, "data-ag-ai-status", null);
+          this.setAttrIfChanged(tabEl, "data-ag-ai-service", null);
+          this.setAttrIfChanged(innerEl, "data-ag-ai-label", null);
+          if (selfEl && selfEl.hasAttribute("data-ag-ai-has-title")) {
+            selfEl.removeAttribute("title");
+            selfEl.removeAttribute("data-ag-ai-has-title");
+          }
+          continue;
+        }
+        const svc = fileObj ? this.getAiNoteServiceForFile(fileObj) : "";
+        const st = this.getAiNoteEffectiveStatus(fp);
+        this.setAttrIfChanged(tabEl, "data-ag-ai-service", svc || (st && st.service) || null);
+        this.setAttrIfChanged(tabEl, "data-ag-ai-status", st ? st.status : null);
+        this.setAttrIfChanged(innerEl, "data-ag-ai-label", st ? st.label : null);
+        if (selfEl) {
+          if (st && st.tooltip) {
+            this.setAttrIfChanged(selfEl, "title", st.tooltip);
+            this.setAttrIfChanged(selfEl, "data-ag-ai-has-title", "1");
+          } else if (selfEl.hasAttribute("data-ag-ai-has-title")) {
+            selfEl.removeAttribute("title");
+            selfEl.removeAttribute("data-ag-ai-has-title");
+          }
+        }
+      }
+
+      const targetGroupEl = this.findAiNotesVtGroupEl(container, leafIdToPath);
+      const allGroupEls = container.querySelectorAll(".tree-item.is-group");
+      for (const gEl of allGroupEls) {
+        const gSelf = gEl.querySelector(":scope > .tree-item-self");
+        const gInner = gSelf && gSelf.querySelector(":scope > .tree-item-inner");
+        if (gEl === targetGroupEl && groupStatus) {
+          this.setAttrIfChanged(gEl, "data-ag-ai-group-status", groupStatus);
+          this.setAttrIfChanged(gInner, "data-ag-ai-group-badge", groupBadge);
+          if (gSelf) {
+            this.setAttrIfChanged(gSelf, "title", groupTooltip);
+            this.setAttrIfChanged(gSelf, "data-ag-ai-has-title", "1");
+          }
+        } else {
+          this.setAttrIfChanged(gEl, "data-ag-ai-group-status", null);
+          this.setAttrIfChanged(gInner, "data-ag-ai-group-badge", null);
+          if (gSelf && gSelf.hasAttribute("data-ag-ai-has-title")) {
+            gSelf.removeAttribute("title");
+            gSelf.removeAttribute("data-ag-ai-has-title");
+          }
+        }
+      }
+    }
+  }
+
+  scheduleAiNotesStatusRender() {
+    if (this.aiNotesVtRefreshRaf !== null) return;
+    this.aiNotesVtRefreshRaf = window.requestAnimationFrame(() => {
+      this.aiNotesVtRefreshRaf = null;
+      this.applyAiNotesVerticalTabStatuses();
+    });
+  }
+
+  ensureAiNotesVtObserver() {
+    const el = document.querySelector(".obsidian-vertical-tabs-container");
+    if (el === this.aiNotesVtObservedEl) return;
+    if (this.aiNotesVtObserver) {
+      try { this.aiNotesVtObserver.disconnect(); } catch (_e) {}
+      this.aiNotesVtObserver = null;
+    }
+    this.aiNotesVtObservedEl = el || null;
+    if (!el || typeof MutationObserver === "undefined") return;
+    this.aiNotesVtObserver = new MutationObserver(() => {
+      this.scheduleAiNotesStatusRender();
+    });
+    this.aiNotesVtObserver.observe(el, { childList: true, subtree: true });
+  }
+
+  setupAiNotesStatusWatcher() {
+    this.aiNotesStatusGraceUntil = Date.now() + 4000;
+    this.pruneAiNotesUnreadPaths();
+    if (!this.aiNotesStatusWatcherRegistered) {
+      this.aiNotesStatusWatcherRegistered = true;
+      this.registerEvent(
+        this.app.vault.on("create", (file) => {
+          if (Date.now() < this.aiNotesStatusGraceUntil) return;
+          if (!this.isAiNotesMarkdownFile(file)) return;
+          if (file.name && (file.name.startsWith("_") || file.name.startsWith("."))) return;
+          if (!this.isFileCurrentlyViewedInRoot(file.path)) {
+            this.markAiNoteUnread(file.path, {
+              service: this.getAiNoteServiceForFile(file),
+              reason: "created"
+            });
+          }
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("rename", (file, oldPath) => {
+          if (file && typeof file.path === "string" && oldPath) {
+            this.migrateAiNoteStatusPath(oldPath, file.path);
+          }
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("delete", (file) => {
+          if (file && typeof file.path === "string") {
+            this.removeAiNoteStatusPath(file.path);
+          }
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("file-open", (file) => {
+          if (file && this.isAiNotesMarkdownFile(file) && this.isFileCurrentlyViewedInRoot(file.path)) {
+            this.markAiNoteRead(file.path);
+          }
+          this.scheduleAiNotesStatusRender();
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("active-leaf-change", (leaf) => {
+          const fp = this.getLeafFilePath(leaf);
+          if (fp && this.isFileCurrentlyViewedInRoot(fp)) {
+            this.markAiNoteRead(fp);
+          }
+          this.scheduleAiNotesStatusRender();
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("layout-change", () => {
+          this.ensureAiNotesVtObserver();
+          this.scheduleAiNotesStatusRender();
+        })
+      );
+      this.registerEvent(
+        this.app.metadataCache.on("changed", (file) => {
+          if (file && this.isAiNotesMarkdownFile(file)) {
+            this.scheduleAiNotesStatusRender();
+          }
+        })
+      );
+      this.aiNotesWindowFocusHandler = () => {
+        if (this.aiNotesWindowFocusTimer !== null) {
+          window.clearTimeout(this.aiNotesWindowFocusTimer);
+        }
+        this.aiNotesWindowFocusTimer = window.setTimeout(() => {
+          this.aiNotesWindowFocusTimer = null;
+          const activeRootLeaf = this.app?.workspace?.getMostRecentLeaf?.(this.app?.workspace?.rootSplit);
+          const fp = this.getLeafFilePath(activeRootLeaf);
+          if (fp && this.isFileCurrentlyViewedInRoot(fp)) {
+            this.markAiNoteRead(fp);
+          }
+        }, 700);
+      };
+      window.addEventListener("focus", this.aiNotesWindowFocusHandler);
+    }
+    this.ensureAiNotesVtObserver();
+    this.scheduleAiNotesStatusRender();
+  }
+
+  teardownAiNotesStatusWatcher() {
+    if (this.aiNotesUnreadSaveTimer !== null) {
+      window.clearTimeout(this.aiNotesUnreadSaveTimer);
+      this.aiNotesUnreadSaveTimer = null;
+      void this.saveSettings();
+    }
+    if (this.aiNotesVtRefreshRaf !== null) {
+      window.cancelAnimationFrame(this.aiNotesVtRefreshRaf);
+      this.aiNotesVtRefreshRaf = null;
+    }
+    if (this.aiNotesWindowFocusTimer !== null) {
+      window.clearTimeout(this.aiNotesWindowFocusTimer);
+      this.aiNotesWindowFocusTimer = null;
+    }
+    if (this.aiNotesWindowFocusHandler) {
+      window.removeEventListener("focus", this.aiNotesWindowFocusHandler);
+      this.aiNotesWindowFocusHandler = null;
+    }
+    if (this.aiNotesVtObserver) {
+      try { this.aiNotesVtObserver.disconnect(); } catch (_e) {}
+      this.aiNotesVtObserver = null;
+      this.aiNotesVtObservedEl = null;
+    }
+    if (this.aiNotesStreamingByWv) this.aiNotesStreamingByWv.clear();
+    if (this.aiNotesActiveTitleCounts) this.aiNotesActiveTitleCounts.clear();
+    if (this.aiNotesErrorMap) this.aiNotesErrorMap.clear();
+    this.clearAiNotesVerticalTabDomAttrs();
+  }
 }
 
 class AskGeminiSettingTab extends PluginSettingTab {
@@ -6432,6 +7229,26 @@ class AskGeminiSettingTab extends PluginSettingTab {
           .setButtonText("切换到 AI Notes 分组")
           .onClick(() => {
             void this.plugin.focusAiNotesGroup();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("显示生成中 / 待查看状态标记")
+      .setDesc("在左侧 Vertical Tabs 的 AI Notes 标签页及分组标题上实时显示：生成中（旋转环）、起标题（琥珀环）、待查看（绿色脉冲点与徽标），打开对应笔记后自动清除。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.aiNotesStatusEnabled !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.aiNotesStatusEnabled = value;
+            await this.plugin.saveSettings();
+            this.plugin.scheduleAiNotesStatusRender();
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setButtonText("全部标为已查看")
+          .onClick(() => {
+            this.plugin.clearAllAiNotesUnread({ showNotice: true });
           })
       );
 

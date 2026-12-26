@@ -148,3 +148,271 @@
 .ag-omni-suggest-btn.is-primary:hover {
 	opacity: 0.92;
 }
+
+/* ============================================================
+ * Vertical Tabs · AI Notes 实时状态显示（生成中 / 起标题 / 待查看 / 失败）
+ * 仅通过 data-ag-ai-* 属性与 CSS 伪元素渲染，零侵入 vertical-tabs React DOM
+ * ============================================================ */
+body {
+	--ag-vt-generating: var(--interactive-accent, #4757a9);
+	--ag-vt-titling: #b45309;
+	--ag-vt-done: #15803d;
+	--ag-vt-error: var(--text-error, #dc2626);
+	--ag-vt-gemini: #4285f4;
+	--ag-vt-chatgpt: #10a37f;
+}
+
+body.theme-dark {
+	--ag-vt-generating: var(--interactive-accent, #88c0d0);
+	--ag-vt-titling: #f59e0b;
+	--ag-vt-done: #4ade80;
+	--ag-vt-error: var(--text-error, #f87171);
+	--ag-vt-gemini: #7aa2f7;
+	--ag-vt-chatgpt: #34d399;
+}
+
+@keyframes ag-vt-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@keyframes ag-vt-dot-pulse {
+	0%, 100% {
+		opacity: 0.72;
+		transform: scale(0.92);
+	}
+	50% {
+		opacity: 1;
+		transform: scale(1.08);
+	}
+}
+
+@keyframes ag-vt-title-pulse {
+	0%, 100% {
+		opacity: 0.78;
+	}
+	50% {
+		opacity: 1;
+	}
+}
+
+/* 静态 Gemini / ChatGPT 来源微弱着色，便于扫读来源 */
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-service="gemini"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon svg {
+	color: var(--ag-vt-gemini);
+	opacity: 0.78;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-service="chatgpt"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon svg {
+	color: var(--ag-vt-chatgpt);
+	opacity: 0.8;
+}
+
+/* 活跃状态行的基础排版（不干扰左侧图标与右侧置顶/关闭按钮） */
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self {
+	position: relative;
+	transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self .tree-item-inner {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self .tree-item-inner-text {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self .tree-item-icon {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self .tree-item-icon svg {
+	opacity: 0;
+}
+
+/* 左侧图标位置：生成中 / 起标题 旋转环；待查看 / 失败 圆点 */
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="generating"] > .tree-item-self .tree-item-icon::before,
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="titling"] > .tree-item-self .tree-item-icon::before {
+	content: "";
+	position: absolute;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	box-sizing: border-box;
+	animation: ag-vt-spin 0.8s linear infinite;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="generating"] > .tree-item-self .tree-item-icon::before {
+	border: 2px solid color-mix(in srgb, var(--ag-vt-generating) 22%, transparent);
+	border-top-color: var(--ag-vt-generating);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="titling"] > .tree-item-self .tree-item-icon::before {
+	border: 2px solid color-mix(in srgb, var(--ag-vt-titling) 22%, transparent);
+	border-top-color: var(--ag-vt-titling);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="unread"] > .tree-item-self .tree-item-icon::before {
+	content: "";
+	position: absolute;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--ag-vt-done);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ag-vt-done) 20%, transparent);
+	animation: ag-vt-dot-pulse 1.8s ease-in-out infinite;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="error"] > .tree-item-self .tree-item-icon::before {
+	content: "";
+	position: absolute;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--ag-vt-error);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--ag-vt-error) 18%, transparent);
+}
+
+/* 行底色 + 左侧指示条 + 标题呼吸 */
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="generating"] > .tree-item-self {
+	background-color: color-mix(in srgb, var(--ag-vt-generating) 8%, transparent);
+	box-shadow: inset 2.5px 0 0 var(--ag-vt-generating);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="titling"] > .tree-item-self {
+	background-color: color-mix(in srgb, var(--ag-vt-titling) 7%, transparent);
+	box-shadow: inset 2.5px 0 0 var(--ag-vt-titling);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="unread"] > .tree-item-self {
+	background-color: color-mix(in srgb, var(--ag-vt-done) 8%, transparent);
+	box-shadow: inset 2.5px 0 0 var(--ag-vt-done);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="error"] > .tree-item-self {
+	background-color: color-mix(in srgb, var(--ag-vt-error) 8%, transparent);
+	box-shadow: inset 2.5px 0 0 var(--ag-vt-error);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="generating"] > .tree-item-self .tree-item-inner-text,
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="titling"] > .tree-item-self .tree-item-inner-text {
+	color: var(--text-normal);
+	font-weight: 500;
+	animation: ag-vt-title-pulse 1.5s ease-in-out infinite;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="unread"] > .tree-item-self .tree-item-inner-text {
+	color: var(--text-normal);
+	font-weight: 600;
+}
+
+/* 右侧状态胶囊（直接读取 .tree-item-inner[data-ag-ai-label]；重命名时隐藏；未置顶标签页悬停时淡出，避免遮挡置顶/关闭按钮） */
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-label]::after {
+	content: attr(data-ag-ai-label);
+	flex: 0 0 auto;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.25;
+	padding: 1px 5px;
+	border-radius: 999px;
+	white-space: nowrap;
+	letter-spacing: 0.01em;
+	transition: opacity 120ms ease;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="generating"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-label]::after {
+	color: var(--ag-vt-generating);
+	background: color-mix(in srgb, var(--ag-vt-generating) 14%, transparent);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="titling"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-label]::after {
+	color: var(--ag-vt-titling);
+	background: color-mix(in srgb, var(--ag-vt-titling) 14%, transparent);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="unread"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-label]::after {
+	color: var(--ag-vt-done);
+	background: color-mix(in srgb, var(--ag-vt-done) 15%, transparent);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status="error"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-label]::after {
+	color: var(--ag-vt-error);
+	background: color-mix(in srgb, var(--ag-vt-error) 14%, transparent);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-tab:not(.is-pinned)[data-ag-ai-status]:hover > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-label]::after {
+	opacity: 0;
+}
+
+/* AI Notes 分组标题汇总指示器（折叠状态下同样可见，动态展示数量） */
+.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status] > .tree-item-self:not(.is-being-renamed) .tree-item-inner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-group-badge]::after {
+	content: attr(data-ag-ai-group-badge);
+	flex: 0 0 auto;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.25;
+	padding: 1px 6px;
+	border-radius: 999px;
+	white-space: nowrap;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status="generating"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-group-badge]::after {
+	color: var(--ag-vt-generating);
+	background: color-mix(in srgb, var(--ag-vt-generating) 13%, transparent);
+	animation: ag-vt-title-pulse 1.2s ease-in-out infinite;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status="unread"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner[data-ag-ai-group-badge]::after {
+	color: var(--ag-vt-done);
+	background: color-mix(in srgb, var(--ag-vt-done) 14%, transparent);
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status="generating"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner-text::after {
+	content: "";
+	display: inline-block;
+	width: 9px;
+	height: 9px;
+	margin-left: 6px;
+	vertical-align: -1px;
+	border-radius: 50%;
+	border: 1.75px solid color-mix(in srgb, var(--ag-vt-generating) 24%, transparent);
+	border-top-color: var(--ag-vt-generating);
+	box-sizing: border-box;
+	animation: ag-vt-spin 0.8s linear infinite;
+}
+
+.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status="unread"] > .tree-item-self:not(.is-being-renamed) .tree-item-inner-text::after {
+	content: "";
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-left: 6px;
+	vertical-align: 1px;
+	border-radius: 50%;
+	background: var(--ag-vt-done);
+	box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--ag-vt-done) 22%, transparent);
+	animation: ag-vt-dot-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self .tree-item-icon::before,
+	.obsidian-vertical-tabs-container .tree-item.is-tab[data-ag-ai-status] > .tree-item-self .tree-item-inner-text,
+	.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status] > .tree-item-self .tree-item-inner[data-ag-ai-group-badge]::after,
+	.obsidian-vertical-tabs-container .tree-item.is-group[data-ag-ai-group-status] > .tree-item-self .tree-item-inner-text::after {
+		animation: none !important;
+	}
+}
