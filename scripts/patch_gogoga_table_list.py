@@ -328,8 +328,9 @@ def main() -> int:
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--apply", action="store_true", help="Backup main.js and apply the patch")
+    mode.add_argument("--check", action="store_true", help="Check if patch is already applied (exit 0 if applied, 1 if pending)")
     mode.add_argument("--dry-run", action="store_true", help="Verify anchors without modifying main.js")
-    mode.add_argument("--restore", action="store_true", help="Restore main.js from main.js.bak")
+    mode.add_argument("--restore", action="store_true", help="Restore main.js from backup")
     mode.add_argument("--status", action="store_true", help="Check current patch status")
     parser.add_argument(
         "--target",
@@ -340,11 +341,18 @@ def main() -> int:
     args = parser.parse_args()
 
     target: Path = args.target.expanduser()
-    backup: Path = target.with_suffix(target.suffix + ".bak")
+    backup_dir = Path("/Users/mac/Desktop/口腔笔记 ob/backups/obsidian-plugins/gogoga-table")
+    backup: Path = backup_dir / "main.js.bak" if backup_dir.parent.exists() else target.with_suffix(target.suffix + ".bak")
 
     if not target.exists():
         print(f"[ERROR] Target file not found: {target}", file=sys.stderr)
         return 1
+
+    if args.check:
+        content = target.read_text(encoding="utf-8")
+        applied = is_patched(content)
+        print(f"[{'APPLIED' if applied else 'PENDING'}] gogoga-table-list patch")
+        return 0 if applied else 1
 
     if args.status:
         content = target.read_text(encoding="utf-8")
@@ -376,6 +384,7 @@ def main() -> int:
         return 0
 
     if not backup.exists():
+        backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, backup)
         print(f"[BACKUP] Saved clean original to {backup}")
     else:

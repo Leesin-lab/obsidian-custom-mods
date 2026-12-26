@@ -1,13 +1,8 @@
 [
   "easy-sync",
-  "doc-works",
   "ui-tweaker",
-  "gogoga-mindmap",
   "gogoga-table",
   "obsidian-hover-editor",
-  "dataview",
-  "cloze",
-  "realclaudian",
   "obsidian-style-settings",
   "fakelink",
   "ggt-enter-newline",
@@ -28,8 +23,7 @@
   "vertical-tabs",
   "workspaces-plus",
   "lawlist",
-  "custom-font-loader",
   "office-list-indent",
   "figure-sidecar",
-  "pdf-plus"
+  "lazy-plugin-loader"
 ]

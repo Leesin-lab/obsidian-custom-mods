@@ -1,0 +1,9 @@
+{
+  "id": "lazy-plugin-loader",
+  "name": "Lazy Plugin Loader",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "On-demand bootloader for heavy, low-frequency plugins (gogoga-mindmap, doc-works, pdf-plus, realclaudian) with zero feature loss.",
+  "author": "local",
+  "isDesktopOnly": false
+}

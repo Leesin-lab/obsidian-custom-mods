@@ -463,7 +463,34 @@ function extractLineLead(lineText) {
   };
 }
 
+const FLEX_REGEX_CACHE = new Map();
+const FLEX_REGEX_CACHE_MAX = 2000;
+
+function computeLineHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function buildLineHashes(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const hashes = new Uint32Array(lines.length);
+  for (let i = 0; i < lines.length; i++) {
+    hashes[i] = computeLineHash(lines[i]);
+  }
+  return { lines, hashes };
+}
+
 function buildFlexibleRegex(phrase, flags = "i") {
+  const key = flags + "\u0000" + phrase;
+  let re = FLEX_REGEX_CACHE.get(key);
+  if (re) {
+    re.lastIndex = 0;
+    return re;
+  }
   const escaped = phrase
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\s+/g, "\\s*")
@@ -471,7 +498,10 @@ function buildFlexibleRegex(phrase, flags = "i") {
   // 允许中英文/数字/罗马数字之间出现可选空白
   const flex = escaped.replace(/([\u4e00-\u9fa5\u2c317])([A-Za-z0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])/g, "$1\\s*$2")
     .replace(/([A-Za-z0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ])([\u4e00-\u9fa5\u2c317])/g, "$1\\s*$2");
-  return new RegExp(flex, flags);
+  re = new RegExp(flex, flags);
+  if (FLEX_REGEX_CACHE.size >= FLEX_REGEX_CACHE_MAX) FLEX_REGEX_CACHE.clear();
+  FLEX_REGEX_CACHE.set(key, re);
+  return re;
 }
 
 function isValidMatchAt(lineText, phrase, idx, matchLen) {
@@ -509,9 +539,10 @@ function safeFindPhraseInLine(lineText, phrase) {
   return null;
 }
 
-function safeCountPhraseInLine(lineText, phrase, maxCount = 4) {
+function safeCountPhraseInLine(lineText, phrase, maxCount = 4, precompiledRe = null) {
   if (!lineText || !phrase) return null;
-  const re = buildFlexibleRegex(phrase, "gi");
+  const re = precompiledRe || buildFlexibleRegex(phrase, "gi");
+  re.lastIndex = 0;
   let first = null;
   let count = 0;
   let m;
@@ -597,8 +628,13 @@ function bindFiguresToLines(markdownText, parsed) {
       }
     }
 
-    // Priority 2: 排版无关的整行多概念语义覆盖 + 语境 bigram 评分
-    const titlePhrases = extractTitlePhrases(fig.title);
+    // Priority 2: 排版无关的整行多概念语义覆盖 + 语境 bigram 评分（预编译正则）
+    const titlePhrases = extractTitlePhrases(fig.title).map((tp) => ({
+      phrase: tp.phrase,
+      weight: tp.weight,
+      partIndex: tp.partIndex,
+      re: buildFlexibleRegex(tp.phrase, "gi"),
+    }));
     const rawParts = extractRawTitleParts(fig.title);
     const cleanTitle = stripTrailingGeneric(fig.title);
     const bodyLines = candidateLines.filter((cl) => !cl.isHeading);
@@ -608,7 +644,7 @@ function bindFiguresToLines(markdownText, parsed) {
     for (const cl of searchPool) {
       const matchedOnLine = [];
       for (const tp of titlePhrases) {
-        const res = safeCountPhraseInLine(cl.text, tp.phrase, 4);
+        const res = safeCountPhraseInLine(cl.text, tp.phrase, 4, tp.re);
         if (!res) continue;
         // 避免同义子串或同位置重叠短语重复计分
         const dup = matchedOnLine.some(
@@ -2155,9 +2191,11 @@ if (typeof window !== "undefined" && typeof require === "function") {
           this._editDebounce = window.setTimeout(() => {
             this._editDebounce = null;
             const text = editor.getValue();
-            this.setCachedIndex(file.path, text);
+            const prev = this.getCachedIndex(file.path);
+            const entry = this.setCachedIndex(file.path, text);
+            if (prev && entry && entry.revision === prev.revision) return;
             this.refreshAllSidecarViews(true);
-            this.refreshAllInlineBadges();
+            this.refreshAllInlineBadges(file.path);
           }, 550);
         })
       );
@@ -2224,10 +2262,44 @@ if (typeof window !== "undefined" && typeof require === "function") {
     }
 
     setCachedIndex(filePath, text) {
+      const len = text.length;
+      const textHash = computeLineHash(text);
       const prev = this.indexCache.get(filePath);
-      if (prev && prev.text === text) return prev;
+      if (prev && prev.textLen === len && prev.textHash === textHash) return prev;
+      if (prev && prev.index && prev.index.figures.length === 0 && !text.includes("![[") && !text.includes("<img")) {
+        prev.textLen = len;
+        prev.textHash = textHash;
+        return prev;
+      }
+      const { hashes: lineHashes } = buildLineHashes(text);
+      if (prev && prev.lineHashes && prev.lineHashes.length === lineHashes.length && prev.index) {
+        let structuralDirty = false;
+        for (let i = 0; i < lineHashes.length; i++) {
+          if (prev.lineHashes[i] !== lineHashes[i]) {
+            const lineNo = i + 1;
+            const hitsFig = prev.index.figures.some((f) => lineNo >= f.windowStartLine && lineNo <= f.windowEndLine);
+            if (hitsFig) {
+              structuralDirty = true;
+              break;
+            }
+          }
+        }
+        if (!structuralDirty && !text.includes("![[") === !prev.hasImages) {
+          prev.textLen = len;
+          prev.textHash = textHash;
+          prev.lineHashes = lineHashes;
+          return prev;
+        }
+      }
       const index = buildDocFigureIndex(text);
-      const entry = { text, index, revision: ++this.revisionCounter };
+      const entry = {
+        textLen: len,
+        textHash,
+        hasImages: text.includes("![[") || text.includes("<img"),
+        lineHashes,
+        index,
+        revision: ++this.revisionCounter,
+      };
       this.indexCache.set(filePath, entry);
       return entry;
     }
@@ -2641,10 +2713,12 @@ if (typeof window !== "undefined" && typeof require === "function") {
       return badge;
     }
 
-    refreshAllInlineBadges() {
+    refreshAllInlineBadges(targetPath = null) {
       this.app.workspace.iterateAllLeaves((leaf) => {
+        if (leaf.isDeferred) return;
         const mv = leaf.view;
         if (!(mv instanceof MarkdownView)) return;
+        if (targetPath && mv.file?.path !== targetPath) return;
         if (mv.editor?.cm) {
           // 通过显式 StateEffect 触发 CM6 重建，避免与光标/选区事务混淆
           mv.editor.cm.dispatch({ effects: fscForceRebuildEffect.of(null) });
@@ -2693,7 +2767,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
             if (!filePath) return builder.finish();
 
             let entry = plugin.getCachedIndex(filePath);
-            if (!entry || (forceRefreshCache && entry.text !== view.state.doc.toString())) {
+            if (!entry || forceRefreshCache) {
               entry = plugin.setCachedIndex(filePath, view.state.doc.toString());
             }
             if (!entry || entry.index.figures.length === 0) return builder.finish();

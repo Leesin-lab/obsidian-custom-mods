@@ -148,6 +148,7 @@ body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mo
   left: 0 !important;
   height: 100% !important;
   z-index: 44 !important;
+  contain: layout style !important;
   -webkit-app-region: no-drag !important;
   background-color: var(--background-secondary) !important;
   border-right: 1px solid var(--background-modifier-border) !important;
@@ -266,6 +267,7 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.m
   right: 0 !important;
   height: 100% !important;
   z-index: 44 !important;
+  contain: layout style !important;
   overflow: hidden !important;
   -webkit-app-region: no-drag !important;
   background-color: var(--background-secondary) !important;

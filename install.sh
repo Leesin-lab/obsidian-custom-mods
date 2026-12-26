@@ -114,6 +114,7 @@ apply_if_installed "xu-quiet-outline" "patch_quiet_outline_pdf.py"
 apply_if_installed "workspaces-plus" "patch_workspaces_plus_zh.py"
 apply_if_installed "float-search" "patch_float_search_ignore_and_images.py"
 apply_if_installed "notebook-navigator" "patch_notebook_navigator_subfolder_drilldown.py"
+apply_if_installed "pdf-plus" "patch_pdf_plus_event_leak.py"
 
 echo ""
 echo "全部安装完成！"

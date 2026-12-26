@@ -85,15 +85,35 @@ class HoverEditorMobilePlugin extends Plugin {
 
     this.addSettingTab(new HoverEditorMobileSettingTab(this.app, this));
 
-    this.registerDomEvent(document, "touchstart", (e) => this.onTouchStart(e), { passive: true, capture: true });
-    this.registerDomEvent(document, "touchmove", (e) => this.onTouchMove(e), { passive: true, capture: true });
-    this.registerDomEvent(document, "touchend", (e) => this.onTouchEnd(e), { passive: false, capture: true });
-    this.registerDomEvent(document, "touchcancel", () => this.clearTouchState(), { passive: true, capture: true });
-    this.registerDomEvent(document, "click", (e) => this.onClickCapture(e), { passive: false, capture: true });
+    this._docListenerCleanups = [];
+    this.syncDeviceListeners();
   }
 
   onunload() {
+    this.detachDeviceListeners();
     this.clearTouchState();
+  }
+
+  detachDeviceListeners() {
+    if (!Array.isArray(this._docListenerCleanups)) return;
+    while (this._docListenerCleanups.length > 0) {
+      const fn = this._docListenerCleanups.pop();
+      try { fn(); } catch (_) {}
+    }
+  }
+
+  syncDeviceListeners() {
+    this.detachDeviceListeners();
+    if (!this.isActiveOnThisDevice()) return;
+    const bind = (type, handler, opts) => {
+      document.addEventListener(type, handler, opts);
+      this._docListenerCleanups.push(() => document.removeEventListener(type, handler, opts));
+    };
+    bind("touchstart", (e) => this.onTouchStart(e), { passive: true, capture: true });
+    bind("touchmove", (e) => this.onTouchMove(e), { passive: true, capture: true });
+    bind("touchend", (e) => this.onTouchEnd(e), { passive: false, capture: true });
+    bind("touchcancel", () => this.clearTouchState(), { passive: true, capture: true });
+    bind("click", (e) => this.onClickCapture(e), { passive: false, capture: true });
   }
 
   isActiveOnThisDevice() {
@@ -523,6 +543,7 @@ class HoverEditorMobileSettingTab extends PluginSettingTab {
         t.setValue(this.plugin.settings.mobileOnly).onChange(async (v) => {
           this.plugin.settings.mobileOnly = v;
           await this.plugin.saveData(this.plugin.settings);
+          this.plugin.syncDeviceListeners();
         })
       );
   }

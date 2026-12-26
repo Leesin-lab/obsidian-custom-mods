@@ -27,6 +27,73 @@ function buildLivePreviewHideStyleTagsExtension() {
   }
   const { ViewPlugin, Decoration, EditorView } = cmView || {};
   if (!ViewPlugin || !Decoration || !EditorView) return null;
+  let StateField = null;
+  try {
+    StateField = require('@codemirror/state')?.StateField || null;
+  } catch (_e) {}
+
+  const updateFenceState = (lineText, state) => {
+    const trimmed = lineText.trimStart();
+    if (!trimmed) return false;
+    const ch = trimmed[0];
+    if (ch !== '`' && ch !== '~') return false;
+    const m = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+    if (!m) return false;
+    const ticks = m[1];
+    const rest = m[2];
+    if (!state.char) {
+      if (ch === '`' && rest.indexOf('`') !== -1) return false;
+      state.char = ch;
+      state.len = ticks.length;
+      return true;
+    }
+    if (ch === state.char && ticks.length >= state.len && /^\s*$/.test(rest)) {
+      state.char = '';
+      state.len = 0;
+      return true;
+    }
+    return false;
+  };
+
+  const computeFenceLines = (doc) => {
+    const fenceLines = [];
+    const st = { char: '', len: 0 };
+    for (let ln = 1; ln <= doc.lines; ln++) {
+      if (updateFenceState(doc.line(ln).text, st)) {
+        fenceLines.push(ln);
+      }
+    }
+    return fenceLines;
+  };
+
+  const fenceField = StateField
+    ? StateField.define({
+        create(state) {
+          return computeFenceLines(state.doc);
+        },
+        update(val, tr) {
+          if (!tr.docChanged) return val;
+          let dirty = false;
+          tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+            if (dirty) return;
+            const s = inserted.toString();
+            if (s.includes('```') || s.includes('~~~') || s.includes('\n')) {
+              dirty = true;
+              return;
+            }
+            const lnA = tr.startState.doc.lineAt(fromA).number;
+            const lnB = tr.startState.doc.lineAt(Math.min(toA, tr.startState.doc.length)).number;
+            for (let i = 0; i < val.length; i++) {
+              if (val[i] >= lnA && val[i] <= lnB) {
+                dirty = true;
+                return;
+              }
+            }
+          });
+          return dirty ? computeFenceLines(tr.state.doc) : val;
+        },
+      })
+    : null;
 
   const isLivePreview = (state) => {
     try {
@@ -70,20 +137,31 @@ function buildLivePreviewHideStyleTagsExtension() {
       return false;
     };
 
+    const fenceLines = fenceField ? view.state.field(fenceField, false) || [] : null;
     for (const { from, to } of view.visibleRanges) {
       const startLine = doc.lineAt(from).number;
       const endLine = doc.lineAt(to).number;
-      const fenceState = { char: '', len: 0 };
-      for (let ln = 1; ln < startLine; ln++) {
-        updateFenceState(doc.line(ln).text, fenceState);
+      let inFence = false;
+      let fencePtr = 0;
+      if (fenceLines) {
+        while (fencePtr < fenceLines.length && fenceLines[fencePtr] < startLine) {
+          inFence = !inFence;
+          fencePtr++;
+        }
       }
       for (let ln = startLine; ln <= endLine; ln++) {
         if (visitedLines.has(ln)) continue;
         visitedLines.add(ln);
         const line = doc.line(ln);
         const text = line.text;
-        if (updateFenceState(text, fenceState)) continue;
-        if (fenceState.char) continue;
+        if (fenceLines) {
+          if (fencePtr < fenceLines.length && fenceLines[fencePtr] === ln) {
+            inFence = !inFence;
+            fencePtr++;
+            continue;
+          }
+          if (inFence) continue;
+        }
         if (text.indexOf('<') === -1) continue;
         if (!/<\/?(?:font|u)\b/i.test(text)) continue;
 
@@ -168,13 +246,15 @@ function buildLivePreviewHideStyleTagsExtension() {
     }
   );
 
-  return [
+  const ext = [
     plugin,
     EditorView.atomicRanges.of((view) => {
       const inst = view.plugin(plugin);
       return inst ? inst.atomic : Decoration.none;
     })
   ];
+  if (fenceField) ext.unshift(fenceField);
+  return ext;
 }
 
 const MOBILE_INK_PLUGIN_ID = 'mobile-ink-annotation-pro';
@@ -1074,57 +1154,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   installHoverEditorPopoverGuard() {
+    // Removed global Document/Element.prototype.querySelector* hijacking to keep Blink native C++ fast paths.
+    // Hover Editor exclusion is now handled strictly inside patchedInkProto.getBlockingSystemUiSelector & isSystemUiOverlayElement.
     this.removeHoverEditorPopoverGuard();
-    const rewriteCache = new Map();
-    const rewriteSelector = (sel) => {
-      if (typeof sel !== 'string' || sel.indexOf('.popover') === -1 || sel.indexOf('.modal-bg') === -1) {
-        return sel;
-      }
-      const cached = rewriteCache.get(sel);
-      if (cached !== undefined) return cached;
-      const rewritten = sel
-        .split(',')
-        .map((part) => {
-          const trimmed = part.trim();
-          if (trimmed === '.popover' || trimmed === '.hover-popover') {
-            return `${trimmed}:not(.hover-editor)`;
-          }
-          return part;
-        })
-        .join(',');
-      if (rewriteCache.size >= 16) rewriteCache.clear();
-      rewriteCache.set(sel, rewritten);
-      return rewritten;
-    };
-    const origDocQsa = Document.prototype.querySelectorAll;
-    const origElMatches = Element.prototype.matches;
-    const origElQs = Element.prototype.querySelector;
-
-    const wrappedDocQsa = function (sel) {
-      return origDocQsa.call(this, rewriteSelector(sel));
-    };
-    const wrappedElMatches = function (sel) {
-      return origElMatches.call(this, rewriteSelector(sel));
-    };
-    const wrappedElQs = function (sel) {
-      return origElQs.call(this, rewriteSelector(sel));
-    };
-
-    Document.prototype.querySelectorAll = wrappedDocQsa;
-    Element.prototype.matches = wrappedElMatches;
-    Element.prototype.querySelector = wrappedElQs;
-
-    this.hoverEditorPopoverGuardCleanup = () => {
-      if (Document.prototype.querySelectorAll === wrappedDocQsa) {
-        Document.prototype.querySelectorAll = origDocQsa;
-      }
-      if (Element.prototype.matches === wrappedElMatches) {
-        Element.prototype.matches = origElMatches;
-      }
-      if (Element.prototype.querySelector === wrappedElQs) {
-        Element.prototype.querySelector = origElQs;
-      }
-    };
   }
 
   removeHoverEditorPopoverGuard() {
@@ -1179,8 +1211,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   isSystemUiOverlayElement(el, sel) {
     if (!(el instanceof Element)) return false;
     if (
+      el.classList.contains('hover-editor') ||
       el.classList.contains('mobile-ink-md-source-selection-toolbar') ||
-      el.classList.contains('mirb-selection-toolbar')
+      el.classList.contains('mirb-selection-toolbar') ||
+      el.closest?.('.popover.hover-editor')
     ) {
       return false;
     }
@@ -1279,12 +1313,35 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const origHasMutation = proto.hasSystemUiMutation;
       const origIsNode = proto.isSystemUiNode;
       const origDestroy = proto.destroy;
+      const origGetSel = proto.getBlockingSystemUiSelector;
       this.origInkProtoMethods = {
         installSystemUiObserver: origInstall,
         hasSystemUiMutation: origHasMutation,
         isSystemUiNode: origIsNode,
         destroy: origDestroy,
+        getBlockingSystemUiSelector: origGetSel,
       };
+      if (typeof origGetSel === 'function') {
+        const selRewriteCache = new Map();
+        proto.getBlockingSystemUiSelector = function (...args) {
+          const raw = origGetSel.apply(this, args);
+          if (typeof raw !== 'string' || raw.indexOf('.popover') === -1) return raw;
+          const cached = selRewriteCache.get(raw);
+          if (cached !== undefined) return cached;
+          const rewritten = raw
+            .split(',')
+            .map((part) => {
+              const trimmed = part.trim();
+              if (trimmed === '.popover' || trimmed === '.hover-popover') {
+                return `${trimmed}:not(.hover-editor)`;
+              }
+              return part;
+            })
+            .join(',');
+          selRewriteCache.set(raw, rewritten);
+          return rewritten;
+        };
+      }
       proto.installSystemUiObserver = function () {
         if (this.systemUiObserver) {
           try {
@@ -1371,6 +1428,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.patchedInkProto.hasSystemUiMutation = this.origInkProtoMethods.hasSystemUiMutation;
       this.patchedInkProto.isSystemUiNode = this.origInkProtoMethods.isSystemUiNode;
       this.patchedInkProto.destroy = this.origInkProtoMethods.destroy;
+      if (this.origInkProtoMethods.getBlockingSystemUiSelector) {
+        this.patchedInkProto.getBlockingSystemUiSelector = this.origInkProtoMethods.getBlockingSystemUiSelector;
+      }
       for (const inst of Array.from(this.inkPluginInstances)) {
         if (inst?.view?.dom?.isConnected) {
           try {
@@ -1707,8 +1767,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const normTarget = targetPath ? obsidian.normalizePath(targetPath) : '';
     const leaves = this.app.workspace.getLeavesOfType('markdown');
     for (const leaf of leaves) {
+      if (leaf.isDeferred) continue;
       const view = leaf.view;
       if (!(view instanceof obsidian.MarkdownView)) continue;
+      if (view.containerEl && view.containerEl.offsetParent === null) continue;
       const file = view.file;
       if (!file) continue;
       if (normTarget && obsidian.normalizePath(file.path) !== normTarget) continue;
@@ -1725,8 +1787,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const mi = this.getReadyMobileInk();
     if (!mi) return;
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+      if (leaf.isDeferred) continue;
       const view = leaf.view;
       if (!(view instanceof obsidian.MarkdownView) || !view.file) continue;
+      if (view.containerEl && view.containerEl.offsetParent === null) continue;
       const mode = typeof view.getMode === 'function' ? view.getMode() : '';
       if (mode === 'preview') {
         await this.refreshReadingViewContainer(view, mi);
@@ -1811,6 +1875,12 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     if (!mi || !view?.file) return;
     const file = view.file;
     const allAnns = (mi.getMdSourceAnnotationsForPath(file.path) || []).filter((a) => a && a.isOrphaned !== true);
+    if (allAnns.length === 0) {
+      if (view.containerEl.querySelector('.mirb-highlight')) {
+        view.containerEl.querySelectorAll('.ggt-table').forEach((t) => this.unwrapAllHighlights(t));
+      }
+      return;
+    }
     const tableWraps = Array.from(view.containerEl.querySelectorAll('.ggt-lp, .ggt-reading'));
     if (tableWraps.length === 0) return;
 

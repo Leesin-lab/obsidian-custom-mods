@@ -1,4 +1,3 @@
-import os
 #!/usr/bin/env python3
 """
 Idempotent patch for gogoga-table main.js:
@@ -18,7 +17,8 @@ import argparse
 import sys
 from pathlib import Path
 
-TARGET = Path(os.path.join(os.environ.get("OBSIDIAN_VAULT", "."), ".obsidian/plugins/gogoga-table/main.js"))
+import os
+TARGET = Path(os.environ.get("OBSIDIAN_VAULT", "/Users/mac/Desktop/口腔笔记 ob/AI口腔笔记_副本")) / ".obsidian" / "plugins" / "gogoga-table" / "main.js"
 MARKER = "/* GGT_CUSTOM_EXTRAS_PATCH_V1 */"
 
 PATCHES = [
@@ -222,11 +222,12 @@ function splitCellRows(t2, r, c) {
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    if not (args.dry_run or args.apply):
-        parser.error("Specify --dry-run or --apply")
+    if not (args.check or args.dry_run or args.apply):
+        parser.error("Specify --check, --dry-run, or --apply")
 
     text = TARGET.read_text(encoding="utf-8")
     new_text = text
@@ -279,6 +280,10 @@ def main():
 
     if not changed:
         return 0
+
+    if args.check:
+        print("[PENDING] gogoga-table-extras has unapplied hunks.")
+        return 1
 
     if args.dry_run:
         print(f"[DRY-RUN OK] Ready to patch. Size: {len(text):,} -> {len(new_text):,} chars ({len(new_text)-len(text):+,})")

@@ -23,19 +23,26 @@ class FakeLinkOnceTogglePlugin extends Plugin {
       this.syncRibbon();
     });
 
-    // Fallback check in case fakelink loads slightly after layout ready
-    this.registerInterval(
-      window.setInterval(() => {
-        const target = this.getFakeLink();
-        if (target && target !== this._wrappedTarget) {
-          this.attachHook();
-          this.syncRibbon();
-        }
-      }, 3000)
-    );
+    // Fallback check in case fakelink loads slightly after layout ready (auto-clears once hooked)
+    this._hookPollId = window.setInterval(() => {
+      const target = this.getFakeLink();
+      if (target && target !== this._wrappedTarget) {
+        this.attachHook();
+        this.syncRibbon();
+      }
+      if (this._wrappedTarget && this._hookPollId !== null) {
+        window.clearInterval(this._hookPollId);
+        this._hookPollId = null;
+      }
+    }, 3000);
+    this.registerInterval(this._hookPollId);
   }
 
   onunload() {
+    if (this._hookPollId !== null && this._hookPollId !== undefined) {
+      window.clearInterval(this._hookPollId);
+      this._hookPollId = null;
+    }
     if (this._wrappedTarget && this._origUpdateSettings) {
       this._wrappedTarget.updateSettings = this._origUpdateSettings;
     }
@@ -65,6 +72,10 @@ class FakeLinkOnceTogglePlugin extends Plugin {
       this.syncRibbon();
       return res;
     };
+    if (this._hookPollId !== null && this._hookPollId !== undefined) {
+      window.clearInterval(this._hookPollId);
+      this._hookPollId = null;
+    }
   }
 
   syncRibbon() {

@@ -708,6 +708,7 @@ class SearchRenderAndScopePlugin extends Plugin {
         }
       }
       if (needScanControls) {
+        this._syncScopedSearchObservers?.();
         this.scanSearchControls();
         this.scanAllFileTitles();
         this.suppressFloatSearchNativeSuggest();
@@ -718,8 +719,42 @@ class SearchRenderAndScopePlugin extends Plugin {
 
     this.mutationObs.observe(document.body, {
       childList: true,
-      subtree: true,
+      subtree: false,
     });
+    this._syncScopedSearchObservers = () => {
+      if (!this.scrollerObsList) this.scrollerObsList = new Set();
+      if (!this._boundSearchRoots) this._boundSearchRoots = new WeakSet();
+      const roots = document.querySelectorAll('.float-search-modal, .workspace-leaf-content[data-type="search"]');
+      for (const root of roots) {
+        if (this._boundSearchRoots.has(root)) continue;
+        this._boundSearchRoots.add(root);
+        const obs = new MutationObserver((mutations) => {
+          if (this.isApplyingRender) return;
+          let needScan = false;
+          for (const m of mutations) {
+            if (m.type === "childList") {
+              for (const node of m.addedNodes) {
+                if (!(node instanceof HTMLElement)) continue;
+                if (node.closest(".srs-rendered, .srs-file-path")) continue;
+                if (node.matches(".search-input-container, .search-row") || node.querySelector(".search-input-container")) needScan = true;
+                if (node.matches(".search-result-file-title")) this.decorateFileTitle(node);
+                else if (node.querySelectorAll) node.querySelectorAll(".search-result-file-title").forEach((el) => this.decorateFileTitle(el));
+                if (node.matches(".search-result-file-match")) this.enqueueMatch(node);
+                else if (node.querySelectorAll) node.querySelectorAll(".search-result-file-match").forEach((el) => this.enqueueMatch(el));
+              }
+            }
+          }
+          if (needScan) {
+            this.scanSearchControls();
+            this.scanAllFileTitles();
+          }
+        });
+        obs.observe(root, { childList: true, subtree: true });
+        this.scrollerObsList.add(obs);
+      }
+    };
+    this._syncScopedSearchObservers();
+    this.registerEvent(this.app.workspace.on("layout-change", () => this._syncScopedSearchObservers?.()));
 
     window.setTimeout(() => {
       this.scanSearchControls();
@@ -734,7 +769,7 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.hideImgHoverPreview();
     this.closeImgLightbox();
     this.cancelActiveJump();
-    document.body.classList.remove("srs-suppress-native-suggest");
+    document.querySelectorAll(".suggestion-container.mod-search-suggestion.srs-hidden-suggest").forEach((el) => el.classList.remove("srs-hidden-suggest"));
     if (this.mutationObs) this.mutationObs.disconnect();
     if (this.intersectionObs) this.intersectionObs.disconnect();
     if (this.scrollerObsList) {
@@ -940,13 +975,14 @@ class SearchRenderAndScopePlugin extends Plugin {
 
   suppressFloatSearchNativeSuggest() {
     const modalEl = document.querySelector(".float-search-modal");
+    const suggestEls = document.querySelectorAll(".suggestion-container.mod-search-suggestion");
     if (!modalEl) {
-      document.body.classList.remove("srs-suppress-native-suggest");
+      suggestEls.forEach((el) => el.classList.remove("srs-hidden-suggest"));
       return;
     }
     const inputEl = modalEl.querySelector('.search-input-container input[type="search"], .search-input-container input');
     const allow = this.shouldAllowNativeSuggest(inputEl);
-    document.body.classList.toggle("srs-suppress-native-suggest", !allow);
+    suggestEls.forEach((el) => el.classList.toggle("srs-hidden-suggest", !allow));
 
     const searchView = this.getFloatSearchView();
     this.patchFloatSearchHoverFocus(searchView);

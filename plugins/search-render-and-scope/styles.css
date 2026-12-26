@@ -79,11 +79,12 @@
 	opacity: 1;
 }
 
-/* Suppress Obsidian native search-suggestion auto-popup when Float Search opens */
-body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
+/* Suppress Obsidian native search-suggestion auto-popup when Float Search opens (element-scoped, zero body recalc) */
+.suggestion-container.mod-search-suggestion.srs-hidden-suggest {
 	opacity: 0 !important;
 	pointer-events: none !important;
 	visibility: hidden !important;
+	display: none !important;
 }
 
 /* Split folder & history popover (Left: Recent Folders + Search History, Right: File-Explorer Tree) */

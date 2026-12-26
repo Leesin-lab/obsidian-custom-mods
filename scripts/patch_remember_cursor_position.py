@@ -1,4 +1,3 @@
-import os
 #!/usr/bin/env python3
 """
 Idempotent patch (V4) for remember-cursor-position (v1.0.18) main.js:
@@ -26,8 +25,9 @@ import shutil
 import sys
 from pathlib import Path
 
-TARGET = Path(os.path.join(os.environ.get("OBSIDIAN_VAULT", "."), ".obsidian/plugins/remember-cursor-position/main.js"))
-BACKUP = TARGET.with_name("main.js.bak.20261220")
+import os
+TARGET = Path(os.environ.get("OBSIDIAN_VAULT", "/Users/mac/Desktop/口腔笔记 ob/AI口腔笔记_副本")) / ".obsidian" / "plugins" / "remember-cursor-position" / "main.js"
+BACKUP = Path("/Users/mac/Desktop/口腔笔记 ob/backups/obsidian-plugins/remember-cursor-position/main.js.bak.20261220")
 MARKER = "/* RCP_CUSTOM_FIX_PATCH_V4 */"
 
 PATCHES = [
@@ -531,12 +531,13 @@ PATCHES = [
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--reapply", action="store_true")
     args = parser.parse_args()
-    if not (args.dry_run or args.apply or args.reapply):
-        parser.error("Specify --dry-run, --apply, or --reapply")
+    if not (args.check or args.dry_run or args.apply or args.reapply):
+        parser.error("Specify --check, --dry-run, --apply, or --reapply")
 
     if args.reapply:
         if not BACKUP.exists():
@@ -558,13 +559,18 @@ def main():
             return 1
         new_text = new_text.replace(old, new, 1)
 
+    if args.check:
+        print("[PENDING] RCP_CUSTOM_FIX_PATCH_V4 not yet applied.")
+        return 1
+
     if args.dry_run:
         print(f"[DRY-RUN OK] All {len(PATCHES)} anchors matched cleanly. Size: {len(text):,} -> {len(new_text):,} chars ({len(new_text)-len(text):+,})")
         return 0
 
     if not BACKUP.exists():
+        BACKUP.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(TARGET, BACKUP)
-        print(f"[BACKUP] Saved {BACKUP.name}")
+        print(f"[BACKUP] Saved {BACKUP}")
 
     TARGET.write_text(new_text, encoding="utf-8")
     print(f"[APPLIED] Patched {TARGET.name}. Size: {len(text):,} -> {len(new_text):,} chars ({len(new_text)-len(text):+,})")

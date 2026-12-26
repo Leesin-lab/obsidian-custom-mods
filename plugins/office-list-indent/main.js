@@ -1,5 +1,5 @@
 const { Plugin } = require('obsidian');
-const { Annotation, Prec } = require('@codemirror/state');
+const { Annotation, Prec, StateField } = require('@codemirror/state');
 const { EditorView, keymap } = require('@codemirror/view');
 
 const OFFICE_LIST_SYNC = Annotation.define();
@@ -60,11 +60,10 @@ function isModalOrSuggestOpen() {
   return !!document.querySelector('.suggestion-container, .prompt, .modal-container');
 }
 
-function isInNonListContext(doc, lineNo) {
-  if (lineNo < 1 || lineNo > doc.lines) return true;
-  // 1. Leading YAML frontmatter guard
-  if (doc.line(1).text.trim() === '---') {
-    let fmEnd = -1;
+function buildNonListIndex(doc) {
+  let fmEnd = 0;
+  if (doc.lines > 0 && doc.line(1).text.trim() === '---') {
+    fmEnd = -1;
     const maxScan = Math.min(doc.lines, 200);
     for (let i = 2; i <= maxScan; i++) {
       const t = doc.line(i).text.trim();
@@ -73,13 +72,12 @@ function isInNonListContext(doc, lineNo) {
         break;
       }
     }
-    if (fmEnd === -1 || lineNo <= fmEnd) return true;
   }
-  // 2. Fenced code block guard
+  const fenceLines = [];
   let inFence = false;
   let fenceChar = '';
   let fenceLen = 0;
-  for (let i = 1; i <= lineNo; i++) {
+  for (let i = 1; i <= doc.lines; i++) {
     const m = FENCE_RE.exec(doc.line(i).text);
     if (!m) continue;
     const marker = m[2];
@@ -87,13 +85,72 @@ function isInNonListContext(doc, lineNo) {
       inFence = true;
       fenceChar = marker[0];
       fenceLen = marker.length;
+      fenceLines.push(i);
     } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
       inFence = false;
       fenceChar = '';
       fenceLen = 0;
+      fenceLines.push(i);
     }
   }
-  return inFence;
+  return { fmEnd, fenceLines };
+}
+
+const nonListIndexField = StateField.define({
+  create(state) {
+    return buildNonListIndex(state.doc);
+  },
+  update(val, tr) {
+    if (!tr.docChanged) return val;
+    let mustRebuild = false;
+    tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+      if (mustRebuild) return;
+      const startLineA = tr.startState.doc.lineAt(fromA).number;
+      if (startLineA <= Math.max(1, val.fmEnd) || val.fmEnd === -1) {
+        mustRebuild = true;
+        return;
+      }
+      const insText = inserted.toString();
+      if (insText.includes('```') || insText.includes('~~~') || insText.includes('\n')) {
+        mustRebuild = true;
+        return;
+      }
+      const endLineA = tr.startState.doc.lineAt(Math.min(toA, tr.startState.doc.length)).number;
+      for (const fl of val.fenceLines) {
+        if (fl >= startLineA && fl <= endLineA) {
+          mustRebuild = true;
+          return;
+        }
+      }
+    });
+    return mustRebuild ? buildNonListIndex(tr.state.doc) : val;
+  },
+});
+
+function isInNonListContext(doc, lineNo, state = null) {
+  if (lineNo < 1 || lineNo > doc.lines) return true;
+  if (state) {
+    const idx = state.field(nonListIndexField, false);
+    if (idx) {
+      if (idx.fmEnd === -1 || (idx.fmEnd > 0 && lineNo <= idx.fmEnd)) return true;
+      let inside = false;
+      const arr = idx.fenceLines;
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i] > lineNo) break;
+        inside = !inside;
+      }
+      return inside;
+    }
+  }
+  // Fallback when called outside CM6 state
+  const idx = buildNonListIndex(doc);
+  if (idx.fmEnd === -1 || (idx.fmEnd > 0 && lineNo <= idx.fmEnd)) return true;
+  let inside = false;
+  for (let i = 0; i < idx.fenceLines.length; i++) {
+    if (idx.fenceLines[i] > lineNo) break;
+    inside = !inside;
+  }
+  return inside;
 }
 
 function getListBlockRange(doc, startLineNo, endLineNo) {
@@ -241,7 +298,7 @@ function applyIndentDelta(view, delta) {
   const startLineNo = doc.lineAt(range.from).number;
   const endLineNo = doc.lineAt(range.to > range.from ? range.to - 1 : range.to).number;
 
-  if (isInNonListContext(doc, startLineNo)) return false;
+  if (isInNonListContext(doc, startLineNo, state)) return false;
 
   // Require at least one valid non-task list line in selection
   let hasTarget = false;
@@ -346,7 +403,7 @@ function buildUpdateListener() {
     const validTouched = [];
     for (const ln of touchedLineNos) {
       if (ln < 1 || ln > newDoc.lines) continue;
-      if (isInNonListContext(newDoc, ln)) continue;
+      if (isInNonListContext(newDoc, ln, update.state)) continue;
       if (parseListLine(newDoc.line(ln).text)) validTouched.push(ln);
     }
     if (!validTouched.length) return;
@@ -391,6 +448,7 @@ function buildUpdateListener() {
 
 function buildExtension() {
   return [
+    nonListIndexField,
     Prec.high(
       keymap.of([
         { key: 'Tab', run: (view) => applyIndentDelta(view, 1) },

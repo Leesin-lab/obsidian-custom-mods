@@ -1455,13 +1455,8 @@ return "OK_KEYS"
       this.syncOmniSuggestDocks();
       schedule(160);
     }));
-
-    this.omniPollInterval = window.setInterval(() => {
-      if (this.getOmniChatLeaves().length === 0) return;
-      this.syncOmniSuggestDocks();
-      this.refreshOmniSuggest();
-      void this.updateOmniSuggestPositions();
-    }, 450);
+    // Pure event-driven dock: removed 450ms omniPollInterval polling.
+    this.omniPollInterval = null;
   }
 
   syncOmniSuggestDocks() {
@@ -2403,8 +2398,33 @@ return "OK_KEYS"
     }
   }
 
+  isAnyOmniHostVisible() {
+    if (!this.omniSuggestCards || this.omniSuggestCards.size === 0) return false;
+    for (const [host] of this.omniSuggestCards.entries()) {
+      if (!host || !host.isConnected) continue;
+      if (host.closest(".popover.hover-editor")) {
+        const pop = host.closest(".popover.hover-editor");
+        if (pop && pop.style.display !== "none" && !pop.classList.contains("is-minimized")) return true;
+        continue;
+      }
+      const rightSplit = host.closest(".workspace-split.mod-right-split, .workspace-split.mod-secondary-split");
+      if (rightSplit) {
+        if (rightSplit.classList.contains("is-sidedock-collapsed")) continue;
+        const autoHidden = !document.body.classList.contains("is-mobile") && !document.body.classList.contains("disable-autohide-right-sidebar");
+        if (autoHidden && !rightSplit.matches(":hover") && !rightSplit.matches(":focus-within")) continue;
+      }
+      const rect = host.getBoundingClientRect();
+      if (rect.width > 10 && rect.height > 10) return true;
+    }
+    return false;
+  }
+
   refreshOmniSuggest() {
     if (!this.omniSuggestCards || this.omniSuggestCards.size === 0) return;
+    if (!this.isAnyOmniHostVisible()) {
+      this.hideAllOmniSuggestCards();
+      return;
+    }
 
     const activeEl = document.activeElement;
     const isInsideOmni = activeEl instanceof Element && !!activeEl.closest(".ai-chat-view, .ag-omni-suggest-card");
@@ -3230,18 +3250,112 @@ return "OK"
     }, delayMs);
   }
 
+  buildOmniWebviewWatcherJS() {
+    return `(function(){
+      if (window.__agOcWatcherInstalled) return "already";
+      window.__agOcWatcherInstalled = true;
+      function isStreamingNow() {
+        var host = String(location.hostname || "").toLowerCase();
+        if (/chatgpt\\.com|chat\\.openai\\.com/.test(host)) {
+          var stopNodes = document.querySelectorAll('button[data-testid="stop-button"], [data-testid="stop-button"], .result-streaming');
+          for (var i = 0; i < stopNodes.length; i++) {
+            var r = stopNodes[i].getBoundingClientRect();
+            if (r.width > 2 && r.height > 2) return true;
+          }
+          return false;
+        }
+        var gemStop = document.querySelector('.stop-icon');
+        if (gemStop) {
+          var gr = gemStop.getBoundingClientRect();
+          if (gr.width > 2 && gr.height > 2) return true;
+        }
+        var btns = document.querySelectorAll('button[aria-label]');
+        for (var j = 0; j < btns.length; j++) {
+          var aria = String(btns[j].getAttribute('aria-label') || '');
+          if (/(^|[^a-z])stop([^a-z]|$)/i.test(aria) || aria.indexOf('停止') !== -1 || aria.indexOf('中止') !== -1) {
+            var br = btns[j].getBoundingClientRect();
+            if (br.width > 2 && br.height > 2) return true;
+          }
+        }
+        return false;
+      }
+      var lastStreaming = false;
+      var dirtySeq = 0;
+      var checkTimer = 0;
+      var dirtyTimer = 0;
+      function emit(msg) { try { console.debug("__AG_OC_EVT__:" + msg); } catch(_e) {} }
+      function check() {
+        checkTimer = 0;
+        var st = isStreamingNow();
+        if (st !== lastStreaming) {
+          lastStreaming = st;
+          emit("streaming:" + (st ? "1" : "0"));
+          if (!st) {
+            if (dirtyTimer) clearTimeout(dirtyTimer);
+            dirtyTimer = setTimeout(function(){ dirtyTimer = 0; emit("dirty:" + (++dirtySeq)); }, 800);
+          }
+          return;
+        }
+        if (!st) {
+          if (dirtyTimer) clearTimeout(dirtyTimer);
+          dirtyTimer = setTimeout(function(){ dirtyTimer = 0; emit("dirty:" + (++dirtySeq)); }, 1500);
+        }
+      }
+      var target = document.body || document.documentElement;
+      if (target && typeof MutationObserver !== "undefined") {
+        var obs = new MutationObserver(function() {
+          if (checkTimer) return;
+          checkTimer = setTimeout(check, 350);
+        });
+        obs.observe(target, { childList: true, subtree: true, characterData: true });
+      }
+      return "installed";
+    })()`;
+  }
+
+  injectOmniWatcherIntoWebview(wv) {
+    if (!wv || typeof wv.executeJavaScript !== "function") return;
+    try {
+      const js = this.buildOmniWebviewWatcherJS();
+      void Promise.resolve(wv.executeJavaScript(js)).catch(() => {});
+    } catch (_e) {}
+  }
+
   bindOmniWebviewSyncEvents() {
     const leaves = this.getOmniChatLeaves();
     for (const leaf of leaves) {
-      const webviews = this.getAllOmniViewWebviews(leaf?.view);
+      const view = leaf?.view;
+      const webviews = this.getAllOmniViewWebviews(view);
       for (const wv of webviews) {
         if (!wv || typeof wv.addEventListener !== "function") continue;
-        if (this.omniBoundWebviews.has(wv)) continue;
-        this.omniBoundWebviews.add(wv);
-        const trigger = () => this.scheduleOmniSync(600);
-        wv.addEventListener("did-navigate-in-page", trigger);
-        wv.addEventListener("did-navigate", trigger);
-        wv.addEventListener("dom-ready", trigger);
+        if (!this.omniBoundWebviews.has(wv)) {
+          this.omniBoundWebviews.add(wv);
+          const trigger = () => {
+            this.injectOmniWatcherIntoWebview(wv);
+            this.scheduleOmniSync(600);
+          };
+          wv.addEventListener("did-navigate-in-page", trigger);
+          wv.addEventListener("did-navigate", trigger);
+          wv.addEventListener("dom-ready", trigger);
+          wv.addEventListener("console-message", (ev) => {
+            const msg = typeof ev?.message === "string" ? ev.message : "";
+            if (!msg.startsWith("__AG_OC_EVT__:")) return;
+            const payload = msg.slice("__AG_OC_EVT__:".length);
+            if (payload === "streaming:1") {
+              this.setOmniTabStreaming(view, wv, true);
+              this.setAiNoteStreamingForWebview(wv, { service: /chatgpt/i.test(wv.src || "") ? "chatgpt" : "gemini" });
+            } else if (payload === "streaming:0") {
+              this.setOmniTabStreaming(view, wv, false);
+              this.clearAiNoteStreamingForWebview(wv);
+              this.scheduleOmniSync(600);
+            } else if (payload.startsWith("dirty:")) {
+              if (this.settings.omniAutoSaveEnabled) this.scheduleOmniSync(800);
+            }
+          });
+        }
+        if (wv._ocReady || view?.webviewReady) {
+          this.injectOmniWatcherIntoWebview(wv);
+        }
       }
     }
   }
@@ -3249,18 +3363,17 @@ return "OK"
   setupOmniChatAutoSave() {
     if (this.omniAutoSaveInterval !== null) {
       window.clearInterval(this.omniAutoSaveInterval);
+      this.omniAutoSaveInterval = null;
     }
+    this._autoSaveIpcCount = this._autoSaveIpcCount || 0;
     this.bindOmniWebviewSyncEvents();
     this.registerEvent(this.app.workspace.on("layout-change", () => this.bindOmniWebviewSyncEvents()));
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
       this.bindOmniWebviewSyncEvents();
       this.scheduleOmniSync(500);
     }));
-    this.omniAutoSaveInterval = window.setInterval(() => {
-      if (!this.settings.omniAutoSaveEnabled) return;
-      this.bindOmniWebviewSyncEvents();
-      void this.syncOmniChatHistory({ manual: false });
-    }, 2000);
+    // Pure event-driven auto-save via webview MutationObserver console-message push (0 idle IPC).
+    this.omniAutoSaveInterval = null;
   }
 
   buildOmniExtractConversationJS(forceFull = false) {
@@ -5625,13 +5738,13 @@ return "OK"
 
   writeChatGPTDebugTrace(info, force = false) {
     try {
-      const now = Date.now();
-      if (!force && this._lastGptDebugTs && now - this._lastGptDebugTs < 8000) return;
-      this._lastGptDebugTs = now;
-      const base = this.app?.vault?.adapter?.basePath;
-      if (!base) return;
-      const p = path.join(base, ".obsidian", "plugins", "ask-gemini", ".chatgpt-sync-debug.json");
-      fs.writeFileSync(p, JSON.stringify(Object.assign({ ts: this.localIsoNow() }, info || {}), null, 2), "utf8");
+      const entry = Object.assign({ ts: this.localIsoNow() }, info || {});
+      if (!Array.isArray(this._gptDebugTrace)) this._gptDebugTrace = [];
+      this._gptDebugTrace.push(entry);
+      if (this._gptDebugTrace.length > 20) this._gptDebugTrace.shift();
+      if (!force) return;
+      const p = path.join(os.tmpdir(), "ask-gemini-chatgpt-sync-debug.json");
+      fs.writeFileSync(p, JSON.stringify(entry, null, 2), "utf8");
     } catch (_e) {}
   }
 
@@ -5674,6 +5787,7 @@ return "OK"
 
           let res;
           try {
+            this._autoSaveIpcCount = (this._autoSaveIpcCount || 0) + 1;
             res = await wv.executeJavaScript(extractJS);
           } catch (e) {
             this.clearAiNoteStreamingForWebview(wv);

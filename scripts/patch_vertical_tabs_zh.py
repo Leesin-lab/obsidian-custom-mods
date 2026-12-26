@@ -11,9 +11,9 @@ import os
 import shutil
 import sys
 
-PLUGIN_DIR = os.path.join(os.environ.get("OBSIDIAN_VAULT", "."), ".obsidian/plugins/vertical-tabs")
+PLUGIN_DIR = os.path.join(os.environ.get("OBSIDIAN_VAULT", "/Users/mac/Desktop/口腔笔记 ob/AI口腔笔记_副本"), ".obsidian", "plugins", "vertical-tabs")
 MAIN_JS = os.path.join(PLUGIN_DIR, "main.js")
-BACKUP_JS = os.path.join(PLUGIN_DIR, "main.js.bak.20261224")
+BACKUP_JS = "/Users/mac/Desktop/口腔笔记 ob/backups/obsidian-plugins/vertical-tabs/main.js.bak.20261224"
 
 REPLACEMENTS = [
     # Pane title
@@ -201,10 +201,20 @@ REPLACEMENTS = [
 ]
 
 
+def check_patch():
+    with open(MAIN_JS, "r", encoding="utf-8") as f:
+        src = f.read()
+    pending = sum(1 for old, _ in REPLACEMENTS if old in src)
+    already = sum(1 for old, new in REPLACEMENTS if old not in src and new in src)
+    print(f"[vertical-tabs-zh] applied={already}, pending={pending} / total={len(REPLACEMENTS)}")
+    return 0 if pending == 0 else 1
+
+
 def apply_patch(reapply=False):
     if reapply and os.path.exists(BACKUP_JS):
         shutil.copy2(BACKUP_JS, MAIN_JS)
     elif not os.path.exists(BACKUP_JS):
+        os.makedirs(os.path.dirname(BACKUP_JS), exist_ok=True)
         shutil.copy2(MAIN_JS, BACKUP_JS)
 
     with open(MAIN_JS, "r", encoding="utf-8") as f:
@@ -241,11 +251,14 @@ def restore():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
+    p.add_argument("--check", action="store_true")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--reapply", action="store_true")
     p.add_argument("--restore", action="store_true")
     args = p.parse_args()
-    if args.restore:
+    if args.check:
+        sys.exit(check_patch())
+    elif args.restore:
         restore()
     elif args.reapply:
         apply_patch(reapply=True)
