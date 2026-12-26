@@ -140,24 +140,32 @@ body.autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary):not(:hov
   pointer-events: none;
 }
 
-/* 4. 左侧边栏整体（含垂直标签栏）自动收起：Chrome/Arc 风格纯 GPU 悬浮抽屉（零占位、零重排） */
+/* 4. 左侧边栏整体（含垂直标签栏）自动收起：统一由 lazy-plugin-loader 坐标+菜单锁控制器托管（实心不透明、零透底、零裁切、菜单绝不脱钩） */
 body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) {
   position: fixed !important;
   top: 0 !important;
   bottom: 0 !important;
-  left: 0 !important;
+  left: var(--autohide-ribbon-w, var(--ribbon-width, 44px)) !important;
   height: 100% !important;
   z-index: 44 !important;
   -webkit-app-region: no-drag !important;
-  background-color: var(--background-secondary) !important;
+  background-color: var(--background-secondary, #242933) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-right: 1px solid var(--background-modifier-border) !important;
   box-shadow: none !important;
-  transform: translateX(calc(-100% + 4px)) !important;
-  opacity: 0 !important;
+  opacity: 1 !important;
+  pointer-events: none !important;
+  transform: translateX(calc(-100% - var(--autohide-ribbon-w, var(--ribbon-width, 44px)) - 12px)) !important;
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 200ms,
-    opacity 100ms ease 200ms,
-    box-shadow 180ms ease 200ms !important;
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease !important;
+  will-change: transform;
+}
+
+/* 保证抽屉内部面板保持实心不透明，杜绝底层正文透出 */
+body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) :is(.workspace-tabs, .workspace-tab-container, .workspace-leaf, .workspace-leaf-content, .view-content) {
+  background-color: var(--background-secondary, #242933) !important;
 }
 
 /* 非全屏 macOS 窗口模式避开左上角红黄绿按钮区域 */
@@ -167,7 +175,7 @@ body:not(.is-mobile):not(.disable-autohide-left-sidebar).mod-macos.is-hidden-fra
   height: calc(100% - var(--header-height, 40px)) !important;
 }
 
-/* 4A. 同时开启 Ribbon 自动隐藏（默认推荐）：Ribbon 与左侧边栏整体无缝同步滑出 */
+/* 4A. 同时开启 Ribbon 自动隐藏：Ribbon 与左侧边栏整体无缝同步滑出（同一曲线、零缝隙、零裁切） */
 body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary) {
   position: fixed !important;
   top: 0 !important;
@@ -177,79 +185,45 @@ body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .w
   padding-top: var(--header-height, 40px) !important;
   z-index: 46 !important;
   -webkit-app-region: no-drag !important;
-  background-color: var(--ribbon-background, var(--background-secondary)) !important;
+  background-color: var(--ribbon-background, var(--background-secondary, #242933)) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-right: 1px solid var(--background-modifier-border) !important;
-  transform: translateX(calc(-100% + 4px)) !important;
-  opacity: 0 !important;
   box-shadow: none !important;
-  transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 200ms,
-    opacity 100ms ease 200ms,
-    box-shadow 180ms ease 200ms !important;
-}
-
-body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) {
-  left: var(--ribbon-width, 44px) !important;
-  transform: translateX(calc(-100% - var(--ribbon-width, 44px))) !important;
-  opacity: 0 !important;
+  opacity: 1 !important;
   pointer-events: none !important;
+  transform: translateX(calc(-100% - 8px)) !important;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease !important;
+  will-change: transform;
 }
 
-/* 使用 .workspace 直接子代 :has() 实现 Ribbon 与侧边栏零缝隙同步展开/保持 */
-body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace:has(
-  > .workspace-ribbon:is(.mod-left, .mod-primary):is(:hover, :focus-within),
-  > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):is(:hover, :focus-within, :has(.has-active-menu))
-) > .workspace-ribbon:is(.mod-left, .mod-primary) {
+body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace.is-left-autohide-open > .workspace-ribbon:is(.mod-left, .mod-primary),
+body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary).is-autohide-open,
+body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary):has(.has-active-menu) {
   transform: translateX(0) !important;
-  opacity: 1 !important;
-  box-shadow: none !important;
-  transition-delay: 0ms !important;
-}
-
-body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace:has(
-  > .workspace-ribbon:is(.mod-left, .mod-primary):is(:hover, :focus-within),
-  > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):is(:hover, :focus-within, :has(.has-active-menu))
-) > .workspace-ribbon:is(.mod-left, .mod-primary) > * {
   pointer-events: auto !important;
 }
 
-body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace:has(
-  > .workspace-ribbon:is(.mod-left, .mod-primary):is(:hover, :focus-within),
-  > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):is(:hover, :focus-within, :has(.has-active-menu))
-) > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) {
+body:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace.is-left-autohide-open > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed),
+body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed).is-autohide-open,
+body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):has(.has-active-menu),
+body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):has(input:focus, textarea:focus, [contenteditable="true"]:focus) {
   transform: translateX(0) !important;
-  opacity: 1 !important;
   pointer-events: auto !important;
-  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.34) !important;
-  transition-delay: 0ms !important;
+  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.36) !important;
 }
 
-/* 4B. 若关闭了 Ribbon 自动隐藏：Ribbon 常驻，左侧边栏在其后方滑出 */
+/* 4B. 若关闭了 Ribbon 自动隐藏：Ribbon 常驻，左侧边栏在其右侧边缘滑出 */
 body:not(.is-mobile):not(.disable-autohide-left-sidebar).show-ribbon:not(.autohide-left-ribbon) .workspace-ribbon:is(.mod-left, .mod-primary) {
   position: relative !important;
   z-index: 46 !important;
-}
-
-body:not(.is-mobile):not(.disable-autohide-left-sidebar).show-ribbon:not(.autohide-left-ribbon) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) {
-  left: var(--ribbon-width, 44px) !important;
-  transform: translateX(calc(-100% - var(--ribbon-width, 44px))) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
-body:not(.is-mobile):not(.disable-autohide-left-sidebar):not(.autohide-left-ribbon) .workspace:has(
-  > .workspace-ribbon:is(.mod-left, .mod-primary):is(:hover, :focus-within),
-  > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):is(:hover, :focus-within, :has(.has-active-menu))
-) > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) {
-  transform: translateX(0) !important;
-  opacity: 1 !important;
-  pointer-events: auto !important;
-  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.34) !important;
-  transition-delay: 0ms !important;
+  background-color: var(--ribbon-background, var(--background-secondary, #242933)) !important;
 }
 
 /* 收起态屏蔽内部子元素点击，避免盲区误触 */
-body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):not(:hover):not(:focus-within):not(:has(.has-active-menu)) > * {
+body:not(.is-mobile):not(.disable-autohide-left-sidebar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed):not(.is-autohide-open):not(:has(.has-active-menu)):not(:has(input:focus, textarea:focus, [contenteditable="true"]:focus)) > * {
   pointer-events: none;
 }
 
@@ -258,7 +232,7 @@ body.vt-auto-hide-horizontal-tabs .workspace > .workspace-split.mod-root .worksp
   display: none !important;
 }
 
-/* 6. 右侧边栏整体自动收起：与左侧边栏对称的纯 GPU 悬浮抽屉（零占位、零重排，顶栏随右侧边栏同步显隐） */
+/* 6. 右侧边栏整体自动收起：与左侧边栏完全对称的实心不透明抽屉（统一由坐标+菜单锁控制器托管） */
 body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed) {
   position: fixed !important;
   top: 0 !important;
@@ -268,15 +242,22 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.m
   z-index: 44 !important;
   overflow: hidden !important;
   -webkit-app-region: no-drag !important;
-  background-color: var(--background-secondary) !important;
+  background-color: var(--background-secondary, #242933) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-left: 1px solid var(--background-modifier-border) !important;
   box-shadow: none !important;
-  transform: translateX(calc(100% - 10px)) !important;
-  opacity: 0 !important;
+  opacity: 1 !important;
+  pointer-events: none !important;
+  transform: translateX(calc(100% + 12px)) !important;
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 200ms,
-    opacity 100ms ease 200ms,
-    box-shadow 180ms ease 200ms !important;
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease !important;
+  will-change: transform;
+}
+
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed) :is(.workspace-tabs, .workspace-tab-container, .workspace-leaf, .workspace-leaf-content, .view-content) {
+  background-color: var(--background-secondary, #242933) !important;
 }
 
 /* 非全屏 macOS 窗口模式与左侧边栏保持顶部齐平 */
@@ -285,25 +266,16 @@ body:not(.is-mobile):not(.disable-autohide-right-sidebar).mod-macos.is-hidden-fr
   height: calc(100% - var(--header-height, 40px)) !important;
 }
 
-/* 鼠标移至右缘 10px 触发区或由坐标控制器激活 .is-autohide-open 时滑出 */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):hover,
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed).is-autohide-open {
-  transform: translateX(0) !important;
-  opacity: 1 !important;
-  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.34) !important;
-  transition-delay: 0ms !important;
-}
-
-/* 仅聚焦原生输入框（大纲搜索/Claudian 文本域）或打开菜单时保持展开；<webview> 焦点由坐标状态机平滑托管，防止跳动或卡死 */
+/* 仅由控制器 .is-autohide-open 或输入焦/菜单锁保持展开 */
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed).is-autohide-open,
 body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):has(input:focus, textarea:focus, [contenteditable="true"]:focus),
 body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):has(.has-active-menu) {
   transform: translateX(0) !important;
-  opacity: 1 !important;
-  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.34) !important;
-  transition-delay: 0ms !important;
+  pointer-events: auto !important;
+  box-shadow: -10px 0 28px rgba(0, 0, 0, 0.36) !important;
 }
 
-/* 收起态屏蔽内部子元素点击，展开态（含 .is-autohide-open）稳定放行防止 <webview> 命中区振荡跳动 */
-body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):not(:hover):not(.is-autohide-open):not(:has(input:focus, textarea:focus, [contenteditable="true"]:focus)):not(:has(.has-active-menu)) > * {
+/* 收起态屏蔽内部子元素点击，展开态稳定放行防止 <webview> 命中区振荡跳动 */
+body:not(.is-mobile):not(.disable-autohide-right-sidebar) .workspace-split:is(.mod-right-split, .mod-secondary-split):not(.is-sidedock-collapsed):not(.is-autohide-open):not(:has(input:focus, textarea:focus, [contenteditable="true"]:focus)):not(:has(.has-active-menu)) > * {
   pointer-events: none;
 }
