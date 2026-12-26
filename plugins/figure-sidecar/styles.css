@@ -92,6 +92,184 @@
   font-weight: 500;
 }
 
+/* ---------- 宽屏右侧页边边注 + 窄屏/iPad 极小线框图上标 ---------- */
+.fsc-gutter-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  margin-left: 4px;
+  padding: 0 2px;
+  color: color-mix(in srgb, var(--interactive-accent, #4757a9) 72%, var(--text-muted));
+  opacity: 0.42;
+  vertical-align: 0.16em;
+  line-height: 1;
+  font-style: normal;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+  transition: opacity 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+
+.fsc-gutter-anchor:hover {
+  opacity: 1;
+  color: var(--interactive-accent, #4757a9);
+}
+
+.fsc-gutter-anchor:active {
+  transform: scale(0.94);
+}
+
+.fsc-gutter-anchor.is-fallback {
+  opacity: 0.26;
+}
+
+.fsc-gutter-anchor.is-fallback:hover {
+  opacity: 0.88;
+}
+
+.fsc-gutter-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
+
+.fsc-gutter-icon svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.fsc-gutter-count {
+  font-size: 9.5px;
+  line-height: 1;
+  vertical-align: super;
+  transform: translateY(-2px);
+  font-variant-numeric: tabular-nums;
+}
+
+.fsc-gutter-anchor.is-heading-anchor {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+/* 宽屏：静默浮于右侧页边留白，形成对齐的竖列，正文零字符干扰 */
+.fsc-has-gutter .cm-line:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer p:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer li:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer h1:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer h2:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer h3:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer h4:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer h5:has(> .fsc-gutter-anchor),
+.fsc-has-gutter .markdown-preview-sizer h6:has(> .fsc-gutter-anchor) {
+  position: relative;
+}
+
+.fsc-has-gutter .cm-line > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer p > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer li > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer h1 > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer h2 > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer h3 > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer h4 > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer h5 > .fsc-gutter-anchor,
+.fsc-has-gutter .markdown-preview-sizer h6 > .fsc-gutter-anchor {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: 0.2em;
+  margin-left: 0;
+  opacity: 0.36;
+  z-index: 2;
+}
+
+.fsc-has-gutter .cm-line > .fsc-gutter-anchor:hover,
+.fsc-has-gutter .markdown-preview-sizer p > .fsc-gutter-anchor:hover,
+.fsc-has-gutter .markdown-preview-sizer li > .fsc-gutter-anchor:hover,
+.fsc-has-gutter .markdown-preview-sizer :is(h1, h2, h3, h4, h5, h6) > .fsc-gutter-anchor:hover {
+  opacity: 1;
+}
+
+.is-mobile .fsc-gutter-anchor {
+  padding: 0 3px;
+  opacity: 0.52;
+}
+
+/* ---------- 含配图词条链接：细点线 + 极小线框图上标（兼容 fakelink-underline-only 与 Cloze） ---------- */
+body .virtual-link > a.virtual-link-a.fsc-has-img,
+body .virtual-link-span > a.virtual-link-a.fsc-has-img,
+body a.virtual-link-a.fsc-has-img,
+body a.internal-link.fsc-has-img {
+  text-decoration-line: underline !important;
+  text-decoration-style: dotted !important;
+  text-decoration-thickness: 1.15px !important;
+  text-underline-offset: 3px !important;
+  text-decoration-color: color-mix(in srgb, var(--interactive-accent, #4757a9) 62%, currentColor) !important;
+}
+
+body .virtual-link > a.virtual-link-a.fsc-has-img:hover,
+body .virtual-link-span > a.virtual-link-a.fsc-has-img:hover,
+body a.virtual-link-a.fsc-has-img:hover,
+body a.internal-link.fsc-has-img:hover {
+  text-decoration-style: solid !important;
+  text-decoration-color: var(--interactive-accent, #4757a9) !important;
+}
+
+body a.virtual-link-a.fsc-has-img::after,
+body a.internal-link.fsc-has-img::after {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-left: 1.5px;
+  vertical-align: 0.28em;
+  background-color: color-mix(in srgb, var(--interactive-accent, #4757a9) 76%, currentColor);
+  opacity: 0.44;
+  text-decoration: none;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='1.4' y='2.1' width='11.2' height='9.8' rx='1.6'/%3E%3Ccircle cx='4.8' cy='5.3' r='1'/%3E%3Cpath d='M2.1 10.3l2.9-2.8 2.1 2 1.7-1.6 3.1 2.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='1.4' y='2.1' width='11.2' height='9.8' rx='1.6'/%3E%3Ccircle cx='4.8' cy='5.3' r='1'/%3E%3Cpath d='M2.1 10.3l2.9-2.8 2.1 2 1.7-1.6 3.1 2.5'/%3E%3C/svg%3E");
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+  pointer-events: none;
+}
+
+body a.virtual-link-a.fsc-has-img[data-fsc-img-multi="1"]::after,
+body a.internal-link.fsc-has-img[data-fsc-img-multi="1"]::after {
+  width: 11px;
+  height: 11px;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 1.7h8a1.4 1.4 0 0 1 1.4 1.4v6.9'/%3E%3Crect x='1.3' y='4.1' width='9.8' height='8.8' rx='1.5'/%3E%3Ccircle cx='4.2' cy='7' r='0.9'/%3E%3Cpath d='M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.1 1.7h8a1.4 1.4 0 0 1 1.4 1.4v6.9'/%3E%3Crect x='1.3' y='4.1' width='9.8' height='8.8' rx='1.5'/%3E%3Ccircle cx='4.2' cy='7' r='0.9'/%3E%3Cpath d='M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2'/%3E%3C/svg%3E");
+}
+
+body a.virtual-link-a.fsc-has-img:hover::after,
+body a.internal-link.fsc-has-img:hover::after {
+  opacity: 1;
+  background-color: var(--interactive-accent, #4757a9);
+}
+
+/* 兼容 Cloze 遮挡态：隐藏态下连同点线与微图标一并透明 */
+.cloze-hide a.fsc-has-img,
+.cloze-all-hide .cm-highlight a.fsc-has-img,
+.cloze-hide .virtual-link a.fsc-has-img,
+.cloze-all-hide .cm-highlight .virtual-link a.fsc-has-img {
+  text-decoration-color: transparent !important;
+}
+
+.cloze-hide a.fsc-has-img::after,
+.cloze-all-hide .cm-highlight a.fsc-has-img::after,
+.cloze-hide .virtual-link a.fsc-has-img::after,
+.cloze-all-hide .cm-highlight .virtual-link a.fsc-has-img::after {
+  opacity: 0 !important;
+}
+
 /* ---------- 折叠正文原图（仅作用于当前关联视图） ---------- */
 .fsc-hide-inline-imgs .ggi-block > .ggi-figure,
 .fsc-hide-inline-imgs .ggi-block > .ggi-insert,

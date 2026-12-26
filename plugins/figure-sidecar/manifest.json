@@ -1,9 +1,9 @@
 {
   "id": "figure-sidecar",
   "name": "伴读随行图板 (Figure Sidecar)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.5.0",
-  "description": "零改动正文的图文伴读插件：右侧自动跟随当前阅读段落展示配图、支持置顶对比与灯箱缩放，并在段落行尾或小节标题尾渲染虚拟图徽章（编辑重排不跳动，支持浮窗/图板联动）。",
+  "description": "零改动正文的图文伴读插件：保留右侧随行伴读图板与灯箱/浮窗，宽屏正文以静默右侧页边边注提示配图（窄屏/iPad 退回极小上标），并为含配图的词条虚拟链接渲染细点线与微图标。",
   "author": "Local Setup",
   "isDesktopOnly": false
 }

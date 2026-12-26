@@ -898,7 +898,8 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
   const DEFAULT_SETTINGS = {
     enableInlineBadges: true,
-    badgePosition: "line-end", // "line-end" | "heading" | "inline"
+    badgePosition: "gutter", // "gutter" | "line-end" | "heading" | "inline"
+    markFakelinkWithImages: true,
     showFallbackBadges: false,
     badgeClickAction: "float", // "float" | "sidecar" | "hover" | "lightbox"
     hoverPreviewOnBadge: true,
@@ -908,6 +909,21 @@ if (typeof window !== "undefined" && typeof require === "function") {
     floatWidth: 480,
     floatHeight: 380,
   };
+
+  const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
+  const FSC_ICON_SINGLE_SVG =
+    '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="1.5" y="2.2" width="11" height="9.6" rx="1.6"/>' +
+    '<circle cx="4.8" cy="5.4" r="1"/>' +
+    '<path d="M2.2 10.2l2.9-2.8 2.1 2 1.6-1.5 2.9 2.4"/>' +
+    "</svg>";
+  const FSC_ICON_MULTI_SVG =
+    '<svg viewBox="0 0 15 15" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M4.2 1.8h7.9a1.4 1.4 0 0 1 1.4 1.4v6.7"/>' +
+    '<rect x="1.4" y="4.1" width="9.8" height="8.8" rx="1.5"/>' +
+    '<circle cx="4.3" cy="7" r="0.85"/>' +
+    '<path d="M2 11.4l2.4-2.3 1.8 1.7 1.4-1.3 2.8 2.2"/>' +
+    "</svg>";
 
   function getHoverEditorPlugin(app) {
     return (
@@ -956,17 +972,18 @@ if (typeof window !== "undefined" && typeof require === "function") {
     }
   }
 
-  // ---------- CM6 行尾 / 小节标题尾聚合徽章组 Widget ----------
+  // ---------- CM6 行尾 / 页边边注 / 小节标题尾聚合徽章组 Widget ----------
   class FigureBadgeGroupWidget extends WidgetType {
-    constructor(plugin, filePath, items, isHeadingBar = false) {
+    constructor(plugin, filePath, items, isHeadingBar = false, isGutterMode = false) {
       super();
       this.plugin = plugin;
       this.filePath = filePath;
       this.items = items;
       this.isHeadingBar = Boolean(isHeadingBar);
+      this.isGutterMode = Boolean(isGutterMode);
       this._key =
         items.map((x) => `${x.figIndex}:${x.isFallback ? "f" : "p"}`).join(",") +
-        (this.isHeadingBar ? ":H" : ":L");
+        (this.isGutterMode ? ":G" : this.isHeadingBar ? ":H" : ":L");
     }
 
     eq(other) {
@@ -978,6 +995,9 @@ if (typeof window !== "undefined" && typeof require === "function") {
     }
 
     toDOM() {
+      if (this.isGutterMode) {
+        return this.plugin.createGutterAnchorElement(this.filePath, this.items, this.isHeadingBar);
+      }
       return this.plugin.createBadgeGroupElement(this.filePath, this.items, this.isHeadingBar);
     }
 
@@ -2000,8 +2020,8 @@ if (typeof window !== "undefined" && typeof require === "function") {
       containerEl.createEl("h2", { text: "伴读随行图板 (Figure Sidecar) 设置" });
 
       new Setting(containerEl)
-        .setName("启用正文行内虚拟图徽章")
-        .setDesc("零修改 Markdown：仅在渲染层展示 [图X-Y-Z] 虚拟图徽章，绝不污染双链或触发 fakelink 冲突。")
+        .setName("启用正文图标记（边注/微标）")
+        .setDesc("零修改 Markdown：在渲染层提示对应段落配图（默认使用页边边注，不打断阅读且不触发 fakelink 冲突）。")
         .addToggle((t) =>
           t.setValue(this.plugin.settings.enableInlineBadges).onChange(async (v) => {
             this.plugin.settings.enableInlineBadges = v;
@@ -2012,19 +2032,32 @@ if (typeof window !== "undefined" && typeof require === "function") {
         );
 
       new Setting(containerEl)
-        .setName("正文图徽章显示位置")
-        .setDesc("推荐使用「行尾聚合」，把图徽章放在句末之后，不打断句中阅读且编辑重排不乱跳；「仅小节标题尾汇总」可让正文完全零干扰。")
+        .setName("正文图标记显示位置")
+        .setDesc("默认「页边边注」：宽屏静默浮于右侧页边留白，窄屏/iPad 自动退回行尾极小线框图上标；右侧「伴读图板」始终可用。")
         .addDropdown((d) =>
           d
-            .addOption("line-end", "行尾聚合（推荐，不打断句中阅读）")
-            .addOption("heading", "仅小节标题尾汇总（正文零徽章）")
+            .addOption("gutter", "页边边注（推荐：宽屏右页边，窄屏/iPad 极小上标）")
+            .addOption("line-end", "行尾图号胶囊（紧凑标签）")
+            .addOption("heading", "仅小节标题尾汇总（正文零标记）")
             .addOption("inline", "词后行内（旧版模式）")
-            .setValue(this.plugin.settings.badgePosition || "line-end")
+            .setValue(this.plugin.settings.badgePosition || "gutter")
             .onChange(async (v) => {
               this.plugin.settings.badgePosition = v;
               await this.plugin.saveSettings();
+              this.plugin.syncAllGutterModes();
               this.plugin.refreshAllInlineBadges();
             })
+        );
+
+      new Setting(containerEl)
+        .setName("含配图词条链接显示细点线与微图标")
+        .setDesc("自动检测 Glossary/ 与 cards/ 内带图片的笔记，为其虚拟链接（fakelink）与双链渲染淡靛青细点线及极小图框上标（兼容 Cloze 遮挡与 iPad）。")
+        .addToggle((t) =>
+          t.setValue(this.plugin.settings.markFakelinkWithImages !== false).onChange(async (v) => {
+            this.plugin.settings.markFakelinkWithImages = v;
+            await this.plugin.saveSettings();
+            this.plugin.rescanAllDocumentLinks();
+          })
         );
 
       new Setting(containerEl)
@@ -2108,6 +2141,14 @@ if (typeof window !== "undefined" && typeof require === "function") {
       this.floatWindows = new Map(); // winKey -> FigureFloatWindow
       this._floatZIndex = 70;
       this._floatCascadeIdx = 0;
+      this.imageNotesByPath = new Map();
+      this.imageNotesByBasename = new Map();
+      this._linkObserver = null;
+      this._linkScanRaf = 0;
+      this._pendingLinkRoots = new Set();
+      this._imgIdxDebounce = null;
+      this._gutterObserver = null;
+      this._observedGutterEls = new WeakSet();
 
       this.registerView(VIEW_TYPE_FIGURE_SIDECAR, (leaf) => new FigureSidecarView(leaf, this));
 
@@ -2211,7 +2252,40 @@ if (typeof window !== "undefined" && typeof require === "function") {
         })
       );
 
+      // 监听 layout-change 与窗口缩放，实时切换宽屏右侧页边边注 / 窄屏极小上标
+      this.registerEvent(
+        this.app.workspace.on("layout-change", () => {
+          this.syncAllGutterModes();
+        })
+      );
+      this.registerDomEvent(window, "resize", () => {
+        this.syncAllGutterModes();
+      });
+
+      // 监听元数据变化，动态维护含配图的 Glossary/cards 索引并刷新虚拟链接细点线微标
+      this.registerEvent(
+        this.app.metadataCache.on("changed", (file) => {
+          if (file?.path && this.isLinkTargetNotePath(file.path)) {
+            this.scheduleImageNoteIndexRebuild();
+          }
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("rename", (file) => {
+          if (file?.path) this.scheduleImageNoteIndexRebuild();
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("delete", (file) => {
+          if (file?.path) this.scheduleImageNoteIndexRebuild();
+        })
+      );
+
       this.app.workspace.onLayoutReady(() => {
+        this.rebuildImageNoteIndex();
+        this.startLinkObserver();
+        this.rescanAllDocumentLinks();
+        this.syncAllGutterModes();
         const mv = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (mv?.leaf && mv.file) {
           this.attachMarkdownLeaf(mv.leaf);
@@ -2232,6 +2306,25 @@ if (typeof window !== "undefined" && typeof require === "function") {
         window.cancelAnimationFrame(this._scrollRaf);
         this._scrollRaf = 0;
       }
+      if (this._imgIdxDebounce) {
+        window.clearTimeout(this._imgIdxDebounce);
+        this._imgIdxDebounce = null;
+      }
+      if (this._linkScanRaf) {
+        window.cancelAnimationFrame(this._linkScanRaf);
+        this._linkScanRaf = 0;
+      }
+      if (this._linkObserver) {
+        this._linkObserver.disconnect();
+        this._linkObserver = null;
+      }
+      if (this._gutterObserver) {
+        this._gutterObserver.disconnect();
+        this._gutterObserver = null;
+      }
+      this._pendingLinkRoots.clear();
+      this.clearAllLinkImageMarks();
+      this.clearAllGutterClasses();
       this.hideHoverTip();
       this.closeAllFloatWindows();
       if (this.activeLightbox) {
@@ -2352,8 +2445,212 @@ if (typeof window !== "undefined" && typeof require === "function") {
       this.lastMarkdownLeaf = leaf;
       this.lastMarkdownFile = view.file;
       this.bindScrollListener(view);
+      this.observeGutterForView(view);
+      this.syncGutterModeForView(view);
       this.syncHideInlineImagesClass();
       void this.refreshSidecarFromLastLeaf(false);
+    }
+
+    isLinkTargetNotePath(filePath) {
+      return /(?:^|\/)Glossary\//.test(filePath) || /\/cards\//.test(filePath);
+    }
+
+    rebuildImageNoteIndex() {
+      this.imageNotesByPath.clear();
+      this.imageNotesByBasename.clear();
+      const files = this.app.vault.getMarkdownFiles();
+      for (const file of files) {
+        if (!this.isLinkTargetNotePath(file.path)) continue;
+        const cache = this.app.metadataCache.getFileCache(file);
+        const embeds = cache?.embeds;
+        if (!embeds || embeds.length === 0) continue;
+        const seen = new Set();
+        for (const emb of embeds) {
+          const raw = String(emb.link || "").split("|")[0].split("#")[0].trim();
+          if (raw && IMAGE_EXT_RE.test(raw)) seen.add(raw);
+        }
+        if (seen.size > 0) {
+          this.imageNotesByPath.set(file.path, seen.size);
+          const key = file.basename.toLowerCase();
+          const prev = this.imageNotesByBasename.get(key) || 0;
+          if (seen.size > prev) this.imageNotesByBasename.set(key, seen.size);
+        }
+      }
+    }
+
+    scheduleImageNoteIndexRebuild() {
+      if (this._imgIdxDebounce) window.clearTimeout(this._imgIdxDebounce);
+      this._imgIdxDebounce = window.setTimeout(() => {
+        this._imgIdxDebounce = null;
+        this.rebuildImageNoteIndex();
+        this.rescanAllDocumentLinks();
+      }, 650);
+    }
+
+    getImageCountForHref(rawHref, sourcePath) {
+      if (!rawHref) return 0;
+      const clean = String(rawHref).split("|")[0].split("#")[0].trim();
+      if (!clean) return 0;
+      const dest = this.app.metadataCache.getFirstLinkpathDest(clean, sourcePath || "");
+      if (dest) {
+        return this.imageNotesByPath.get(dest.path) || 0;
+      }
+      const base = clean.split("/").pop().replace(/\.md$/i, "").toLowerCase();
+      return this.imageNotesByBasename.get(base) || 0;
+    }
+
+    getSourcePathForElement(el) {
+      const leafEl = el?.closest?.(".workspace-leaf");
+      if (leafEl) {
+        let found = "";
+        this.app.workspace.iterateAllLeaves((leaf) => {
+          if (found || leaf.isDeferred) return;
+          if (leaf.containerEl === leafEl && leaf.view?.file?.path) {
+            found = leaf.view.file.path;
+          }
+        });
+        if (found) return found;
+      }
+      return this.lastMarkdownFile?.path || "";
+    }
+
+    decorateLinkElement(aEl, sourcePath) {
+      if (!aEl || !aEl.isConnected) return;
+      if (aEl.closest(".ggi-block, .fsc-inline-badge, .fsc-gutter-anchor, .fsc-view-container")) return;
+      if (!this.settings.markFakelinkWithImages) {
+        if (aEl.classList.contains("fsc-has-img")) {
+          aEl.classList.remove("fsc-has-img");
+          aEl.removeAttribute("data-fsc-img-count");
+          aEl.removeAttribute("data-fsc-img-multi");
+        }
+        return;
+      }
+      const href = aEl.getAttribute("data-href") || aEl.getAttribute("href") || "";
+      const count = this.getImageCountForHref(href, sourcePath);
+      if (count > 0) {
+        const nextCount = String(count);
+        if (!aEl.classList.contains("fsc-has-img") || aEl.getAttribute("data-fsc-img-count") !== nextCount) {
+          aEl.classList.add("fsc-has-img");
+          aEl.setAttribute("data-fsc-img-count", nextCount);
+          if (count > 1) aEl.setAttribute("data-fsc-img-multi", "1");
+          else aEl.removeAttribute("data-fsc-img-multi");
+          const curTitle = aEl.getAttribute("title") || "";
+          if (!curTitle.includes("含 ") && !curTitle.includes("张配图")) {
+            aEl.setAttribute("title", curTitle ? `${curTitle}（含 ${count} 张配图）` : `含 ${count} 张配图`);
+          }
+        }
+      } else if (aEl.classList.contains("fsc-has-img")) {
+        aEl.classList.remove("fsc-has-img");
+        aEl.removeAttribute("data-fsc-img-count");
+        aEl.removeAttribute("data-fsc-img-multi");
+      }
+    }
+
+    scanLinksInRoot(root) {
+      if (!root || root.nodeType !== 1) return;
+      const srcPath = this.getSourcePathForElement(root);
+      if (root.matches?.("a.virtual-link-a, a.internal-link")) {
+        this.decorateLinkElement(root, srcPath);
+      }
+      const links = root.querySelectorAll?.("a.virtual-link-a, a.internal-link");
+      if (!links || links.length === 0) return;
+      for (const a of links) {
+        this.decorateLinkElement(a, srcPath);
+      }
+    }
+
+    rescanAllDocumentLinks() {
+      this.scanLinksInRoot(document.body);
+    }
+
+    clearAllLinkImageMarks() {
+      document.querySelectorAll("a.fsc-has-img").forEach((el) => {
+        el.classList.remove("fsc-has-img");
+        el.removeAttribute("data-fsc-img-count");
+        el.removeAttribute("data-fsc-img-multi");
+      });
+    }
+
+    startLinkObserver() {
+      if (this._linkObserver || typeof MutationObserver === "undefined") return;
+      this._linkObserver = new MutationObserver((mutations) => {
+        if (!this.settings.markFakelinkWithImages) return;
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (node.nodeType !== 1) continue;
+            if (
+              node.matches?.("a.virtual-link-a, a.internal-link") ||
+              node.querySelector?.("a.virtual-link-a, a.internal-link")
+            ) {
+              this._pendingLinkRoots.add(node);
+            }
+          }
+        }
+        if (this._pendingLinkRoots.size > 0 && !this._linkScanRaf) {
+          this._linkScanRaf = window.requestAnimationFrame(() => {
+            this._linkScanRaf = 0;
+            const roots = Array.from(this._pendingLinkRoots);
+            this._pendingLinkRoots.clear();
+            for (const r of roots) {
+              if (r.isConnected) this.scanLinksInRoot(r);
+            }
+          });
+        }
+      });
+      this._linkObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    observeGutterForView(markdownView) {
+      const root = markdownView?.contentEl;
+      if (!root || typeof ResizeObserver === "undefined") return;
+      if (!this._gutterObserver) {
+        this._gutterObserver = new ResizeObserver(() => {
+          this.syncAllGutterModes();
+        });
+      }
+      if (!this._observedGutterEls.has(root)) {
+        this._observedGutterEls.add(root);
+        this._gutterObserver.observe(root);
+      }
+    }
+
+    syncGutterModeForView(markdownView) {
+      const root = markdownView?.contentEl;
+      if (!root) return;
+      const mode = this.settings.badgePosition || "gutter";
+      if (!this.settings.enableInlineBadges || mode !== "gutter" || Platform.isPhone) {
+        root.classList.remove("fsc-has-gutter");
+        return;
+      }
+      let rightGap = 0;
+      const cmScroller = root.querySelector(".cm-scroller");
+      const cmContent = root.querySelector(".cm-content");
+      const pvScroller = root.querySelector(".markdown-preview-view");
+      const pvSizer = root.querySelector(".markdown-preview-sizer");
+
+      if (cmScroller && cmContent && cmContent.offsetParent !== null) {
+        rightGap = cmScroller.getBoundingClientRect().right - cmContent.getBoundingClientRect().right;
+      } else if (pvScroller && pvSizer && pvSizer.offsetParent !== null) {
+        rightGap = pvScroller.getBoundingClientRect().right - pvSizer.getBoundingClientRect().right;
+      }
+      root.classList.toggle("fsc-has-gutter", rightGap >= 52);
+    }
+
+    syncAllGutterModes() {
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        if (leaf.isDeferred) return;
+        const mv = leaf.view;
+        if (mv instanceof MarkdownView) {
+          this.observeGutterForView(mv);
+          this.syncGutterModeForView(mv);
+        }
+      });
+    }
+
+    clearAllGutterClasses() {
+      document.querySelectorAll(".fsc-has-gutter").forEach((el) => {
+        el.classList.remove("fsc-has-gutter");
+      });
     }
 
     bindScrollListener(markdownView) {
@@ -2569,17 +2866,18 @@ if (typeof window !== "undefined" && typeof require === "function") {
       }
     }
 
-    showHoverTip(anchorEl, fig, sourcePath) {
+    showHoverTip(anchorEl, fig, sourcePath, totalCount = 1) {
       if (Platform.isMobile || !this.settings.hoverPreviewOnBadge) return;
       const key = `${sourcePath || ""}::${fig.fileName}`;
-      if (this.floatWindows.has(key)) return;
+      if (this.floatWindows.has(key) && totalCount <= 1) return;
       this.hideHoverTip();
       this._hoverTimer = window.setTimeout(() => {
         const url = this.resolveImageUrl(fig.fileName, sourcePath);
         if (!url || !anchorEl.isConnected) return;
         const tip = document.body.createDiv({ cls: "fsc-hover-tip" });
         tip.createEl("img", { attr: { src: url, alt: fig.caption } });
-        tip.createDiv({ cls: "fsc-hover-tip-cap", text: fig.caption });
+        const capText = totalCount > 1 ? `${fig.caption}（共 ${totalCount} 张，点击切换）` : fig.caption;
+        tip.createDiv({ cls: "fsc-hover-tip-cap", text: capText });
 
         const rect = anchorEl.getBoundingClientRect();
         tip.style.left = "0px";
@@ -2608,6 +2906,113 @@ if (typeof window !== "undefined" && typeof require === "function") {
         this._hoverTipEl.remove();
         this._hoverTipEl = null;
       }
+    }
+
+    createGutterAnchorElement(filePath, items, isHeadingBar = false) {
+      const first = items[0];
+      const anchor = document.createElement("span");
+      anchor.className = "fsc-gutter-anchor" + (isHeadingBar ? " is-heading-anchor" : "") + (first.isFallback ? " is-fallback" : "");
+      anchor.setAttribute("role", "button");
+      anchor.setAttribute("tabindex", "-1");
+      anchor.setAttribute("data-fsc-count", String(items.length));
+      anchor.setAttribute("aria-label", items.map((x) => x.caption).join(" / "));
+      anchor.title = items.map((x) => x.caption).join("\n");
+
+      const iconEl = document.createElement("span");
+      iconEl.className = "fsc-gutter-icon";
+      iconEl.innerHTML = items.length > 1 ? FSC_ICON_MULTI_SVG : FSC_ICON_SINGLE_SVG;
+      anchor.appendChild(iconEl);
+
+      if (items.length > 1) {
+        const sup = document.createElement("span");
+        sup.className = "fsc-gutter-count";
+        sup.textContent = String(items.length);
+        anchor.appendChild(sup);
+      }
+
+      const handleAction = async (mode, targetItem = first) => {
+        const entry = this.getCachedIndex(filePath);
+        if (!entry) return;
+        const fig = entry.index.figures[targetItem.figIndex];
+        if (!fig) return;
+        if (mode === "float") {
+          this.openFloatWindow(entry.index.figures, fig.index, filePath, anchor, items);
+        } else if (mode === "hover") {
+          this.openInHoverEditor(fig, filePath, anchor);
+        } else if (mode === "lightbox") {
+          this.openLightbox(entry.index.figures, fig.index, filePath);
+        } else {
+          await this.openSidecarView();
+          for (const lf of this.getSidecarLeaves()) {
+            if (lf.view instanceof FigureSidecarView) {
+              lf.view.focusFigure(fig.index);
+            }
+          }
+        }
+      };
+
+      anchor.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+      });
+
+      anchor.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.hideHoverTip();
+        const mode = e.altKey
+          ? this.settings.badgeClickAction === "float"
+            ? "sidecar"
+            : "float"
+          : this.settings.badgeClickAction;
+        void handleAction(mode, first);
+      });
+
+      anchor.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.hideHoverTip();
+        const entry = this.getCachedIndex(filePath);
+        if (!entry) return;
+        const menu = new Menu();
+        if (items.length > 1) {
+          for (const it of items) {
+            menu.addItem((mi) =>
+              mi.setTitle(`查看：${it.caption}`).setIcon("image").onClick(() => void handleAction("float", it))
+            );
+          }
+          menu.addSeparator();
+        }
+        const fig = entry.index.figures[first.figIndex];
+        if (!fig) return;
+        menu.addItem((item) =>
+          item.setTitle("打开常驻悬浮图窗（可拖/调大小）").setIcon("popup-open").onClick(() => void handleAction("float", first))
+        );
+        menu.addItem((item) =>
+          item.setTitle("在右侧伴读图板定位").setIcon("images").onClick(() => void handleAction("sidecar", first))
+        );
+        menu.addItem((item) =>
+          item.setTitle("在 Hover Editor 悬浮窗打开").setIcon("external-link").onClick(() => void handleAction("hover", first))
+        );
+        menu.addItem((item) =>
+          item.setTitle("全屏灯箱放大查看").setIcon("maximize").onClick(() => void handleAction("lightbox", first))
+        );
+        menu.addItem((item) =>
+          item.setTitle("置顶对比 / 取消置顶").setIcon("pin").onClick(() => {
+            this.togglePin(filePath, fig.index);
+            this.refreshAllSidecarViews(true);
+          })
+        );
+        menu.showAtMouseEvent(e);
+      });
+
+      anchor.addEventListener("mouseenter", () => {
+        const entry = this.getCachedIndex(filePath);
+        const fig = entry?.index?.figures?.[first.figIndex];
+        if (fig) this.showHoverTip(anchor, fig, filePath, items.length);
+      });
+      anchor.addEventListener("mouseleave", () => this.hideHoverTip());
+
+      return anchor;
     }
 
     createBadgeGroupElement(filePath, items, isHeadingBar = false) {
@@ -2772,7 +3177,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
             }
             if (!entry || entry.index.figures.length === 0) return builder.finish();
 
-            const posMode = plugin.settings.badgePosition || "line-end";
+            const posMode = plugin.settings.badgePosition || "gutter";
             const doc = view.state.doc;
             const processedLines = new Set();
 
@@ -2844,7 +3249,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
                     );
                   }
                 } else {
-                  // 默认 "line-end"：跳过表格行与图片/注释行，避免干扰 Live Preview 表格控件
+                  // "gutter"（默认）与 "line-end"：跳过表格行与图片/注释行，避免干扰 Live Preview 表格控件
                   if (
                     /^\s*\|/.test(lineInfo.text) ||
                     IMG_EMBED_RE.test(lineInfo.text) ||
@@ -2862,7 +3267,13 @@ if (typeof window !== "undefined" && typeof require === "function") {
                     lineInfo.to,
                     lineInfo.to,
                     Decoration.widget({
-                      widget: new FigureBadgeGroupWidget(plugin, filePath, items, HEADING_RE.test(lineInfo.text)),
+                      widget: new FigureBadgeGroupWidget(
+                        plugin,
+                        filePath,
+                        items,
+                        HEADING_RE.test(lineInfo.text),
+                        posMode === "gutter"
+                      ),
                       side: 1,
                     })
                   );
@@ -2898,7 +3309,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
         } else if (child.nodeType === 1) {
           const tag = child.tagName;
           if (tag === "UL" || tag === "OL") continue;
-          if (child.classList?.contains("fsc-line-end-badges") || child.classList?.contains("fsc-inline-badge")) {
+          if (child.classList?.contains("fsc-line-end-badges") || child.classList?.contains("fsc-inline-badge") || child.classList?.contains("fsc-gutter-anchor")) {
             continue;
           }
           out += child.textContent || "";
@@ -2930,9 +3341,9 @@ if (typeof window !== "undefined" && typeof require === "function") {
       if (!entry || entry.index.figures.length === 0) return;
 
       // 防止重复注入
-      if (el.querySelector(".fsc-inline-badge, .fsc-line-end-badges")) return;
+      if (el.querySelector(".fsc-inline-badge, .fsc-line-end-badges, .fsc-gutter-anchor")) return;
 
-      const posMode = this.settings.badgePosition || "line-end";
+      const posMode = this.settings.badgePosition || "gutter";
       const startLn = info.lineStart + 1;
       const endLn = info.lineEnd + 1;
 
@@ -2956,7 +3367,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
       const { lineToAnchors } = entry.index;
 
-      if (posMode === "line-end") {
+      if (posMode === "gutter" || posMode === "line-end") {
         // 跳过纯表格块，避免破坏表格布局
         if (el.querySelector("table") && !el.querySelector("p, li, h1, h2, h3, h4, h5, h6")) {
           return;
@@ -2978,6 +3389,11 @@ if (typeof window !== "undefined" && typeof require === "function") {
           }
         }
         if (byLine.size === 0) return;
+
+        const makeEl = (items, isHeading) =>
+          posMode === "gutter"
+            ? this.createGutterAnchorElement(sourcePath, items, isHeading)
+            : this.createBadgeGroupElement(sourcePath, items, isHeading);
 
         const listItems = Array.from(el.querySelectorAll("li"));
         if (listItems.length > 0) {
@@ -3001,7 +3417,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
               });
             }
             if (targetLi) {
-              this.appendGroupToListItem(targetLi, this.createBadgeGroupElement(sourcePath, items, false));
+              this.appendGroupToListItem(targetLi, makeEl(items, false));
             }
           }
           return;
@@ -3019,12 +3435,12 @@ if (typeof window !== "undefined" && typeof require === "function") {
 
         const headingEl = el.querySelector("h1, h2, h3, h4, h5, h6");
         if (headingEl) {
-          headingEl.appendChild(this.createBadgeGroupElement(sourcePath, mergedItems, true));
+          headingEl.appendChild(makeEl(mergedItems, true));
           return;
         }
         const paras = Array.from(el.querySelectorAll("p")).filter((p) => !p.closest(".ggi-block"));
         const target = paras.length > 0 ? paras[paras.length - 1] : el;
-        target.appendChild(this.createBadgeGroupElement(sourcePath, mergedItems, false));
+        target.appendChild(makeEl(mergedItems, false));
         return;
       }
 
