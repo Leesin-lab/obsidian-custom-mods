@@ -1,0 +1,40 @@
+/* 垂直标签栏 + 底部 Notebook Navigator 无缝融合排版
+ * 1. 「+ 新建分组」置于顶部工具栏正下方，紧凑留白
+ * 2. 左侧边栏下方停靠的独立 Notebook Navigator 窗格隐藏多余单标签顶栏，
+ *    与上方垂直标签栏组区域视觉无缝合一，但各自独立渲染与独立滚动，
+ *    且中间保留原生可拖拽调整高度的分隔线
+ */
+
+/* 1. 顶部「+ 新建分组」紧凑间距 */
+.obsidian-vertical-tabs-container .tree-item[data-id="slot-new"],
+.obsidian-vertical-tabs-container > div > .tree-item:first-child:has(.nav-action-button),
+.obsidian-vertical-tabs-container .vertical-tab-slot-new {
+  margin-top: 0 !important;
+  margin-bottom: 6px !important;
+}
+
+.workspace-split.mod-left-split .workspace-leaf-content[data-type="vertical-tabs"] div.vertical-tabs {
+  padding-top: 6px !important;
+  padding-bottom: 10px !important;
+}
+
+/* 2. 左侧边栏下方独立停靠的 Notebook Navigator：隐藏冗余单标签页头，保留清晰顶部分隔线 */
+.workspace-split.mod-left-split .workspace-tabs:not(:first-of-type):has(.workspace-leaf-content[data-type="notebook-navigator"]):not(:has(.workspace-tab-header:nth-child(2))) > .workspace-tab-header-container {
+  display: none !important;
+}
+
+.workspace-split.mod-left-split .workspace-tabs:not(:first-of-type):has(.workspace-leaf-content[data-type="notebook-navigator"]) {
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+/* 中间拖拽分隔条悬停高亮提示可上下调节比例 */
+.workspace-split.mod-left-split > .workspace-leaf-resize-handle {
+  height: 5px !important;
+  background-color: transparent;
+  transition: background-color 140ms ease;
+}
+
+.workspace-split.mod-left-split > .workspace-leaf-resize-handle:hover,
+.workspace-split.mod-left-split > .workspace-leaf-resize-handle:active {
+  background-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent);
+}
