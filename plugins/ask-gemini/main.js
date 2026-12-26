@@ -7269,22 +7269,7 @@ class AskGeminiSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl("h2", { text: "Ask Gemini 设置" });
-
-    new Setting(containerEl)
-      .setName("目标宿主程序")
-      .setDesc("推荐选「仅 Google Chrome」，划词二级菜单会实时列出所有已打开的 Gemini 对话标签页并支持新建对话。")
-      .addDropdown((dd) =>
-        dd
-          .addOption("chrome", "仅 Google Chrome（推荐，支持对话二级菜单）")
-          .addOption("auto", "自动检测（Gemini 客户端 / Chrome）")
-          .addOption("gemini-app", "仅 Gemini 桌面客户端")
-          .setValue(this.plugin.settings.preferredHost)
-          .onChange(async (value) => {
-            this.plugin.settings.preferredHost = value;
-            await this.plugin.saveSettings();
-          })
-      );
+    containerEl.createEl("h2", { text: "Ask Gemini / OmniChat 设置" });
 
     new Setting(containerEl)
       .setName("默认锁定到指定对话（可选）")

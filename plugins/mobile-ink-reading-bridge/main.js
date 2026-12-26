@@ -2554,7 +2554,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       void this.openFusedGeminiPopover(gemWrap, isReadingToolbar ? this.pendingSelection : null);
     });
     gemWrap.addEventListener('mouseleave', () => {
-      this.scheduleCloseFusedGeminiPopover(220);
+      this.scheduleCloseFusedGeminiPopover(320);
     });
 
     const gemBtn = document.createElement('button');
@@ -2964,7 +2964,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     });
     pop.addEventListener('mouseleave', () => {
-      this.scheduleCloseFusedGeminiPopover(200);
+      this.scheduleCloseFusedGeminiPopover(320);
     });
     document.body.appendChild(pop);
     this.fusedGemPopoverEl = pop;
@@ -2972,16 +2972,60 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   positionFusedPopover(pop, anchorEl, fallbackW = 240, fallbackH = 180) {
+    // 测量自然尺寸，避免沿用上次限制高度
+    pop.style.maxHeight = '';
+    pop.style.overflowY = '';
     const aRect = anchorEl.getBoundingClientRect();
+    const toolbarEl = anchorEl.closest?.('.mobile-ink-md-source-selection-toolbar, .ggt-format-bar');
+    const refRect = toolbarEl ? toolbarEl.getBoundingClientRect() : aRect;
     const pRect = pop.getBoundingClientRect();
-    const pw = pRect.width || fallbackW;
+    const pw = Math.min(pRect.width || fallbackW, Math.max(180, window.innerWidth - 24));
     const ph = pRect.height || fallbackH;
-    let left = aRect.left + aRect.width / 2 - pw / 2;
-    left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
-    let top = aRect.bottom + 8;
-    if (top + ph > window.innerHeight - 8) {
-      top = Math.max(8, aRect.top - ph - 8);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const MARGIN = 12;
+    const GAP = 20;
+
+    const spaceBelow = vh - refRect.bottom - GAP - MARGIN;
+    const spaceAbove = refRect.top - GAP - MARGIN;
+    const spaceRight = vw - refRect.right - GAP - MARGIN;
+    const spaceLeft = refRect.left - GAP - MARGIN;
+    const centeredLeft = Math.max(MARGIN, Math.min(vw - pw - MARGIN, aRect.left + aRect.width / 2 - pw / 2));
+
+    let left = centeredLeft;
+    let top = refRect.bottom + GAP;
+
+    if (ph <= spaceBelow) {
+      top = refRect.bottom + GAP;
+    } else if (ph <= spaceAbove) {
+      top = refRect.top - ph - GAP;
+    } else if (spaceRight >= pw) {
+      left = refRect.right + GAP;
+      const clampedH = Math.min(ph, vh - MARGIN * 2);
+      if (ph > clampedH) {
+        pop.style.maxHeight = `${Math.floor(clampedH)}px`;
+        pop.style.overflowY = 'auto';
+      }
+      top = Math.max(MARGIN, Math.min(vh - clampedH - MARGIN, refRect.top + refRect.height / 2 - clampedH / 2));
+    } else if (spaceLeft >= pw) {
+      left = refRect.left - pw - GAP;
+      const clampedH = Math.min(ph, vh - MARGIN * 2);
+      if (ph > clampedH) {
+        pop.style.maxHeight = `${Math.floor(clampedH)}px`;
+        pop.style.overflowY = 'auto';
+      }
+      top = Math.max(MARGIN, Math.min(vh - clampedH - MARGIN, refRect.top + refRect.height / 2 - clampedH / 2));
+    } else if (spaceBelow >= spaceAbove) {
+      top = refRect.bottom + GAP;
+      pop.style.maxHeight = `${Math.max(140, Math.floor(spaceBelow))}px`;
+      pop.style.overflowY = 'auto';
+    } else {
+      const maxH = Math.max(140, Math.floor(spaceAbove));
+      pop.style.maxHeight = `${maxH}px`;
+      pop.style.overflowY = 'auto';
+      top = Math.max(MARGIN, refRect.top - maxH - GAP);
     }
+
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
   }
@@ -3116,7 +3160,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
   }
 
-  scheduleCloseFusedGeminiPopover(delay = 200) {
+  scheduleCloseFusedGeminiPopover(delay = 320) {
     if (this.fusedGemHideTimer !== null) window.clearTimeout(this.fusedGemHideTimer);
     this.fusedGemHideTimer = window.setTimeout(() => {
       this.fusedGemHideTimer = null;
@@ -3830,7 +3874,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
    * PDF Annotation Pro Enhancements:
    *   1. Reliable PDF reading position persistence & restore
    *   2. OCR / text-layer selection repair (browse & select modes)
-   *   3. Region marquee capture & direct Ask Gemini (OmniChat / Chrome)
+   *   3. Region marquee capture & direct Ask Gemini (OmniChat)
    * ========================================================================= */
 
   scheduleSaveSettings(delay = 350) {
@@ -4672,7 +4716,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     caretBtn.type = 'button';
     caretBtn.className = 'mirb-pdf-ask-btn is-icon mirb-native-sel-ask-caret';
     caretBtn.textContent = '▾';
-    caretBtn.title = '选择目标对话 / Chrome Gemini';
+    caretBtn.title = '选择 OmniChat 目标对话';
     caretBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -4682,22 +4726,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const menu = new obsidian.Menu();
       const sendTo = (opts) => {
         this.hideNativePdfSelectionPill();
-        if (opts.chrome) {
-          void askPlugin?.sendSelection?.({
-            mode: opts.newTab ? 'new' : 'current',
-            suffix: askPlugin.settings?.defaultSuffix || '',
-            captured: { text: ctx.wrapped, line: null },
-          });
-        } else {
-          void askPlugin?.sendToOmniChat?.({
-            leaf: opts.leaf || null,
-            tabId: opts.tabId || null,
-            openNewService: opts.openNewService || null,
-            autoSubmit: false,
-            suffix: askPlugin.settings?.defaultSuffix || '',
-            captured: { text: ctx.wrapped, line: null },
-          });
-        }
+        void askPlugin?.sendToOmniChat?.({
+          leaf: opts.leaf || null,
+          tabId: opts.tabId || null,
+          openNewService: opts.openNewService || null,
+          autoSubmit: false,
+          suffix: askPlugin.settings?.defaultSuffix || '',
+          captured: { text: ctx.wrapped, line: null },
+        });
       };
       menu.addItem((it) => it.setTitle('发到当前 OmniChat').setIcon('sparkles').onClick(() => sendTo({})));
       const tabs = typeof askPlugin?.getOmniChatTabsList === 'function' ? askPlugin.getOmniChatTabsList() : [];
@@ -4714,9 +4750,6 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       menu.addSeparator();
       menu.addItem((it) => it.setTitle('新建 OmniChat Gemini 标签页').setIcon('plus-circle').onClick(() => sendTo({ openNewService: 'gemini' })));
       menu.addItem((it) => it.setTitle('新建 OmniChat ChatGPT 标签页').setIcon('plus-circle').onClick(() => sendTo({ openNewService: 'chatgpt' })));
-      menu.addSeparator();
-      menu.addItem((it) => it.setTitle('发到 Chrome Gemini（当前对话）').setIcon('external-link').onClick(() => sendTo({ chrome: true })));
-      menu.addItem((it) => it.setTitle('发到 Chrome Gemini（新对话）').setIcon('external-link').onClick(() => sendTo({ chrome: true, newTab: true })));
       menu.showAtMouseEvent(ev);
     });
 
@@ -4819,7 +4852,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     btn.type = 'button';
     btn.className = 'mobile-ink-selection-menu-button mirb-pdf-native-ask-btn mirb-pdf-injected';
     btn.setAttribute('aria-label', '发到 Ask Gemini / OmniChat');
-    btn.setAttribute('title', '将框选截图直接发到 OmniChat Gemini（右键选择目标对话/Chrome）');
+    btn.setAttribute('title', '将框选截图直接发到 OmniChat Gemini（右键选择目标对话）');
     obsidian.setIcon(btn, 'sparkles');
 
     const getCaptureContext = () => {
@@ -5015,7 +5048,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const caretBtn = document.createElement('button');
       caretBtn.type = 'button';
       caretBtn.className = 'mirb-pdf-ask-btn is-icon';
-      caretBtn.title = '选择发送目标（标签页 / 新对话 / Chrome Gemini）';
+      caretBtn.title = '选择 OmniChat 发送目标（标签页 / 新对话）';
       caretBtn.textContent = '▾';
       caretBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
@@ -5572,16 +5605,6 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     const prompt = target === 'omnichat-image-only' ? '' : this.buildPdfRegionPrompt(data, includeText);
 
-    if (target === 'chrome' || target === 'chrome-new') {
-      void askPlugin.sendImageToChrome?.({
-        pngDataUrl: data.pngDataUrl,
-        prompt,
-        mode: target === 'chrome-new' ? 'new' : 'current',
-        autoSubmit,
-      });
-      return;
-    }
-
     void askPlugin.sendImageToOmniChat?.({
       pngDataUrl: data.pngDataUrl,
       filename: data.filename,
@@ -5636,18 +5659,6 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     menu.addItem((item) => {
       item.setTitle('新建 OmniChat ChatGPT 标签页发送').setIcon('plus-circle').onClick(() => {
         run({ target: 'omnichat', openNewService: 'chatgpt', includeText });
-      });
-    });
-
-    menu.addSeparator();
-    menu.addItem((item) => {
-      item.setTitle('发送到 Chrome Gemini（当前对话）').setIcon('external-link').onClick(() => {
-        run({ target: 'chrome', includeText });
-      });
-    });
-    menu.addItem((item) => {
-      item.setTitle('发送到 Chrome Gemini（新对话）').setIcon('external-link').onClick(() => {
-        run({ target: 'chrome-new', includeText });
       });
     });
 
