@@ -1,0 +1,9 @@
+{
+  "id": "vt-folder-colors",
+  "name": "Vertical Tabs Folder Colors",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "根据文件所在的最小（最近）文件夹颜色自动决定 Vertical Tabs 标签页颜色，支持调整面板、色相归类排序、多种显示样式及与 Notebook Navigator 联动。",
+  "author": "Local",
+  "isDesktopOnly": false
+}
