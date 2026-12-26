@@ -68,6 +68,155 @@ const SEARCH_HISTORY_KEY = "srs_search_history_v1";
 const OPERATOR_SUGGEST_RE = /(?:^|\s)(?:tag|file|path|line|block|section|task|task-todo|task-done):[^\s]*$|(?:^|\s)\[[^\]]*$/i;
 const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/;
 const GGT_META_RE = /^\s*<!--\s*gogoga-table:[\s\S]*?-->\s*$/i;
+const GOGOGA_IMG_FULL_RE = /<!--\s*gogoga-image\s*:([\s\S]*?)-->/gi;
+const GOGOGA_IMG_TRUNC_OPEN_RE = /(?:^|\s)(?:\.\.\.\s*)?<!--\s*gogoga-image\s*:([\s\S]*)$/i;
+const GOGOGA_IMG_TRUNC_CLOSE_RE = /^\s*\.\.\.[\s\S]*?"(?:caps|cap)"\s*:[\s\S]*?\}\s*-->\s*$/i;
+const GOGOGA_TBL_TRUNC_OPEN_RE = /(?:^|\s)(?:\.\.\.\s*)?<!--\s*gogoga-table\s*:[\s\S]*$/i;
+const GOGOGA_TBL_TRUNC_CLOSE_RE = /^\s*\.\.\.[\s\S]*?"(?:merge|w|va|density|align|bg)"\s*:[\s\S]*?\}\s*-->\s*$/i;
+const OC_MSG_TRUNC_OPEN_RE = /(?:^|\s)(?:\.\.\.\s*)?<!--\s*oc-msg:[\s\S]*$/i;
+const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const OBS_COMMENT_RE = /%%[^%\n]*%%/g;
+const MULTILINE_OBS_COMMENT_RE = /(^|\n)\s*%%[\s\S]*?%%\s*(?=\n|$)/g;
+
+function unescapeJsonString(raw) {
+  return String(raw || "")
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, "\\")
+    .replace(/\\n/g, " ")
+    .replace(/\\t/g, " ")
+    .trim();
+}
+
+function parseGogogaImageCaptions(rawPayload, terms = []) {
+  const src = String(rawPayload || "").trim();
+  if (!src) return [];
+  const collected = [];
+  const pushUnique = (val) => {
+    const clean = String(val || "").replace(/\s+/g, " ").trim();
+    if (clean && !collected.includes(clean)) collected.push(clean);
+  };
+
+  let parsed = null;
+  const braceStart = src.indexOf("{");
+  const braceEnd = src.lastIndexOf("}");
+  if (braceStart >= 0 && braceEnd > braceStart) {
+    try {
+      parsed = JSON.parse(src.slice(braceStart, braceEnd + 1));
+    } catch (_) {
+      parsed = null;
+    }
+  }
+
+  if (parsed && typeof parsed === "object") {
+    if (typeof parsed.cap === "string") pushUnique(parsed.cap);
+    if (Array.isArray(parsed.caps)) {
+      for (const item of parsed.caps) {
+        if (typeof item === "string") pushUnique(item);
+      }
+    }
+  } else {
+    const capMatch = src.match(/"cap"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    if (capMatch) pushUnique(unescapeJsonString(capMatch[1]));
+
+    const capsIdx = src.search(/"caps"\s*:\s*\[/);
+    if (capsIdx >= 0) {
+      const bracketStart = src.indexOf("[", capsIdx);
+      if (bracketStart >= 0) {
+        let rest = src.slice(bracketStart + 1);
+        const closeBracket = rest.indexOf("]");
+        if (closeBracket >= 0) rest = rest.slice(0, closeBracket);
+        const itemRe = /"((?:[^"\\]|\\.)*)"/g;
+        let m;
+        while ((m = itemRe.exec(rest)) !== null) {
+          pushUnique(unescapeJsonString(m[1]));
+        }
+      }
+    }
+  }
+
+  if (collected.length > 2 && Array.isArray(terms) && terms.length > 0) {
+    const lowered = terms.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean);
+    if (lowered.length > 0) {
+      const matched = collected.filter((cap) => {
+        const lc = cap.toLowerCase();
+        return lowered.some((t) => lc.includes(t));
+      });
+      if (matched.length > 0) return matched;
+    }
+  }
+  return collected;
+}
+
+function sanitizeSearchLine(line, terms = []) {
+  let text = String(line || "");
+  const captions = [];
+  let rawHadMeta = false;
+  const addCaptions = (arr) => {
+    for (const c of arr) {
+      if (c && !captions.includes(c)) captions.push(c);
+    }
+  };
+
+  if (GOGOGA_IMG_FULL_RE.test(text)) {
+    rawHadMeta = true;
+    GOGOGA_IMG_FULL_RE.lastIndex = 0;
+    text = text.replace(GOGOGA_IMG_FULL_RE, (_, payload) => {
+      addCaptions(parseGogogaImageCaptions(payload, terms));
+      return "";
+    });
+  }
+  GOGOGA_IMG_FULL_RE.lastIndex = 0;
+
+  const truncOpenImg = text.match(GOGOGA_IMG_TRUNC_OPEN_RE);
+  if (truncOpenImg) {
+    rawHadMeta = true;
+    addCaptions(parseGogogaImageCaptions(truncOpenImg[1], terms));
+    text = text.slice(0, truncOpenImg.index);
+  }
+
+  if (GOGOGA_IMG_TRUNC_CLOSE_RE.test(text)) {
+    rawHadMeta = true;
+    addCaptions(parseGogogaImageCaptions(text, terms));
+    text = "";
+  }
+
+  if (GOGOGA_TBL_TRUNC_CLOSE_RE.test(text)) {
+    rawHadMeta = true;
+    text = "";
+  }
+
+  if (HTML_COMMENT_RE.test(text)) {
+    rawHadMeta = true;
+    HTML_COMMENT_RE.lastIndex = 0;
+    text = text.replace(HTML_COMMENT_RE, "");
+  }
+  HTML_COMMENT_RE.lastIndex = 0;
+
+  if (GOGOGA_TBL_TRUNC_OPEN_RE.test(text)) {
+    rawHadMeta = true;
+    text = text.replace(GOGOGA_TBL_TRUNC_OPEN_RE, "");
+  }
+
+  if (OC_MSG_TRUNC_OPEN_RE.test(text)) {
+    rawHadMeta = true;
+    text = text.replace(OC_MSG_TRUNC_OPEN_RE, "");
+  }
+
+  if (OBS_COMMENT_RE.test(text)) {
+    rawHadMeta = true;
+    OBS_COMMENT_RE.lastIndex = 0;
+    text = text.replace(OBS_COMMENT_RE, "");
+  }
+  OBS_COMMENT_RE.lastIndex = 0;
+
+  if (rawHadMeta) {
+    text = text.replace(/[ \t]{2,}/g, " ").trimEnd();
+    if (/^\s*\.{3}\s*$/.test(text)) text = "";
+  }
+
+  const isPureMeta = text.trim() === "" && captions.length === 0 && rawHadMeta;
+  return { text, captions, isPureMeta };
+}
 const SAFE_COLOR_RE = /^(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]+|rgba?\([\d\s.,%]+\))$/;
 
 function sanitizeInlineStyle(raw) {
@@ -2218,46 +2367,68 @@ class SearchRenderAndScopePlugin extends Plugin {
     return this.resolveFilePathForResult(resultBlock);
   }
 
-  splitIntoBlocks(raw) {
-    const lines = raw.split(/\r?\n/);
-    const blocks = [];
-    let i = 0;
+  splitIntoBlocks(raw, terms = []) {
+    let cleanedRaw = String(raw || "");
+    cleanedRaw = cleanedRaw.replace(MULTILINE_OBS_COMMENT_RE, "$1");
+    cleanedRaw = cleanedRaw.replace(/<!--([\s\S]*?)-->/g, (full, inner) => {
+      if (/^\s*gogoga-image\s*:/i.test(inner)) return full;
+      return "";
+    });
 
-    while (i < lines.length) {
-      // Drop gogoga-table metadata comment lines so they never pollute search previews
-      if (GGT_META_RE.test(lines[i])) {
-        i++;
+    const lines = cleanedRaw.split(/\r?\n/);
+    const blocks = [];
+    let pendingMd = [];
+    let pendingTable = [];
+
+    const flushMd = () => {
+      if (!pendingMd.length) return;
+      const text = pendingMd.join("\n").trim();
+      pendingMd = [];
+      if (text) blocks.push({ type: "markdown", text });
+    };
+    const flushTable = () => {
+      if (!pendingTable.length) return;
+      blocks.push({ type: "table", lines: pendingTable });
+      pendingTable = [];
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const { text, captions, isPureMeta } = sanitizeSearchLine(lines[i], terms);
+      if (captions.length > 0) {
+        flushTable();
+        flushMd();
+        blocks.push({ type: "caption", captions });
+      }
+      if (isPureMeta || (!text.trim() && captions.length > 0)) {
         continue;
       }
-
-      if (isPipeTableLine(lines[i])) {
-        const tableLines = [];
-        while (i < lines.length) {
-          if (GGT_META_RE.test(lines[i])) {
-            i++;
-            continue;
-          }
-          if (!isPipeTableLine(lines[i])) break;
-          tableLines.push(lines[i]);
-          i++;
-        }
-        blocks.push({ type: "table", lines: tableLines });
+      if (isPipeTableLine(text)) {
+        flushMd();
+        pendingTable.push(text);
       } else {
-        const mdLines = [];
-        while (i < lines.length && !isPipeTableLine(lines[i])) {
-          if (!GGT_META_RE.test(lines[i])) {
-            mdLines.push(lines[i].replace(/\[\[([^\]]+)\\\|([^\]]+)\]\]/g, "[[$1|$2]]"));
-          }
-          i++;
-        }
-        const text = mdLines.join("\n").trim();
-        if (text) {
-          blocks.push({ type: "markdown", text });
-        }
+        flushTable();
+        pendingMd.push(text.replace(/\[\[([^\]]+)\\\|([^\]]+)\]\]/g, "[[$1|$2]]"));
       }
     }
 
+    flushTable();
+    flushMd();
     return blocks;
+  }
+
+  buildImageCaptionBlock(captions) {
+    if (!Array.isArray(captions) || !captions.length) return null;
+    const row = document.createElement("div");
+    row.className = "srs-img-caption-row";
+    const badge = document.createElement("span");
+    badge.className = "srs-img-caption-badge";
+    badge.textContent = "图注";
+    const textEl = document.createElement("span");
+    textEl.className = "srs-img-caption-text";
+    textEl.textContent = captions.join(" · ");
+    row.appendChild(badge);
+    row.appendChild(textEl);
+    return row;
   }
 
   buildStaticTable(tableLines, sourcePath = "") {
@@ -2400,7 +2571,7 @@ class SearchRenderAndScopePlugin extends Plugin {
   }
 
   tryRenderSyncMatch(matchEl, raw, terms, sig, skipScrollComp = false, sourcePath = "") {
-    const blocks = this.splitIntoBlocks(raw);
+    const blocks = this.splitIntoBlocks(raw, terms);
     for (const blk of blocks) {
       if (blk.type === "markdown" && this.needsAsyncMarkdownRender(blk.text)) {
         return false;
@@ -2413,12 +2584,15 @@ class SearchRenderAndScopePlugin extends Plugin {
       if (blk.type === "table") {
         const tableWrap = this.buildStaticTable(blk.lines, resolvedSource);
         if (tableWrap) tmpBox.appendChild(tableWrap);
+      } else if (blk.type === "caption") {
+        const capRow = this.buildImageCaptionBlock(blk.captions);
+        if (capRow) tmpBox.appendChild(capRow);
       } else {
         const safeText = blk.text.replace(/<\/?table\b[^>]*>/gi, "");
         tmpBox.appendChild(this.buildSyncMarkdownBlock(safeText, resolvedSource));
       }
     }
-    if (terms.length > 0) {
+    if (terms.length > 0 && tmpBox.childNodes.length > 0) {
       this.highlightTermsInElement(tmpBox, terms);
     }
     this.setRenderCache(sig, tmpBox.innerHTML);
@@ -2432,14 +2606,19 @@ class SearchRenderAndScopePlugin extends Plugin {
       const rootChildren = sv?.dom?.vChildren?.children;
       if (!Array.isArray(rootChildren)) return;
       const resultEl = matchEl.closest(".search-result");
+      const isHiddenMeta = matchEl.classList.contains("srs-empty-meta-match");
       for (const fileChild of rootChildren) {
         if (fileChild?.el === resultEl || fileChild?.el?.contains?.(matchEl)) {
           const matchChildren = fileChild.vChildren?.children;
           if (Array.isArray(matchChildren)) {
             for (const mc of matchChildren) {
               if (mc?.el === matchEl && typeof mc.height === "number") {
-                const h = matchEl.offsetHeight;
-                if (h > 0) mc.height = h;
+                if (isHiddenMeta) {
+                  mc.height = 0;
+                } else {
+                  const h = matchEl.offsetHeight;
+                  if (h > 0) mc.height = h;
+                }
                 break;
               }
             }
@@ -2499,6 +2678,8 @@ class SearchRenderAndScopePlugin extends Plugin {
         matchEl.insertBefore(tmpBox, rawWrap.nextSibling);
       }
       matchEl.classList.add("srs-has-render");
+      const isEmptyMeta = tmpBox.childNodes.length === 0;
+      matchEl.classList.toggle("srs-empty-meta-match", isEmptyMeta);
       matchEl.dataset.srsSig = sig;
       matchEl.dataset.srsRenderedSig = sig;
     } finally {
@@ -2537,7 +2718,7 @@ class SearchRenderAndScopePlugin extends Plugin {
       return;
     }
 
-    const blocks = this.splitIntoBlocks(raw);
+    const blocks = this.splitIntoBlocks(raw, terms);
     const tmpBox = document.createElement("div");
     tmpBox.className = "srs-rendered";
 
@@ -2546,6 +2727,9 @@ class SearchRenderAndScopePlugin extends Plugin {
         if (blk.type === "table") {
           const tableWrap = this.buildStaticTable(blk.lines, sourcePath);
           if (tableWrap) tmpBox.appendChild(tableWrap);
+        } else if (blk.type === "caption") {
+          const capRow = this.buildImageCaptionBlock(blk.captions);
+          if (capRow) tmpBox.appendChild(capRow);
         } else {
           const seg = document.createElement("div");
           seg.className = "srs-md-seg markdown-rendered";
@@ -2555,10 +2739,12 @@ class SearchRenderAndScopePlugin extends Plugin {
         }
       }
 
-      this.upgradeRenderedImages(tmpBox, sourcePath);
+      if (tmpBox.childNodes.length > 0) {
+        this.upgradeRenderedImages(tmpBox, sourcePath);
 
-      if (terms.length > 0) {
-        this.highlightTermsInElement(tmpBox, terms);
+        if (terms.length > 0) {
+          this.highlightTermsInElement(tmpBox, terms);
+        }
       }
 
       this.setRenderCache(sig, tmpBox.innerHTML);
@@ -2634,6 +2820,7 @@ class SearchRenderAndScopePlugin extends Plugin {
       }
       if (renderBox) renderBox.remove();
       matchEl.classList.remove("srs-has-render");
+      matchEl.classList.remove("srs-empty-meta-match");
       delete matchEl.dataset.srsSig;
       delete matchEl.dataset.srsRenderedSig;
       delete matchEl.dataset.srsPendingSig;
@@ -2662,21 +2849,48 @@ class SearchRenderAndScopePlugin extends Plugin {
     const { raw, terms } = this.extractRawAndTerms(matchEl);
     if (!raw || !raw.trim()) return null;
 
-    const lines = raw
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !GGT_META_RE.test(l) && !TABLE_SEP_RE.test(l));
-    if (!lines.length) return null;
-
     const normTerms = terms
       .map((t) => this.normalizeCompact(t))
       .filter((t) => t.length > 0);
 
+    const rawLines = raw.split(/\r?\n/);
+    const cleanLines = [];
+    const extractedCaptions = [];
+    for (const rl of rawLines) {
+      const { text, captions } = sanitizeSearchLine(rl, terms);
+      for (const c of captions) {
+        if (c && !extractedCaptions.includes(c)) extractedCaptions.push(c);
+      }
+      const trimmed = text.trim();
+      if (trimmed && !TABLE_SEP_RE.test(trimmed)) {
+        cleanLines.push(trimmed);
+      }
+    }
+
+    if (!cleanLines.length) {
+      if (!extractedCaptions.length) return null;
+      const captionAnchors = extractedCaptions
+        .map((c) => this.normalizeCompact(c))
+        .filter((c) => c.length > 0);
+      return {
+        sourcePath,
+        raw,
+        terms,
+        normTerms,
+        isTable: false,
+        isGogogaImageCaption: true,
+        captionAnchors,
+        cellAnchors: [],
+        primaryCell: captionAnchors[0] || "",
+        lineAnchor: captionAnchors[0] || "",
+      };
+    }
+
     let targetRawLine =
-      lines.find((l) => {
+      cleanLines.find((l) => {
         const n = this.normalizeCompact(l);
         return normTerms.some((nt) => n.includes(nt));
-      }) || lines[0];
+      }) || cleanLines[0];
 
     const isTable = isPipeTableLine(targetRawLine);
     const cellAnchors = [];
@@ -2704,6 +2918,8 @@ class SearchRenderAndScopePlugin extends Plugin {
       terms,
       normTerms,
       isTable,
+      isGogogaImageCaption: false,
+      captionAnchors: [],
       cellAnchors,
       primaryCell,
       lineAnchor,
@@ -2848,7 +3064,40 @@ class SearchRenderAndScopePlugin extends Plugin {
   findBestLineIndex(fileLines, payload) {
     let bestIdx = -1;
     let bestScore = -1;
-    const { normTerms, isTable, cellAnchors, lineAnchor } = payload;
+    const { normTerms, isTable, isGogogaImageCaption, captionAnchors, cellAnchors, lineAnchor } = payload;
+
+    if (isGogogaImageCaption) {
+      for (let i = 0; i < fileLines.length; i++) {
+        const rawLine = fileLines[i];
+        if (!rawLine || !/<!--\s*gogoga-image\s*:/i.test(rawLine)) continue;
+        const caps = parseGogogaImageCaptions(rawLine, []);
+        if (!caps.length) continue;
+        const normCaps = caps.map((c) => this.normalizeCompact(c)).filter(Boolean);
+        const joined = normCaps.join("");
+        let score = 0;
+        let matched = false;
+        for (const ca of captionAnchors || []) {
+          if (normCaps.includes(ca)) {
+            matched = true;
+            score += 120;
+          } else if (ca.length >= 3 && joined.includes(ca)) {
+            matched = true;
+            score += 70;
+          }
+        }
+        for (const nt of normTerms || []) {
+          if (joined.includes(nt)) {
+            matched = true;
+            score += 20;
+          }
+        }
+        if (matched && score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
 
     for (let i = 0; i < fileLines.length; i++) {
       const rawLine = fileLines[i];
@@ -2900,7 +3149,7 @@ class SearchRenderAndScopePlugin extends Plugin {
   findBestDomMatch(rootEl, payload, isTable) {
     const selectors = isTable
       ? ".ggt-table td, .ggt-table th, .ggt-cell, table td, table th"
-      : "li, p, blockquote, h1, h2, h3, h4, h5, h6, .ggt-table td, .ggt-table th, table td, table th";
+      : "li, p, blockquote, figcaption, h1, h2, h3, h4, h5, h6, .ggt-table td, .ggt-table th, table td, table th";
     const nodes = rootEl.querySelectorAll(selectors);
     let bestEl = null;
     let bestScore = -1;

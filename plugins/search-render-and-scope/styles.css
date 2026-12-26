@@ -888,3 +888,39 @@ body.srs-suppress-native-suggest .suggestion-container.mod-search-suggestion {
 	margin-left: auto;
 	flex: 0 0 auto;
 }
+
+/* Hide pure metadata/comment search matches that leave no user-facing content */
+.search-result-file-match.srs-empty-meta-match {
+	display: none !important;
+}
+
+/* Clean caption preview for gogoga-image metadata comments */
+.srs-img-caption-row {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	margin: 2px 0;
+	line-height: 1.48;
+}
+
+.srs-img-caption-badge {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 1.35;
+	color: var(--text-muted);
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+}
+
+.srs-img-caption-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 12.5px;
+	color: var(--text-normal);
+	word-break: break-word;
+}
