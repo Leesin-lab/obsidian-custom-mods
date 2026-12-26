@@ -18,6 +18,9 @@ const DEFAULT_SETTINGS = {
   savedChats: [],
   omniAutoSaveEnabled: true,
   omniAutoSaveEndpoint: "http://127.0.0.1:18765/save",
+  omniVolumeSplitEnabled: true,
+  omniVolumeMaxChars: 30000,
+  omniVolumeMaxRounds: 25,
   aiTitleEnabled: true,
   aiTitleProvider: "opencode",
   aiTitleOpencodeModel: "opencode/deepseek-v4.1-flash-free",
@@ -4102,6 +4105,385 @@ class AskGeminiPlugin extends Plugin {
     return md;
   }
 
+  localBuildVolumeFilename(baseTitle, volNum, service = "gemini") {
+    const fallback = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat";
+    const stem = this.localSanitizeFilenamePart(baseTitle, 34) || fallback;
+    return `${stem}（第${volNum}卷）.md`;
+  }
+
+  localBuildVolumeIndexFilename(baseTitle, service = "gemini") {
+    const fallback = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat";
+    const stem = this.localSanitizeFilenamePart(baseTitle, 34) || fallback;
+    return `${stem}（总索引）.md`;
+  }
+
+  stripVolumeFooter(text) {
+    return String(text || "").replace(/\n*<!-- oc-vol-footer -->[\s\S]*$/, "");
+  }
+
+  stripVolumeNav(header) {
+    return String(header || "").replace(/\n*<!-- oc-vol-nav -->[\s\S]*?<!-- \/oc-vol-nav -->\n*/g, "\n");
+  }
+
+  extractRoundTitlesFromMarkdown(md) {
+    const body = this.stripVolumeFooter(md);
+    const titles = [];
+    const re = /<!-- oc-msg:user:[0-9a-f]{16} -->\n\n---\n\n## ([^\n]+)/g;
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      titles.push(m[1].trim());
+    }
+    return titles;
+  }
+
+  buildVolumeFrontmatter(baseTitle, href, chatId, iso, service, { volNum, totalVols, indexFile, prevFile, nextFile }) {
+    const svc = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
+    const volTitle = `${baseTitle}（第${volNum}卷）`;
+    const lines = [
+      "---",
+      "title: " + JSON.stringify(volTitle),
+      "base_title: " + JSON.stringify(baseTitle),
+      "source: " + JSON.stringify(href),
+      "service: " + svc,
+      "chat_id: " + JSON.stringify(chatId),
+      "volume: " + Number(volNum),
+      "volume_count: " + Number(totalVols),
+      "volume_role: \"volume\"",
+      "index: " + JSON.stringify(`[[${indexFile.replace(/\.md$/i, "")}]]`),
+    ];
+    if (prevFile) lines.push("prev: " + JSON.stringify(`[[${prevFile.replace(/\.md$/i, "")}]]`));
+    if (nextFile) lines.push("next: " + JSON.stringify(`[[${nextFile.replace(/\.md$/i, "")}]]`));
+    lines.push(
+      "created: " + JSON.stringify(iso),
+      "updated: " + JSON.stringify(iso),
+      "tags:",
+      "  - AI聊天",
+      "  - " + svc,
+      "---",
+      ""
+    );
+    return lines.join("\n");
+  }
+
+  buildVolumeNavBlock(indexFile, prevFile, nextFile, prevLastTitle = "") {
+    const linkOf = (f, label) => `[[${f.replace(/\.md$/i, "")}|${label}]]`;
+    const parts = [linkOf(indexFile, "总索引")];
+    if (prevFile) parts.push(linkOf(prevFile, "← 上一卷"));
+    if (nextFile) parts.push(linkOf(nextFile, "下一卷 →"));
+    const lines = ["", "<!-- oc-vol-nav -->", parts.join(" · ")];
+    if (prevFile && prevLastTitle) {
+      const safeT = String(prevLastTitle).replace(/[\[\]|#\r\n]/g, " ").trim();
+      if (safeT) {
+        lines.push(`> 接上卷：[[${prevFile.replace(/\.md$/i, "")}#${prevLastTitle}|${safeT}]]`);
+      }
+    }
+    lines.push("<!-- /oc-vol-nav -->", "");
+    return lines.join("\n");
+  }
+
+  buildVolumeFooterBlock(nextFile, nextFirstTitle = "") {
+    if (!nextFile) return "";
+    const stem = nextFile.replace(/\.md$/i, "");
+    const safeT = String(nextFirstTitle || "本卷首轮").replace(/[\[\]|#\r\n]/g, " ").trim();
+    const link = nextFirstTitle ? `[[${stem}#${nextFirstTitle}|${safeT}]]` : `[[${stem}|下一卷]]`;
+    return `\n\n<!-- oc-vol-footer -->\n\n---\n\n> 续见下卷：${link}\n`;
+  }
+
+  buildVolumeHeader(baseTitle, href, chatId, iso, service, meta, prevLastTitle = "") {
+    const fm = this.buildVolumeFrontmatter(baseTitle, href, chatId, iso, service, meta);
+    const h1 = `# ${baseTitle.replace(/\n/g, " ")}（第${meta.volNum}卷）\n`;
+    const nav = this.buildVolumeNavBlock(meta.indexFile, meta.prevFile, meta.nextFile, prevLastTitle);
+    return fm + "\n" + h1 + nav;
+  }
+
+  groupBlocksIntoTurns(blocks) {
+    // 原子回合打包：每个 user 消息与其后紧跟的所有连续 assistant 消息同组，绝不跨卷拆开
+    const groups = [];
+    for (const b of blocks) {
+      const isUser = b.role === "user";
+      if (!groups.length || isUser) {
+        groups.push({ items: [b], rounds: isUser ? 1 : 0, chars: b.raw.length });
+      } else {
+        const g = groups[groups.length - 1];
+        g.items.push(b);
+        g.chars += b.raw.length;
+      }
+    }
+    return groups;
+  }
+
+  packTurnGroupsIntoVolumes(groups, maxChars, maxRounds) {
+    const limitChars = Math.max(5000, Number(maxChars) || 30000);
+    const limitRounds = Math.max(3, Number(maxRounds) || 25);
+    const vols = [];
+    let cur = { items: [], rounds: 0, chars: 0 };
+    for (const g of groups) {
+      const wouldExceed =
+        cur.items.length > 0 &&
+        ((cur.chars + g.chars > limitChars) || (g.rounds > 0 && cur.rounds + g.rounds > limitRounds));
+      if (wouldExceed) {
+        vols.push(cur);
+        cur = { items: [], rounds: 0, chars: 0 };
+      }
+      cur.items.push(...g.items);
+      cur.rounds += g.rounds;
+      cur.chars += g.chars;
+    }
+    if (cur.items.length) vols.push(cur);
+    return vols;
+  }
+
+  computeSeenOffsetsForVolumes(stored, volumeItemLists) {
+    // 将实际块序列按子序列对齐到全局 stored 哈希（容忍历史遗留幽灵哈希，绝不偏移尾卷下标）
+    const totalStored = stored.length;
+    const flatHashes = [];
+    const volStartInFlat = [];
+    for (const items of volumeItemLists) {
+      volStartInFlat.push(flatHashes.length);
+      for (const it of items) flatHashes.push(it.hash);
+    }
+    const flatToStored = new Array(flatHashes.length).fill(-1);
+    let si = 0;
+    for (let fi = 0; fi < flatHashes.length; fi++) {
+      const h = flatHashes[fi];
+      let found = -1;
+      for (let k = si; k < totalStored; k++) {
+        if (stored[k] === h) {
+          found = k;
+          break;
+        }
+      }
+      if (found !== -1) {
+        flatToStored[fi] = found;
+        si = found + 1;
+      }
+    }
+    return volumeItemLists.map((items, vIdx) => {
+      const startFlat = volStartInFlat[vIdx];
+      let seenStart = 0;
+      if (vIdx > 0) {
+        let idx = flatToStored[startFlat];
+        if (idx === -1) {
+          for (let f = startFlat - 1; f >= 0; f--) {
+            if (flatToStored[f] !== -1) { idx = flatToStored[f] + 1; break; }
+          }
+          if (idx === -1) idx = 0;
+        }
+        seenStart = idx;
+      }
+      const nextStartFlat = vIdx + 1 < volumeItemLists.length ? volStartInFlat[vIdx + 1] : flatHashes.length;
+      let seenEnd = totalStored;
+      if (vIdx + 1 < volumeItemLists.length) {
+        let nIdx = flatToStored[nextStartFlat];
+        if (nIdx === -1) {
+          for (let f = nextStartFlat - 1; f >= startFlat; f--) {
+            if (flatToStored[f] !== -1) { nIdx = flatToStored[f] + 1; break; }
+          }
+          if (nIdx === -1) nIdx = seenStart;
+        }
+        seenEnd = nIdx;
+      }
+      return { seenStart, seenEnd };
+    });
+  }
+
+  localRebuildVolumeIndex(folder, chatId, chat, { href = "", service = "gemini", iso = "" } = {}) {
+    if (!chat || !Array.isArray(chat.volumes) || !chat.volumes.length) return "";
+    const svc = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
+    const baseTitle = String(chat.title || "AI对话").trim();
+    const indexFilename = chat.indexPath || this.localBuildVolumeIndexFilename(baseTitle, service);
+    const indexPath = path.join(folder, indexFilename);
+    const defaultHref = svc === "ChatGPT" ? `https://chatgpt.com/c/${chatId}` : `https://gemini.google.com/app/${chatId}`;
+    const srcHref = href || defaultHref;
+    const nowIso = iso || this.localIsoNow();
+    const createdIso = chat.created || nowIso;
+
+    const enriched = [];
+    for (const v of chat.volumes) {
+      const vp = path.join(folder, v.path);
+      let titles = [];
+      let chars = Number(v.chars) || 0;
+      if (fs.existsSync(vp)) {
+        const txt = fs.readFileSync(vp, "utf8");
+        titles = this.extractRoundTitlesFromMarkdown(txt);
+        chars = this.stripVolumeFooter(txt).length;
+      }
+      const rounds = titles.length || Number(v.rounds) || 0;
+      v.rounds = rounds;
+      v.chars = chars;
+      enriched.push({ num: v.num, path: v.path, rounds, chars, titles });
+    }
+
+    // 同步邻卷导航与尾注里的「接上卷 / 续见下卷」首末轮标题链接
+    const totalVols = enriched.length;
+    for (let i = 0; i < totalVols; i++) {
+      const cur = enriched[i];
+      const vp = path.join(folder, cur.path);
+      if (!fs.existsSync(vp)) continue;
+      const rawTxt = fs.readFileSync(vp, "utf8");
+      const noFooter = this.stripVolumeFooter(rawTxt);
+      const { header, blocks } = this.localSplitFileBlocks(noFooter);
+      if (!blocks.length) continue;
+      const prev = i > 0 ? enriched[i - 1] : null;
+      const next = i + 1 < totalVols ? enriched[i + 1] : null;
+      const prevLastTitle = prev && prev.titles.length ? prev.titles[prev.titles.length - 1] : "";
+      const nextFirstTitle = next && next.titles.length ? next.titles[0] : "";
+      const newHeader = this.buildVolumeHeader(
+        baseTitle,
+        srcHref,
+        chatId,
+        createdIso,
+        service,
+        {
+          volNum: cur.num,
+          totalVols,
+          indexFile: indexFilename,
+          prevFile: prev ? prev.path : "",
+          nextFile: next ? next.path : "",
+        },
+        prevLastTitle
+      );
+      const headerWithUpdated = this.localSetFrontmatterField(newHeader, "updated", i === totalVols - 1 ? nowIso : (chat.volumes[i].updated || nowIso));
+      const newFooter = this.buildVolumeFooterBlock(next ? next.path : "", nextFirstTitle);
+      const bodyStr = blocks.join("").replace(/\s+$/, "");
+      const rebuilt = headerWithUpdated + bodyStr + (newFooter ? newFooter : "\n");
+      if (rebuilt !== rawTxt) {
+        this.localWriteAtomic(vp, rebuilt);
+      }
+    }
+
+    const totalRounds = enriched.reduce((s, x) => s + x.rounds, 0);
+    const totalChars = enriched.reduce((s, x) => s + x.chars, 0);
+    const lines = [
+      "---",
+      "title: " + JSON.stringify(`${baseTitle}（总索引）`),
+      "base_title: " + JSON.stringify(baseTitle),
+      "source: " + JSON.stringify(srcHref),
+      "service: " + svc,
+      "chat_id: " + JSON.stringify(chatId),
+      "volume_role: \"index\"",
+      "volume_count: " + totalVols,
+      "total_rounds: " + totalRounds,
+      "created: " + JSON.stringify(createdIso),
+      "updated: " + JSON.stringify(nowIso),
+      "tags:",
+      "  - AI聊天",
+      "  - " + svc,
+      "  - AI对话索引",
+      "---",
+      "",
+      `# ${baseTitle.replace(/\n/g, " ")}（总索引）`,
+      "",
+      `> 共 **${totalVols}** 卷 · **${totalRounds}** 轮对话 · 约 **${Math.round(totalChars / 1000 * 10) / 10}k** 字（按完整回合切分，每卷首尾可跳转上下卷）。`,
+      "",
+      "| 卷次 | 轮数 | 字数 | 主题范围 |",
+      "| :--- | :---: | :---: | :--- |",
+    ];
+    for (const v of enriched) {
+      const stem = v.path.replace(/\.md$/i, "");
+      const firstT = v.titles[0] ? v.titles[0].replace(/\|/g, "\\|") : "—";
+      const lastT = v.titles.length > 1 ? v.titles[v.titles.length - 1].replace(/\|/g, "\\|") : "";
+      const range = lastT && lastT !== firstT ? `${firstT} … ${lastT}` : firstT;
+      lines.push(`| [[${stem}\\|第${v.num}卷]] | ${v.rounds} | ${Math.round(v.chars / 1000 * 10) / 10}k | ${range} |`);
+    }
+    for (const v of enriched) {
+      const stem = v.path.replace(/\.md$/i, "");
+      lines.push("", `## [[${stem}|第${v.num}卷]]（${v.rounds} 轮 · ${Math.round(v.chars / 1000 * 10) / 10}k 字）`, "");
+      if (!v.titles.length) {
+        lines.push("- （暂无轮次标题）");
+      } else {
+        v.titles.forEach((t, idx) => {
+          const safeDisplay = t.replace(/[\[\]|]/g, " ").trim();
+          lines.push(`- ${idx + 1}. [[${stem}#${t}|${safeDisplay}]]`);
+        });
+      }
+    }
+    lines.push("");
+    this.localWriteAtomic(indexPath, lines.join("\n"));
+    chat.indexPath = indexFilename;
+    return indexPath;
+  }
+
+  localPromoteBlocksToVolumes(folder, oldFilePath, chatId, title, href, iso, service, stored, allBlockItems, { maxChars, maxRounds, createdIso } = {}) {
+    const groups = this.groupBlocksIntoTurns(allBlockItems);
+    const packed = this.packTurnGroupsIntoVolumes(groups, maxChars, maxRounds);
+    if (packed.length < 2) return null;
+    const offsets = this.computeSeenOffsetsForVolumes(stored, packed.map((p) => p.items));
+    const indexFile = this.localBuildVolumeIndexFilename(title, service);
+    const created = createdIso || iso;
+    const volumes = [];
+    for (let i = 0; i < packed.length; i++) {
+      const volNum = i + 1;
+      const fname = this.localBuildVolumeFilename(title, volNum, service);
+      const vp = path.join(folder, fname);
+      const prevFile = i > 0 ? this.localBuildVolumeFilename(title, volNum - 1, service) : "";
+      const nextFile = i + 1 < packed.length ? this.localBuildVolumeFilename(title, volNum + 1, service) : "";
+      const hdr = this.buildVolumeHeader(title, href, chatId, created, service, {
+        volNum,
+        totalVols: packed.length,
+        indexFile,
+        prevFile,
+        nextFile,
+      });
+      const bodyStr = packed[i].items.map((it) => it.raw).join("").replace(/\s+$/, "");
+      const ftr = this.buildVolumeFooterBlock(nextFile, "");
+      this.localWriteAtomic(vp, hdr + bodyStr + (ftr || "\n"));
+      volumes.push({
+        num: volNum,
+        path: fname,
+        rounds: packed[i].rounds,
+        chars: bodyStr.length,
+        seenStart: offsets[i].seenStart,
+        seenEnd: offsets[i].seenEnd,
+        updated: iso,
+      });
+    }
+    const tailVol = volumes[volumes.length - 1];
+    const chatObj = {
+      path: tailVol.path,
+      title,
+      seen: stored,
+      updated: iso,
+      created,
+      indexPath: indexFile,
+      volumes,
+    };
+    this.localRebuildVolumeIndex(folder, chatId, chatObj, { href, service, iso });
+    // 删除旧单篇前校验所有块哈希已完整写入各卷
+    const writtenCount = packed.reduce((s, p) => s + p.items.length, 0);
+    if (writtenCount === allBlockItems.length && oldFilePath && fs.existsSync(oldFilePath) && !volumes.some((v) => path.join(folder, v.path) === oldFilePath)) {
+      fs.unlinkSync(oldFilePath);
+    }
+    return chatObj;
+  }
+
+  localFindVolumeMetaByFile(filePath) {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    try {
+      const folder = path.dirname(filePath);
+      const fname = path.basename(filePath);
+      const isGpt = /chatgpt/i.test(path.basename(folder));
+      const service = isGpt ? "chatgpt" : "gemini";
+      const statePath = path.join(folder, isGpt ? ".chatgpt-md-saver-state.json" : ".gemini-md-saver-state.json");
+      if (!fs.existsSync(statePath)) return null;
+      const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      if (!state || !state.chats) return null;
+      for (const [cid, chat] of Object.entries(state.chats)) {
+        if (chat && Array.isArray(chat.volumes) && chat.volumes.some((v) => v && v.path === fname)) {
+          return { folder, statePath, state, chatId: cid, chat, service };
+        }
+      }
+    } catch (_e) {}
+    return null;
+  }
+
+  refreshVolumeIndexForFile(filePath) {
+    const meta = this.localFindVolumeMetaByFile(filePath);
+    if (!meta) return;
+    const { folder, chatId, chat, service } = meta;
+    this.localRebuildVolumeIndex(folder, chatId, chat, { service, iso: chat.updated || this.localIsoNow() });
+  }
+
   localBuildDesiredFilename(currentFilename, createdIso, title, chatId, service = "gemini") {
     const fallback = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat";
     const titlePart = this.localSanitizeFilenamePart(title, 40) || fallback;
@@ -4153,6 +4535,15 @@ class AskGeminiPlugin extends Plugin {
         if (obj && typeof obj === "object" && obj.chats && typeof obj.chats === "object") state = obj;
       } catch (e) {}
       const chat = state.chats[chatId] && typeof state.chats[chatId] === "object" ? state.chats[chatId] : null;
+      if (chat && Array.isArray(chat.volumes) && chat.volumes.length > 0) {
+        if (chat.title !== cleanTitle) {
+          chat.title = cleanTitle;
+          state.chats[chatId] = chat;
+          this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+          this.localRebuildVolumeIndex(folder, chatId, chat, { service: "gemini", iso: this.localIsoNow() });
+        }
+        return { path: path.join(folder, chat.path), renamed: false };
+      }
       let filePath = currentPath && fs.existsSync(currentPath) ? currentPath : null;
       if (!filePath && chat && chat.path) {
         const cand = path.join(folder, chat.path);
@@ -4461,7 +4852,7 @@ class AskGeminiPlugin extends Plugin {
   }
 
   localSplitFileBlocks(text) {
-    const raw = String(text || "");
+    const raw = this.stripVolumeFooter(String(text || ""));
     if (raw.includes("<!-- oc-msg:")) {
       const parts = raw.split(/(?=\n\n<!-- oc-msg:(?:user|assistant):[0-9a-f]{16} -->\n\n)/);
       const header = parts[0] || "";
@@ -4563,14 +4954,28 @@ class AskGeminiPlugin extends Plugin {
     if (!fs.existsSync(folder)) return null;
     const needles = [`chat_id: "${chatId}"`, `chat_id: ${chatId}`];
     const files = fs.readdirSync(folder).filter((f) => f.endsWith(".md")).sort();
+    let bestVolFile = null;
+    let bestVolNum = -1;
+    let fallbackFile = null;
     for (const f of files) {
       const full = path.join(folder, f);
       try {
         const head = fs.readFileSync(full, "utf8").slice(0, 3000);
-        if (needles.some((n) => head.includes(n))) return full;
+        if (!needles.some((n) => head.includes(n))) continue;
+        if (/^volume_role:\s*["']?index["']?\s*$/m.test(head) || /（总索引）\.md$/.test(f)) continue;
+        const vm = head.match(/^volume:\s*(\d+)\s*$/m);
+        if (vm) {
+          const vn = Number(vm[1]);
+          if (vn > bestVolNum) {
+            bestVolNum = vn;
+            bestVolFile = full;
+          }
+        } else if (!fallbackFile) {
+          fallbackFile = full;
+        }
       } catch (e) {}
     }
-    return null;
+    return bestVolFile || fallbackFile;
   }
 
   localUniquePath(folder, filename) {
@@ -5082,6 +5487,7 @@ class AskGeminiPlugin extends Plugin {
     });
     if (!changed || updated === curText) return false;
     await this.writeVaultMarkdownPreservingScroll(filePath, updated);
+    this.refreshVolumeIndexForFile(filePath);
     return true;
   }
 
@@ -5411,13 +5817,177 @@ class AskGeminiPlugin extends Plugin {
     }
 
     const oldText = fs.readFileSync(filePath, "utf8");
-    const desiredFilename = this.localBuildDesiredFilename(path.basename(filePath), (chat && chat.created) || "", title, chatId, service);
-    const filenameMismatch = !this.localIsMatchingFilename(folder, path.basename(filePath), desiredFilename);
+    const isMultiVol = Boolean(chat && Array.isArray(chat.volumes) && chat.volumes.length > 0);
+    const splitEnabled = this.settings.omniVolumeSplitEnabled !== false;
+    const maxChars = Math.max(5000, Number(this.settings.omniVolumeMaxChars) || 30000);
+    const maxRounds = Math.max(3, Number(this.settings.omniVolumeMaxRounds) || 25);
+    const desiredFilename = isMultiVol
+      ? path.basename(filePath)
+      : this.localBuildDesiredFilename(path.basename(filePath), (chat && chat.created) || "", title, chatId, service);
+    const filenameMismatch = !isMultiVol && !this.localIsMatchingFilename(folder, path.basename(filePath), desiredFilename);
     const titleChanged = (chat ? chat.title : "") !== title;
     const needsTitleSync = titleChanged || filenameMismatch;
     let newMsgs = [];
     let touchedIndices = [];
     const { prependIndices, appendIndices, replaceFrom, replaceCurrentStart } = plan;
+
+    if (isMultiVol) {
+      const volumes = chat.volumes;
+      const tailVol = volumes[volumes.length - 1];
+      const tailStartIdx = Number.isFinite(tailVol.seenStart) ? tailVol.seenStart : 0;
+      const tailCleanText = this.stripVolumeFooter(oldText);
+      const tailSplit = this.localSplitFileBlocks(tailCleanText);
+
+      // 1) 前置补齐旧消息 -> 写入第 1 卷，绝不影响尾卷
+      if (prependIndices.length > 0) {
+        const v1 = volumes[0];
+        const v1Path = path.join(folder, v1.path);
+        if (fs.existsSync(v1Path)) {
+          const v1Raw = fs.readFileSync(v1Path, "utf8");
+          const v1Split = this.localSplitFileBlocks(v1Raw);
+          if (v1Split.msgs && v1Split.blocks.length) {
+            const v1Add = this.localFormatMessageSequence(messages, prependIndices, service);
+            const v1Out = v1Split.header + v1Add + v1Split.blocks.join("").replace(/\s+$/, "") + "\n";
+            this.localWriteAtomic(v1Path, v1Out);
+            v1.seenEnd = (Number(v1.seenEnd) || 0) + prependIndices.length;
+            for (let vi = 1; vi < volumes.length; vi++) {
+              volumes[vi].seenStart = (Number(volumes[vi].seenStart) || 0) + prependIndices.length;
+              volumes[vi].seenEnd = (Number(volumes[vi].seenEnd) || 0) + prependIndices.length;
+            }
+            stored = prependIndices.map((i) => current[i]).concat(stored);
+            touchedIndices = touchedIndices.concat(prependIndices);
+            newMsgs = newMsgs.concat(prependIndices.map((i) => messages[i]));
+          }
+        }
+      }
+
+      const adjTailStart = Number.isFinite(tailVol.seenStart) ? tailVol.seenStart : 0;
+      const adjReplaceFrom = replaceFrom > 0 ? replaceFrom + prependIndices.length : 0;
+
+      // 2) 尾卷内局部重生成 / 替换
+      if (adjReplaceFrom > 0 && adjReplaceFrom >= adjTailStart) {
+        const localReplaceFrom = adjReplaceFrom - adjTailStart;
+        const tailIndices = [];
+        for (let ti = replaceCurrentStart; ti < messages.length; ti++) tailIndices.push(ti);
+        touchedIndices = touchedIndices.concat(tailIndices);
+        newMsgs = newMsgs.concat(tailIndices.map((i) => messages[i]));
+        const parsedHashes = tailSplit.msgs ? tailSplit.msgs.map((m) => m.hash || this.localHashMsg(m.role, m.markdown)) : null;
+        const tailStoredLen = stored.length - adjTailStart;
+        const canRewrite =
+          parsedHashes &&
+          parsedHashes.length === tailStoredLen &&
+          localReplaceFrom <= tailSplit.blocks.length;
+        let baseBlocks = canRewrite ? tailSplit.blocks.slice(0, localReplaceFrom) : tailSplit.blocks.slice();
+        const addSeq = this.localFormatMessageSequence(messages, tailIndices, service);
+        let h = this.localSetFrontmatterField(tailSplit.header, "updated", iso);
+        const out = h + baseBlocks.join("").replace(/\s+$/, "") + addSeq + "\n";
+        await this.writeVaultMarkdownPreservingScroll(filePath, out);
+        if (canRewrite) {
+          stored = stored.slice(0, adjReplaceFrom).concat(current.slice(replaceCurrentStart));
+        } else {
+          stored = stored.concat(current.slice(replaceCurrentStart));
+        }
+        tailVol.seenEnd = stored.length;
+        tailVol.updated = iso;
+      } else if (appendIndices.length > 0) {
+        // 3) 追加新消息：先贴合尾卷末尾未闭合的 assistant 续答，再按原子回合判断是否开新卷
+        touchedIndices = touchedIndices.concat(appendIndices);
+        newMsgs = newMsgs.concat(appendIndices.map((i) => messages[i]));
+        const formattedNew = appendIndices.map((idx) => ({
+          idx,
+          role: messages[idx].role,
+          hash: current[idx],
+          raw: this.localFormatMessageBlock(
+            messages[idx],
+            service,
+            (messages[idx].role === "user" && idx + 1 < messages.length && messages[idx + 1].role === "assistant")
+              ? messages[idx + 1]
+              : null
+          ),
+        }));
+        const leadingAssistants = [];
+        let splitAt = 0;
+        while (splitAt < formattedNew.length && formattedNew[splitAt].role !== "user") {
+          leadingAssistants.push(formattedNew[splitAt]);
+          splitAt++;
+        }
+        const remainingGroups = this.groupBlocksIntoTurns(formattedNew.slice(splitAt));
+        let curRounds = this.extractRoundTitlesFromMarkdown(tailCleanText).length;
+        let curChars = tailCleanText.length;
+        const stayItems = leadingAssistants.slice();
+        let nextRollIdx = 0;
+        while (nextRollIdx < remainingGroups.length) {
+          const g = remainingGroups[nextRollIdx];
+          const curHasTurn = curRounds > 0 || tailSplit.blocks.length > 0 || stayItems.length > 0;
+          const wouldExceed =
+            splitEnabled &&
+            curHasTurn &&
+            ((curChars + g.chars > maxChars) || (g.rounds > 0 && curRounds + g.rounds > maxRounds));
+          if (wouldExceed) break;
+          stayItems.push(...g.items);
+          curChars += g.chars;
+          curRounds += g.rounds;
+          nextRollIdx++;
+        }
+        if (stayItems.length > 0) {
+          let h = this.localSetFrontmatterField(tailSplit.header, "updated", iso);
+          const out = h + tailSplit.blocks.join("").replace(/\s+$/, "") + stayItems.map((x) => x.raw).join("") + "\n";
+          await this.writeVaultMarkdownPreservingScroll(filePath, out);
+          stored = stored.concat(stayItems.map((x) => x.hash));
+          tailVol.seenEnd = stored.length;
+          tailVol.chars = out.length;
+          tailVol.rounds = curRounds;
+          tailVol.updated = iso;
+        }
+        const overflowGroups = remainingGroups.slice(nextRollIdx);
+        if (overflowGroups.length > 0) {
+          const newVolPacks = this.packTurnGroupsIntoVolumes(overflowGroups, maxChars, maxRounds);
+          const indexFile = chat.indexPath || this.localBuildVolumeIndexFilename(title, service);
+          for (const pack of newVolPacks) {
+            const newVolNum = volumes.length + 1;
+            const newFname = this.localBuildVolumeFilename(title, newVolNum, service);
+            const newPath = path.join(folder, newFname);
+            const prevFile = volumes[volumes.length - 1].path;
+            const hdr = this.buildVolumeHeader(title, href, chatId, chat.created || iso, service, {
+              volNum: newVolNum,
+              totalVols: newVolNum,
+              indexFile,
+              prevFile,
+              nextFile: "",
+            });
+            const bodyStr = pack.items.map((x) => x.raw).join("").replace(/\s+$/, "");
+            this.localWriteAtomic(newPath, hdr + bodyStr + "\n");
+            const seenStart = stored.length;
+            stored = stored.concat(pack.items.map((x) => x.hash));
+            volumes.push({
+              num: newVolNum,
+              path: newFname,
+              rounds: pack.rounds,
+              chars: bodyStr.length,
+              seenStart,
+              seenEnd: stored.length,
+              updated: iso,
+            });
+            filePath = newPath;
+          }
+        }
+      }
+
+      chat.title = title;
+      chat.path = volumes[volumes.length - 1].path;
+      chat.seen = stored;
+      chat.updated = iso;
+      if (!chat.created) chat.created = iso;
+      state.chats[chatId] = chat;
+      if (touchedIndices.length > 0 || titleChanged || replaceFrom > 0) {
+        this.localRebuildVolumeIndex(folder, chatId, chat, { href, service, iso });
+      }
+      this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
+      if (touchedIndices.length > 0 && filePath) {
+        this.enqueueAiTitlePairs(filePath, this.extractRoundPairsFromMessages(messages, touchedIndices), { delayMs: 250 });
+      }
+      return { ok: true, created: false, appended: newMsgs.length, renamed: false, path: path.join(folder, chat.path), title };
+    }
 
     if (replaceFrom > 0) {
       const prependMsgs = prependIndices.map((i) => messages[i]);
@@ -5512,6 +6082,39 @@ class AskGeminiPlugin extends Plugin {
     chat.seen = stored;
     chat.updated = iso;
     if (!chat.created) chat.created = iso;
+
+    // 单篇文档超过分卷阈值时，按完整回合原子晋升为多卷 + 总索引页
+    if (splitEnabled && fs.existsSync(filePath)) {
+      const curFullText = fs.readFileSync(filePath, "utf8");
+      const curRoundCount = this.extractRoundTitlesFromMarkdown(curFullText).length;
+      if (curFullText.length > maxChars || curRoundCount > maxRounds) {
+        const sp = this.localSplitFileBlocks(curFullText);
+        if (sp.msgs && sp.blocks.length >= 2) {
+          const items = sp.msgs.map((m, idx) => ({
+            role: m.role,
+            hash: m.hash || this.localHashMsg(m.role, m.markdown),
+            raw: sp.blocks[idx],
+          }));
+          const promoted = this.localPromoteBlocksToVolumes(
+            folder,
+            filePath,
+            chatId,
+            title,
+            href,
+            iso,
+            service,
+            stored,
+            items,
+            { maxChars, maxRounds, createdIso: chat.created }
+          );
+          if (promoted) {
+            chat = promoted;
+            filePath = path.join(folder, chat.path);
+          }
+        }
+      }
+    }
+
     state.chats[chatId] = chat;
     this.localWriteAtomic(statePath, JSON.stringify(state, null, 2));
     if (touchedIndices.length > 0 && filePath) {
@@ -6362,13 +6965,25 @@ class AskGeminiPlugin extends Plugin {
     }
     try {
       const mdFiles = this.app?.vault?.getMarkdownFiles?.() || [];
+      let bestVolPath = "";
+      let bestVolNum = -1;
+      let fallbackPath = "";
       for (const f of mdFiles) {
         if (!this.isAiNotesMarkdownFile(f)) continue;
         const fm = this.app?.metadataCache?.getFileCache?.(f)?.frontmatter;
-        if (fm && fm.chat_id !== undefined && String(fm.chat_id).trim() === cid) {
-          return f.path;
+        if (!fm || fm.chat_id === undefined || String(fm.chat_id).trim() !== cid) continue;
+        if (fm.volume_role === "index" || /（总索引）\.md$/.test(f.name || f.path)) continue;
+        const vn = Number(fm.volume);
+        if (Number.isFinite(vn) && vn > 0) {
+          if (vn > bestVolNum) {
+            bestVolNum = vn;
+            bestVolPath = f.path;
+          }
+        } else if (!fallbackPath) {
+          fallbackPath = f.path;
         }
       }
+      if (bestVolPath || fallbackPath) return bestVolPath || fallbackPath;
     } catch (_e) {}
     return "";
   }
@@ -7070,6 +7685,40 @@ class AskGeminiSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           })
       );
+
+    new Setting(containerEl)
+      .setName("长对话自动分卷（防止单篇过长、不断头）")
+      .setDesc("同一对话超过字数或轮数上限时，仅在下一轮提问开头切出新卷并自动生成总索引与上下卷跳转链接，绝不把一问一答劈开。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.omniVolumeSplitEnabled !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.omniVolumeSplitEnabled = value;
+            await this.plugin.saveSettings();
+          })
+      )
+      .addText((text) => {
+        text
+          .setPlaceholder("字数上限（如 30000）")
+          .setValue(String(this.plugin.settings.omniVolumeMaxChars || 30000))
+          .onChange(async (value) => {
+            const n = Math.max(5000, Math.round(Number(value) || 30000));
+            this.plugin.settings.omniVolumeMaxChars = n;
+            await this.plugin.saveSettings();
+          });
+        text.inputEl.style.width = "88px";
+      })
+      .addText((text) => {
+        text
+          .setPlaceholder("轮数上限（如 25）")
+          .setValue(String(this.plugin.settings.omniVolumeMaxRounds || 25))
+          .onChange(async (value) => {
+            const n = Math.max(3, Math.round(Number(value) || 25));
+            this.plugin.settings.omniVolumeMaxRounds = n;
+            await this.plugin.saveSettings();
+          });
+        text.inputEl.style.width = "64px";
+      });
 
     const excludeCfg = this.plugin.loadExcludeConfig();
     const excludeLines = [...excludeCfg.chat_ids, ...excludeCfg.title_keywords].join("\n");
