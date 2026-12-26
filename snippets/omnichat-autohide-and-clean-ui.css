@@ -3,7 +3,7 @@
  * 1. 清除 Obsidian 视图容器四周留白，顶部常驻 30px Chrome 风格多标签栏（.ag-oc-tabbar）
  * 2. 彻底隐藏无用的 .vc-context-bar 行，原有服务切换行（.vc-service-row）由标签栏右侧 ▾ 按钮单击展开/收起
  * 3. 多标签页 <webview> 绝对定位叠放，非激活标签采用 visibility/opacity 隐藏，保持后台流式输出与滚动位置不中断
- * 4. 隐藏右下角 Obsidian 状态栏
+ * 4. 右下角状态栏显隐已交由 bar-manager 插件统一管理
  * ============================================================ */
 
 /* 1. 清除 OmniChat 侧边栏容器四周留白，贴边铺满 */
@@ -560,7 +560,4 @@
 	border-color: var(--interactive-accent, #88c0d0);
 }
 
-/* 4. 隐藏右下角状态栏 */
-.status-bar {
-	display: none !important;
-}
+/* 4. 右下角状态栏显隐已移交 bar-manager 插件统一管理（避免 CSS 硬编码覆盖插件开关） */

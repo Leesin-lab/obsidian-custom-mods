@@ -4,7 +4,7 @@
   "otherNavHeaders": "show",
   "leftTabHeaders": "show",
   "rightTabHeaders": "show",
-  "ribbonRevealOnHover": true,
+  "ribbonRevealOnHover": false,
   "vaultSwitcher": "show",
   "helpButton": "show",
   "settingsButton": "show",

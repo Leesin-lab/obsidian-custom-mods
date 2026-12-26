@@ -613,6 +613,23 @@ class BarManagerPlugin extends Plugin {
       } else if (Array.isArray(uiTweaker?.settings?.statusBarItems) && uiTweaker.settings.statusBarItems.some((x) => x.hidden)) {
         notes.push("ui-tweaker 中也有隐藏的状态栏项（建议只在一处管理）");
       }
+      if (snippets.has("omnichat-autohide-and-clean-ui")) {
+        const hasHardcodedHide = Array.from(document.styleSheets || []).some((sheet) => {
+          if (sheet.ownerNode?.id === STYLE_ID) return false;
+          try {
+            return Array.from(sheet.cssRules || []).some((rule) => {
+              const sel = rule.selectorText || "";
+              const cssText = rule.style?.display === "none";
+              return sel === ".status-bar" && cssText && rule.style?.getPropertyPriority?.("display") === "important";
+            });
+          } catch (_) {
+            return false;
+          }
+        });
+        if (hasHardcodedHide) {
+          notes.push("CSS 片段 omnichat-autohide-and-clean-ui 仍含硬编码 .status-bar { display: none !important }");
+        }
+      }
     }
     return notes;
   }
