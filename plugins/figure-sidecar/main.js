@@ -821,6 +821,94 @@ function bindFiguresToLines(markdownText, parsed) {
       continue;
     }
 
+    // Priority 3.5: 复合词前缀剥离（如 丝圈式阻萌器 -> 阻萌器）与同句多实词共现（如 阻生牙牵引 -> 阻生 + 牵引）
+    {
+      const compoundTitle = stripTrailingGeneric(fig.title);
+      const COMPOUND_GENERIC = new Set([
+        ...STOP_PHRASES,
+        "上颌", "下颌", "前牙", "后牙", "双侧", "单侧", "早期", "晚期", "乳牙", "恒牙",
+        "矫治器", "保持器", "扩弓器", "牵引器", "固定器", "不良习惯", "习惯", "口腔",
+      ]);
+      const shiTerms = [];
+      const mShi = compoundTitle.match(/^[\u4e00-\u9fa5]{1,3}[式型](.{2,})$/);
+      if (mShi) {
+        const core = mShi[1].trim();
+        if (core.length >= 2 && !COMPOUND_GENERIC.has(core)) shiTerms.push(core);
+      }
+      const subParts = Array.from(
+        new Set(
+          compoundTitle
+            .split(/(?:的|之|牙|齿|式|型|于|到|使|向|破除|移动|关闭|扩大|患者|口腔|正畸|不良习惯)/)
+            .map((x) => x.trim())
+            .filter((x) => {
+              if (!x || COMPOUND_GENERIC.has(x)) return false;
+              const isAscii = /^[A-Za-z0-9\-\s.]+$/.test(x);
+              return isAscii ? x.replace(/\s+/g, "").length >= 3 : x.length >= 2;
+            })
+        )
+      );
+      if (shiTerms.length > 0 || subParts.length >= 2) {
+        let bestComp = null;
+        for (const cl of bodyLines) {
+          let score = 0;
+          let anchorPos = null;
+          let matchedShi = null;
+          for (const st of shiTerms) {
+            const pos = safeFindPhraseInLine(cl.text, st);
+            if (pos) {
+              score += 12 + Math.min(st.length, 8) * 0.6;
+              if (!anchorPos) anchorPos = pos;
+              matchedShi = st;
+              break;
+            }
+          }
+          const matchedParts = [];
+          for (const sp of subParts) {
+            const pos = safeFindPhraseInLine(cl.text, sp);
+            if (!pos) continue;
+            const overlaps = matchedParts.some(
+              (mp) => Math.max(mp.start, pos.start) < Math.min(mp.end, pos.end)
+            );
+            if (overlaps) continue;
+            matchedParts.push({ phrase: sp, start: pos.start, end: pos.end, matchedText: pos.matchedText });
+          }
+          if (matchedParts.length >= 2) {
+            score += matchedParts.length * 6;
+            if (!anchorPos) {
+              matchedParts.sort((a, b) => a.start - b.start);
+              anchorPos = matchedParts[0];
+            }
+          }
+          if (!matchedShi && matchedParts.length < 2) continue;
+          if (/^\s*\|/.test(cl.text)) score -= 2.5;
+          score += bigramOverlap(compoundTitle, cl.text) * 4.0;
+          if (!bestComp || score > bestComp.score) {
+            bestComp = {
+              line: cl.line,
+              chStart: anchorPos.start,
+              chEnd: anchorPos.end,
+              matchedText: anchorPos.matchedText,
+              score,
+            };
+          }
+        }
+        if (bestComp) {
+          registerAnchor(fig, {
+            line: bestComp.line,
+            chStart: bestComp.chStart,
+            chEnd: bestComp.chEnd,
+            matchedText: bestComp.matchedText,
+            isHeading: false,
+            isFallback: false,
+            tier: 3,
+          });
+          fig.matchTier = 3;
+          fig.primaryLine = bestComp.line;
+          continue;
+        }
+      }
+    }
+
     // Priority 4: 小节兜底（局部窗口内 bigram 重合度最高行，否则挂标题行）
     let bestFallback = null;
     for (const cl of bodyLines) {
