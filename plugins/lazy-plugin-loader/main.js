@@ -72,18 +72,23 @@ class LazyPluginLoader extends Plugin {
     });
     if (docWorksRibbon) this._proxyRibbonEls.push(docWorksRibbon);
 
-    const claudianRibbon = this.addRibbonIcon("bot", "Claudian（点击按需唤醒）", async () => {
-      const ok = await this.ensureLoaded("realclaudian");
-      if (ok) {
-        try { claudianRibbon?.remove?.(); } catch (_) {}
-        this.app.commands?.executeCommandById?.("realclaudian:open-view");
-      } else {
-        new Notice("Claudian 加载失败，请在设置 → 第三方插件中检查。");
+    const realclaudianEnabled = Boolean(
+      this.isPluginLoaded("realclaudian") || this.app.plugins?.enabledPlugins?.has?.("realclaudian")
+    );
+    if (!realclaudianEnabled) {
+      const claudianRibbon = this.addRibbonIcon("bot", "Claudian（点击按需唤醒）", async () => {
+        const ok = await this.ensureLoaded("realclaudian");
+        if (ok) {
+          try { claudianRibbon?.remove?.(); } catch (_) {}
+          this.app.commands?.executeCommandById?.("realclaudian:open-view");
+        } else {
+          new Notice("Claudian 加载失败，请在设置 → 第三方插件中检查。");
+        }
+      });
+      if (claudianRibbon) {
+        claudianRibbon.setAttribute("data-lpl-proxy", "realclaudian");
+        this._proxyRibbonEls.push(claudianRibbon);
       }
-    });
-    if (claudianRibbon) {
-      claudianRibbon.setAttribute("data-lpl-proxy", "realclaudian");
-      this._proxyRibbonEls.push(claudianRibbon);
     }
 
     // 4. Contextual leaf triggers
