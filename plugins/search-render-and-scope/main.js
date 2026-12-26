@@ -67,8 +67,6 @@ const EXPANDED_FOLDERS_KEY = "srs_expanded_folders_v1";
 const SEARCH_HISTORY_KEY = "srs_search_history_v1";
 const FLOAT_SEARCH_SPLIT_RATIO_KEY = "srs_fs_split_ratio_v1";
 const CMDK_SPLIT_RATIO_KEY = "srs_cmdk_split_ratio_v1";
-const FLOAT_SEARCH_MODAL_SIZE_KEY = "srs_fs_modal_size_v1";
-const CMDK_MODAL_SIZE_KEY = "srs_cmdk_modal_size_v1";
 const OPERATOR_SUGGEST_RE = /(?:^|\s)(?:tag|file|path|line|block|section|task|task-todo|task-done):[^\s]*$|(?:^|\s)\[[^\]]*$/i;
 const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/;
 const GGT_META_RE = /^\s*<!--\s*gogoga-table:[\s\S]*?-->\s*$/i;
@@ -522,15 +520,6 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.isSyncingSplitters = false;
     this.modalExpandedState = new WeakMap();
     this.scopedRootObservers = new Map();
-    this.windowResizeTimer = 0;
-    this.registerDomEvent(window, "resize", () => {
-      if (this.windowResizeTimer) window.clearTimeout(this.windowResizeTimer);
-      this.windowResizeTimer = window.setTimeout(() => {
-        this.windowResizeTimer = 0;
-        this.syncFloatSearchSplitters();
-        this.notifyAllPopupViewsResize();
-      }, 150);
-    });
 
     // Capture clicks and Enter jumps from Float Search / sidebar search
     // so we can recalibrate scroll position after gogoga-table async rendering
@@ -769,7 +758,7 @@ class SearchRenderAndScopePlugin extends Plugin {
             if (m.type === "childList") {
               for (const node of m.addedNodes) {
                 if (!(node instanceof HTMLElement)) continue;
-                if (node.classList.contains("srs-fs-splitter") || node.classList.contains("srs-resize-handle")) continue;
+                if (node.classList.contains("srs-fs-splitter")) continue;
                 if (node.closest(".srs-rendered, .srs-file-path")) continue;
                 if (node.matches(".float-search-modal-file-ctn, .float-search-modal-content, .float-search-cmdk-body, .float-search-cmdk-preview")) {
                   needSplitterSync = true;
@@ -782,7 +771,7 @@ class SearchRenderAndScopePlugin extends Plugin {
               }
               for (const node of m.removedNodes) {
                 if (!(node instanceof HTMLElement)) continue;
-                if (node.classList.contains("srs-fs-splitter") || node.classList.contains("srs-resize-handle")) continue;
+                if (node.classList.contains("srs-fs-splitter")) continue;
                 if (node.matches(".float-search-modal-file-ctn, .float-search-modal-content, .float-search-cmdk-body, .float-search-cmdk-preview")) {
                   needSplitterSync = true;
                 }
@@ -889,41 +878,6 @@ class SearchRenderAndScopePlugin extends Plugin {
     } catch (_) {}
   }
 
-  loadModalSize(key) {
-    try {
-      const raw = window.localStorage.getItem(key);
-      if (!raw) return { width: null, singleWidth: null, height: null };
-      const obj = JSON.parse(raw);
-      const clean = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
-      return {
-        width: clean(obj?.width),
-        singleWidth: clean(obj?.singleWidth),
-        height: clean(obj?.height),
-      };
-    } catch (_) {
-      return { width: null, singleWidth: null, height: null };
-    }
-  }
-
-  saveModalSize(key, patch) {
-    const prev = this.loadModalSize(key);
-    const next = { ...prev, ...patch };
-    for (const k of ["width", "singleWidth", "height"]) {
-      if (next[k] == null || !Number.isFinite(next[k]) || next[k] <= 0) {
-        delete next[k];
-      } else {
-        next[k] = Math.round(next[k]);
-      }
-    }
-    try {
-      if (Object.keys(next).length === 0) {
-        window.localStorage.removeItem(key);
-      } else {
-        window.localStorage.setItem(key, JSON.stringify(next));
-      }
-    } catch (_) {}
-  }
-
   applySplitRatio(contentEl, splitterEl, pct) {
     const clamped = Math.max(20, Math.min(80, Number(pct) || 50));
     contentEl.style.setProperty("--srs-fs-left-ratio", `${clamped.toFixed(2)}%`);
@@ -956,14 +910,6 @@ class SearchRenderAndScopePlugin extends Plugin {
     this.showFloatingBadge(`${left}% / ${right}%`, rect.left + 3, rect.top + 18);
   }
 
-  updateSizeBadge(modalEl, widthPx, heightPx, anchorEl) {
-    const label = `${Math.round(widthPx)} × ${Math.round(heightPx)}`;
-    const rect = (anchorEl || modalEl).getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = Math.min(window.innerHeight - 36, Math.max(20, rect.top + 16));
-    this.showFloatingBadge(label, x, y);
-  }
-
   hideSplitBadge() {
     if (this.splitBadgeEl) {
       this.splitBadgeEl.remove();
@@ -979,225 +925,6 @@ class SearchRenderAndScopePlugin extends Plugin {
       matches.forEach((m) => this.syncVirtualChildHeight(m));
       if (scroller) this.reconcileScrollAnchor(scroller, false);
     } catch (_) {}
-  }
-
-  notifyAllPopupViewsResize() {
-    try {
-      this.app.workspace.iterateAllLeaves?.((leaf) => {
-        const container = leaf?.containerEl;
-        if (container?.closest?.(".float-search-modal, .prompt.float-search-cmdk")) {
-          leaf.view?.onResize?.();
-          leaf.view?.editor?.cm?.requestMeasure?.();
-        }
-      });
-    } catch (_) {}
-    document.querySelectorAll(".float-search-modal-search-ctn").forEach((el) => {
-      this.refreshVisibleSearchVirtualHeights(el);
-    });
-  }
-
-  getModalSizeBounds(modalEl, bodyEl, config) {
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const hasPreview = config.isExpanded(modalEl);
-    const minW = Math.min(hasPreview ? config.minDualWidth : config.minSingleWidth, Math.max(320, vw - 24));
-    const maxW = Math.max(minW, vw - 24);
-    const modalRect = modalEl.getBoundingClientRect();
-    const chromeH = Math.max(0, (modalEl.offsetHeight || 0) - (bodyEl.offsetHeight || 0));
-    const topAllowance = config.isCenteredY ? 40 : Math.max(24, modalRect.top + 24);
-    const minH = Math.min(config.minBodyHeight, Math.max(180, vh - topAllowance - chromeH));
-    const maxH = Math.max(minH, vh - topAllowance - chromeH);
-    return { minW, maxW, minH, maxH, hasPreview, widthField: hasPreview ? "width" : "singleWidth" };
-  }
-
-  applyModalSize(modalEl, bodyEl, config, sizeOverride = null) {
-    const size = sizeOverride || this.loadModalSize(config.sizeKey);
-    const hasAnySaved = size.width != null || size.singleWidth != null || size.height != null;
-    if (!hasAnySaved) {
-      if (modalEl.classList.contains("srs-modal-custom-width")) {
-        modalEl.classList.remove("srs-modal-custom-width");
-        modalEl.style.removeProperty(config.widthVar);
-      }
-      if (modalEl.classList.contains("srs-modal-custom-height")) {
-        modalEl.classList.remove("srs-modal-custom-height");
-        bodyEl.style.removeProperty(config.heightVar);
-      }
-      return null;
-    }
-    const bounds = this.getModalSizeBounds(modalEl, bodyEl, config);
-    const targetW = size[bounds.widthField];
-    const targetH = size.height;
-    if (targetW != null) {
-      const clampedW = Math.max(bounds.minW, Math.min(bounds.maxW, targetW));
-      modalEl.style.setProperty(config.widthVar, `${Math.round(clampedW)}px`);
-      if (!modalEl.classList.contains("srs-modal-custom-width")) {
-        modalEl.classList.add("srs-modal-custom-width");
-      }
-    } else {
-      modalEl.style.removeProperty(config.widthVar);
-      if (modalEl.classList.contains("srs-modal-custom-width")) {
-        modalEl.classList.remove("srs-modal-custom-width");
-      }
-    }
-    if (targetH != null) {
-      const clampedH = Math.max(bounds.minH, Math.min(bounds.maxH, targetH));
-      bodyEl.style.setProperty(config.heightVar, `${Math.round(clampedH)}px`);
-      if (!modalEl.classList.contains("srs-modal-custom-height")) {
-        modalEl.classList.add("srs-modal-custom-height");
-      }
-    } else {
-      bodyEl.style.removeProperty(config.heightVar);
-      if (modalEl.classList.contains("srs-modal-custom-height")) {
-        modalEl.classList.remove("srs-modal-custom-height");
-      }
-    }
-    return bounds;
-  }
-
-  syncModalResizeHandles(modalEl, bodyEl, config) {
-    if (document.body.classList.contains("is-phone")) return;
-    if (!modalEl.classList.contains(config.modalCls)) {
-      modalEl.classList.add(config.modalCls);
-    }
-    this.applyModalSize(modalEl, bodyEl, config);
-    for (const dir of config.dirs) {
-      let handle = modalEl.querySelector(`:scope > .srs-resize-handle.srs-resize-${dir}`);
-      if (!handle) {
-        handle = document.createElement("div");
-        handle.className = `srs-resize-handle srs-resize-${dir}`;
-        handle.dataset.srsResizeDir = dir;
-        const tip =
-          dir === "e" || dir === "w"
-            ? "拖拽调整弹窗宽度（双击恢复默认）"
-            : dir === "n" || dir === "s"
-              ? "拖拽调整弹窗高度（双击恢复默认）"
-              : "拖拽同时调整弹窗宽高（双击恢复默认）";
-        handle.setAttribute("title", tip);
-        modalEl.appendChild(handle);
-        this.bindModalResizeHandleEvents(modalEl, bodyEl, handle, dir, config);
-      }
-    }
-  }
-
-  bindModalResizeHandleEvents(modalEl, bodyEl, handle, dir, config) {
-    handle.addEventListener("mousemove", (ev) => ev.stopPropagation());
-    handle.addEventListener("mousedown", (ev) => ev.stopPropagation());
-    handle.addEventListener("dblclick", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const bounds = this.getModalSizeBounds(modalEl, bodyEl, config);
-      const patch = {};
-      if (dir.includes("e") || dir.includes("w")) patch[bounds.widthField] = null;
-      if (dir.includes("n") || dir.includes("s")) patch.height = null;
-      this.saveModalSize(config.sizeKey, patch);
-      this.applyModalSize(modalEl, bodyEl, config);
-      this.notifyAllPopupViewsResize();
-      const mr = modalEl.getBoundingClientRect();
-      this.updateSizeBadge(modalEl, mr.width, mr.height, handle);
-      window.setTimeout(() => {
-        if (!this.activeSplitDragCleanup) this.hideSplitBadge();
-      }, 650);
-    });
-    handle.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 && ev.pointerType === "mouse") return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (this.activeSplitDragCleanup) this.activeSplitDragCleanup();
-      const pointerId = ev.pointerId;
-      const startX = ev.clientX;
-      const startY = ev.clientY;
-      const startModalRect = modalEl.getBoundingClientRect();
-      const startBodyRect = bodyEl.getBoundingClientRect();
-      const startW = startModalRect.width;
-      const startH = startBodyRect.height;
-      const bounds = this.getModalSizeBounds(modalEl, bodyEl, config);
-      const canW = dir.includes("e") || dir.includes("w");
-      const canH = dir.includes("n") || dir.includes("s");
-      const signX = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0;
-      const signY = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
-      let latestW = startW;
-      let latestH = startH;
-      let rafId = 0;
-      let lastEvX = startX;
-      let lastEvY = startY;
-
-      handle.classList.add("is-dragging");
-      modalEl.classList.add("srs-fs-resizing-target");
-      document.body.classList.add("srs-fs-resizing");
-      try {
-        handle.setPointerCapture(pointerId);
-      } catch (_) {}
-
-      const applyFrame = () => {
-        rafId = 0;
-        const dx = (lastEvX - startX) * signX;
-        const dy = (lastEvY - startY) * signY;
-        const patch = {};
-        if (canW) {
-          latestW = Math.max(bounds.minW, Math.min(bounds.maxW, startW + dx * 2));
-          modalEl.style.setProperty(config.widthVar, `${Math.round(latestW)}px`);
-          modalEl.classList.add("srs-modal-custom-width");
-          patch[bounds.widthField] = latestW;
-        }
-        if (canH) {
-          const factorY = config.isCenteredY ? 2 : 1;
-          latestH = Math.max(bounds.minH, Math.min(bounds.maxH, startH + dy * factorY));
-          bodyEl.style.setProperty(config.heightVar, `${Math.round(latestH)}px`);
-          modalEl.classList.add("srs-modal-custom-height");
-          patch.height = latestH;
-        }
-        const liveRect = modalEl.getBoundingClientRect();
-        this.updateSizeBadge(modalEl, liveRect.width, liveRect.height, modalEl);
-      };
-
-      const onMove = (moveEv) => {
-        if (moveEv.pointerId !== pointerId) return;
-        moveEv.preventDefault();
-        lastEvX = moveEv.clientX;
-        lastEvY = moveEv.clientY;
-        if (!rafId) rafId = window.requestAnimationFrame(applyFrame);
-      };
-
-      const finish = (endEv) => {
-        if (endEv && endEv.pointerId !== pointerId) return;
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-          applyFrame();
-        }
-        cleanup();
-        const patch = {};
-        if (canW) patch[bounds.widthField] = latestW;
-        if (canH) patch.height = latestH;
-        this.saveModalSize(config.sizeKey, patch);
-        this.notifyAllPopupViewsResize();
-      };
-
-      const cleanup = () => {
-        window.removeEventListener("pointermove", onMove, true);
-        window.removeEventListener("pointerup", finish, true);
-        window.removeEventListener("pointercancel", finish, true);
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-        try {
-          if (handle.hasPointerCapture?.(pointerId)) {
-            handle.releasePointerCapture(pointerId);
-          }
-        } catch (_) {}
-        handle.classList.remove("is-dragging");
-        modalEl.classList.remove("srs-fs-resizing-target");
-        document.body.classList.remove("srs-fs-resizing");
-        this.hideSplitBadge();
-        this.activeSplitDragCleanup = null;
-      };
-
-      this.activeSplitDragCleanup = cleanup;
-      window.addEventListener("pointermove", onMove, true);
-      window.addEventListener("pointerup", finish, true);
-      window.addEventListener("pointercancel", finish, true);
-    });
   }
 
   syncSplitterForPair(contentEl, leftEl, rightEl, isExpanded, opts) {
@@ -1243,24 +970,10 @@ class SearchRenderAndScopePlugin extends Plugin {
     if (document.body.classList.contains("is-phone") || this.isSyncingSplitters) return;
     this.isSyncingSplitters = true;
     try {
-      const fsConfig = {
-        modalCls: "srs-fs-resizable",
-        sizeKey: FLOAT_SEARCH_MODAL_SIZE_KEY,
-        widthVar: "--srs-fs-modal-width",
-        heightVar: "--srs-fs-content-height",
-        isCenteredY: true,
-        isExpanded: (m) => m.classList.contains("float-search-width"),
-        minSingleWidth: 420,
-        minDualWidth: 560,
-        minBodyHeight: 320,
-        dirs: ["n", "s", "e", "w", "nw", "sw", "se"],
-      };
       const fsModals = document.querySelectorAll(".float-search-modal");
       for (const modalEl of fsModals) {
-        if (modalEl.classList.contains("srs-fs-resizing-target")) continue;
         const contentEl = modalEl.querySelector(":scope > .float-search-modal-content");
         if (!contentEl) continue;
-        this.syncModalResizeHandles(modalEl, contentEl, fsConfig);
         const searchCtn = contentEl.querySelector(":scope > .float-search-modal-search-ctn");
         const fileCtn = contentEl.querySelector(":scope > .float-search-modal-file-ctn");
         this.syncSplitterForPair(contentEl, searchCtn, fileCtn, Boolean(searchCtn && fileCtn), {
@@ -1268,28 +981,14 @@ class SearchRenderAndScopePlugin extends Plugin {
           defaultRatio: 50,
           minPanePx: 220,
           extraCls: "",
-          onFinish: () => this.notifyAllPopupViewsResize(),
+          onFinish: () => this.refreshVisibleSearchVirtualHeights(searchCtn),
         });
       }
 
-      const cmdkConfig = {
-        modalCls: "srs-cmdk-resizable",
-        sizeKey: CMDK_MODAL_SIZE_KEY,
-        widthVar: "--srs-cmdk-modal-width",
-        heightVar: "--srs-cmdk-body-height",
-        isCenteredY: false,
-        isExpanded: (m) => m.classList.contains("float-search-cmdk-expanded"),
-        minSingleWidth: 400,
-        minDualWidth: 520,
-        minBodyHeight: 240,
-        dirs: ["e", "w", "s", "se", "sw"],
-      };
       const cmdkModals = document.querySelectorAll(".prompt.float-search-cmdk");
       for (const modalEl of cmdkModals) {
-        if (modalEl.classList.contains("srs-fs-resizing-target")) continue;
         const bodyEl = modalEl.querySelector(":scope > .float-search-cmdk-body");
         if (!bodyEl) continue;
-        this.syncModalResizeHandles(modalEl, bodyEl, cmdkConfig);
         const resultsEl = bodyEl.querySelector(":scope > .prompt-results");
         const previewEl = bodyEl.querySelector(":scope > .float-search-cmdk-preview");
         const expanded = modalEl.classList.contains("float-search-cmdk-expanded");
@@ -1298,7 +997,7 @@ class SearchRenderAndScopePlugin extends Plugin {
           defaultRatio: 40,
           minPanePx: 180,
           extraCls: "srs-cmdk-splitter",
-          onFinish: () => this.notifyAllPopupViewsResize(),
+          onFinish: () => {},
         });
       }
     } finally {
@@ -1410,10 +1109,6 @@ class SearchRenderAndScopePlugin extends Plugin {
 
   cleanupFloatSearchSplitters() {
     this.hideSplitBadge();
-    if (this.windowResizeTimer) {
-      window.clearTimeout(this.windowResizeTimer);
-      this.windowResizeTimer = 0;
-    }
     if (this.scopedRootObservers) {
       for (const entry of this.scopedRootObservers.values()) {
         entry.obs?.disconnect?.();

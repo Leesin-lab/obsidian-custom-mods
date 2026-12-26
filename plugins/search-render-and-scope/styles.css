@@ -926,39 +926,7 @@
 	word-break: break-word;
 }
 
-/* Draggable vertical split divider & outer resize handles for Float Search & CMDK */
-.float-search-modal.srs-fs-resizable,
-.prompt.float-search-cmdk.srs-cmdk-resizable {
-	position: relative;
-	box-sizing: border-box;
-}
-
-.float-search-modal.srs-modal-custom-width {
-	width: var(--srs-fs-modal-width) !important;
-	max-width: calc(100vw - 24px) !important;
-}
-
-.float-search-modal.srs-modal-custom-height .float-search-modal-content {
-	height: var(--srs-fs-content-height) !important;
-	max-height: calc(100vh - 48px) !important;
-}
-
-.prompt.float-search-cmdk.srs-modal-custom-width {
-	width: var(--srs-cmdk-modal-width) !important;
-	max-width: calc(100vw - 24px) !important;
-}
-
-.prompt.float-search-cmdk.srs-modal-custom-height .float-search-cmdk-body {
-	height: var(--srs-cmdk-body-height) !important;
-	max-height: calc(100vh - 80px) !important;
-}
-
-.srs-fs-resizing-target,
-body.srs-fs-resizing .float-search-modal,
-body.srs-fs-resizing .prompt.float-search-cmdk {
-	transition: none !important;
-}
-
+/* Draggable vertical split divider for Float Search & CMDK */
 .float-search-modal-content.srs-has-splitter > .float-search-modal-search-ctn {
 	flex: 0 0 var(--srs-fs-left-ratio, 50%) !important;
 	width: var(--srs-fs-left-ratio, 50%) !important;
@@ -1048,131 +1016,6 @@ body.srs-fs-resizing .prompt.float-search-cmdk {
 	white-space: nowrap;
 }
 
-/* Outer edge & corner resize handles */
-.srs-resize-handle {
-	position: absolute;
-	z-index: 35;
-	touch-action: none;
-	user-select: none;
-	transition: background-color 120ms ease;
-}
-
-.srs-resize-e {
-	top: 34px;
-	right: 0;
-	bottom: 14px;
-	width: 7px;
-	cursor: ew-resize;
-}
-
-.srs-resize-w {
-	top: 14px;
-	left: 0;
-	bottom: 14px;
-	width: 7px;
-	cursor: ew-resize;
-}
-
-.srs-resize-s {
-	left: 14px;
-	right: 14px;
-	bottom: 0;
-	height: 7px;
-	cursor: ns-resize;
-}
-
-.srs-resize-n {
-	top: 0;
-	left: 14px;
-	right: 36px;
-	height: 7px;
-	cursor: ns-resize;
-}
-
-.srs-resize-nw {
-	top: 0;
-	left: 0;
-	width: 14px;
-	height: 14px;
-	cursor: nwse-resize;
-	z-index: 36;
-}
-
-.srs-resize-sw {
-	bottom: 0;
-	left: 0;
-	width: 14px;
-	height: 14px;
-	cursor: nesw-resize;
-	z-index: 36;
-}
-
-.srs-resize-se {
-	bottom: 0;
-	right: 0;
-	width: 16px;
-	height: 16px;
-	cursor: nwse-resize;
-	z-index: 36;
-}
-
-.srs-resize-se::after {
-	content: "";
-	position: absolute;
-	right: 3px;
-	bottom: 3px;
-	width: 8px;
-	height: 8px;
-	background: linear-gradient(
-		135deg,
-		transparent 30%,
-		var(--text-faint) 30%,
-		var(--text-faint) 42%,
-		transparent 42%,
-		transparent 62%,
-		var(--text-faint) 62%,
-		var(--text-faint) 74%,
-		transparent 74%
-	);
-	opacity: 0.6;
-	pointer-events: none;
-	transition: opacity 120ms ease, filter 120ms ease;
-}
-
-.srs-resize-se:hover::after,
-.srs-resize-se.is-dragging::after {
-	opacity: 1;
-	background: linear-gradient(
-		135deg,
-		transparent 30%,
-		var(--interactive-accent) 30%,
-		var(--interactive-accent) 42%,
-		transparent 42%,
-		transparent 62%,
-		var(--interactive-accent) 62%,
-		var(--interactive-accent) 74%,
-		transparent 74%
-	);
-}
-
-.srs-resize-e:hover,
-.srs-resize-w:hover,
-.srs-resize-e.is-dragging,
-.srs-resize-w.is-dragging {
-	background: color-mix(in srgb, var(--interactive-accent) 28%, transparent);
-}
-
-.srs-resize-n:hover,
-.srs-resize-s:hover,
-.srs-resize-n.is-dragging,
-.srs-resize-s.is-dragging {
-	background: color-mix(in srgb, var(--interactive-accent) 28%, transparent);
-}
-
-.prompt.float-search-cmdk > .srs-resize-e {
-	top: 14px;
-}
-
 .srs-fs-splitter {
 	position: relative;
 	flex: 0 0 10px;
@@ -1246,19 +1089,8 @@ body.srs-fs-resizing .prompt.float-search-cmdk {
 
 body.srs-fs-resizing,
 body.srs-fs-resizing * {
+	cursor: col-resize !important;
 	user-select: none !important;
-}
-
-.is-phone .float-search-modal.srs-modal-custom-width,
-.is-phone .prompt.float-search-cmdk.srs-modal-custom-width {
-	width: auto !important;
-	max-width: 100% !important;
-}
-
-.is-phone .float-search-modal.srs-modal-custom-height .float-search-modal-content,
-.is-phone .prompt.float-search-cmdk.srs-modal-custom-height .float-search-cmdk-body {
-	height: auto !important;
-	max-height: none !important;
 }
 
 .is-phone .float-search-modal-content.srs-has-splitter > .float-search-modal-search-ctn,
@@ -1269,7 +1101,6 @@ body.srs-fs-resizing * {
 	max-width: none;
 }
 
-.is-phone .srs-fs-splitter,
-.is-phone .srs-resize-handle {
+.is-phone .srs-fs-splitter {
 	display: none !important;
 }
