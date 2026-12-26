@@ -30,5 +30,6 @@
   "lawlist",
   "custom-font-loader",
   "office-list-indent",
-  "figure-sidecar"
+  "figure-sidecar",
+  "pdf-plus"
 ]

@@ -4373,28 +4373,54 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   injectNativePdfAskToolbarButton(rootEl) {
-    const toolbar = rootEl.querySelector('.pdf-toolbar');
-    if (!toolbar || toolbar.querySelector('.mirb-pdf-ask-toolbar-btn')) return;
+    // Strictly target the main PDF toolbar, never .pdf-findbar search bar!
+    const toolbar = rootEl.querySelector('.pdf-toolbar:not(.pdf-findbar)');
+    if (toolbar && !toolbar.querySelector('.mirb-pdf-ask-toolbar-btn')) {
+      const host = toolbar.querySelector('.pdf-toolbar-right') || toolbar;
+      const sep = document.createElement('div');
+      sep.className = 'pdf-toolbar-divider mirb-pdf-injected';
+      host.appendChild(sep);
 
-    const host = toolbar.querySelector('.pdf-toolbar-right') || toolbar;
-    const sep = document.createElement('div');
-    sep.className = 'pdf-toolbar-divider mirb-pdf-injected';
-    host.appendChild(sep);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'clickable-icon mirb-pdf-ask-toolbar-btn mirb-native-pdf-toolbar-btn mirb-pdf-injected';
+      btn.setAttribute('aria-label', '框选区域 Ask Gemini');
+      btn.setAttribute('title', '框选 PDF 区域发给 Ask Gemini / OmniChat（省去截图拖拽）');
+      obsidian.setIcon(btn, 'sparkles');
+      btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      btn.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.togglePdfRegionAskMode(rootEl);
+      });
+      host.appendChild(btn);
+    }
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'clickable-icon mirb-pdf-ask-toolbar-btn mirb-native-pdf-toolbar-btn mirb-pdf-injected';
-    btn.setAttribute('aria-label', '框选区域 Ask Gemini');
-    btn.setAttribute('title', '框选 PDF 区域发给 Ask Gemini / OmniChat（省去截图拖拽）');
-    obsidian.setIcon(btn, 'sparkles');
-    btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-    btn.addEventListener('mousedown', (ev) => ev.stopPropagation());
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      this.togglePdfRegionAskMode(rootEl);
-    });
-    host.appendChild(btn);
+    // Also mount a crisp, always-discoverable floating pill at bottom-right of .pdf-container
+    const stage = rootEl.querySelector('.pdf-container') || rootEl.querySelector('.view-content');
+    if (stage && !stage.querySelector('.mirb-pdf-ask-fab')) {
+      const fab = document.createElement('button');
+      fab.type = 'button';
+      fab.className = 'mirb-pdf-ask-fab mirb-pdf-injected';
+      fab.setAttribute('aria-label', '框选 PDF 区域问 AI');
+      fab.setAttribute('title', '点击进入框选模式，拖选题目/图表直发 OmniChat / Chrome Gemini（Esc 退出）');
+      const ic = document.createElement('span');
+      ic.className = 'mirb-pdf-ask-fab-icon';
+      obsidian.setIcon(ic, 'sparkles');
+      fab.appendChild(ic);
+      const lb = document.createElement('span');
+      lb.textContent = '框选问 AI';
+      fab.appendChild(lb);
+      fab.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      fab.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      fab.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.togglePdfRegionAskMode(rootEl);
+      });
+      stage.appendChild(fab);
+    }
   }
 
   ensureNativePdfSelectionPill() {
@@ -4688,7 +4714,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const sel = this.getPdfSelectors(kind);
     const stageEl = rootEl.querySelector(sel.stage) || rootEl;
     rootEl.classList.add('mirb-pdf-ask-mode');
-    rootEl.querySelectorAll('.mirb-pdf-ask-toolbar-btn').forEach((b) => b.classList.add('is-active'));
+    rootEl.querySelectorAll('.mirb-pdf-ask-toolbar-btn, .mirb-pdf-ask-fab').forEach((b) => b.classList.add('is-active'));
 
     const overlayEl = document.createElement('div');
     overlayEl.className = 'mirb-pdf-ask-overlay';
@@ -4932,7 +4958,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     try { ctx.menuEl.remove(); } catch (_e) {}
     if (ctx.rootEl) {
       ctx.rootEl.classList.remove('mirb-pdf-ask-mode');
-      ctx.rootEl.querySelectorAll('.mirb-pdf-ask-toolbar-btn').forEach((b) => b.classList.remove('is-active'));
+      ctx.rootEl.querySelectorAll('.mirb-pdf-ask-toolbar-btn, .mirb-pdf-ask-fab').forEach((b) => b.classList.remove('is-active'));
     }
   }
 
