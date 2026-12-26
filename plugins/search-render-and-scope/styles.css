@@ -1005,7 +1005,6 @@ body.srs-fs-resizing .prompt.float-search-cmdk {
 .float-search-cmdk-preview .markdown-source-view.mod-cm6 .cm-sizer,
 .float-search-cmdk-preview .markdown-preview-sizer {
 	max-width: 100% !important;
-	width: 100% !important;
 	margin-left: 0 !important;
 	margin-right: 0 !important;
 }

@@ -16,6 +16,9 @@
   "hideBlankAbove": true,
   "strictStyle": true,
   "headBold": true,
+  "stickyHeader": true,
+  "freezeFirstCol": false,
+  "showHiddenColMarks": true,
   "addTop": true,
   "addBottom": true,
   "addLeft": true,
@@ -27,7 +30,7 @@
   "optionPresets": [],
   "secretLock": 15,
   "secretKeychain": "",
-  "lastSeenVersion": "0.61.1",
+  "lastSeenVersion": "0.64.3",
   "colorMemory": {
     "last": {
       "bg": "#d6336c99",
