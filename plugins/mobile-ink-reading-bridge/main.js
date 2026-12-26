@@ -1060,6 +1060,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.overlayAttrObserver = null;
     this.observedOverlays = new WeakSet();
     this.getInkSystemUiSelector = null;
+    /* PDF Reading Position + OCR Selection Repair + Region Ask Gemini */
+    this.settings = { pdfPositions: {} };
+    this.saveDataTimer = null;
+    this.pdfRootStates = new WeakMap();
+    this.activePdfRoots = new Set();
+    this.pdfSyncTimer = null;
+    this.activePdfAsk = null;
+    this.beforeUnloadHandler = null;
   }
 
   installHoverEditorPopoverGuard() {
@@ -1375,6 +1383,15 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   async onload() {
+    try {
+      const loaded = await this.loadData();
+      this.settings = Object.assign({ pdfPositions: {} }, loaded && typeof loaded === 'object' ? loaded : {});
+      if (!this.settings.pdfPositions || typeof this.settings.pdfPositions !== 'object') {
+        this.settings.pdfPositions = {};
+      }
+    } catch (_e) {
+      this.settings = { pdfPositions: {} };
+    }
     this.installHoverEditorPopoverGuard();
     this.installMobileInkSystemUiOptimizer();
     const hideStyleTagsExt = buildLivePreviewHideStyleTagsExtension();
@@ -1384,6 +1401,13 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.createToolbar();
     this.installGlobalListeners();
     this.installWorkspaceObserver();
+
+    this.beforeUnloadHandler = () => {
+      try {
+        this.flushAllPdfPositions(true);
+      } catch (_e) {}
+    };
+    window.addEventListener('beforeunload', this.beforeUnloadHandler);
 
     // Run after gogoga-table readingProcessor (default sortOrder 0)
     this.registerMarkdownPostProcessor((el, ctx) => {
@@ -1405,10 +1429,12 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', () => {
+        this.flushAllPdfPositions(false);
         this.installMobileInkSystemUiOptimizer();
         this.hideToolbar();
         this.dismissLiveToolbar(true);
         this.scheduleRefreshAllViews(40);
+        this.scheduleSyncPdfViews(80);
       })
     );
     this.registerEvent(
@@ -1416,15 +1442,18 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         this.hideToolbar();
         this.dismissLiveToolbar(true);
         this.scheduleRefreshAllViews(60);
+        this.scheduleSyncPdfViews(120);
         window.setTimeout(() => this.scheduleRefreshAllViews(40), 240);
       })
     );
     this.registerEvent(
       this.app.workspace.on('file-open', () => {
+        this.flushAllPdfPositions(false);
         this.installMobileInkSystemUiOptimizer();
         this.hideToolbar();
         this.dismissLiveToolbar(true);
         this.scheduleRefreshAllViews(80);
+        this.scheduleSyncPdfViews(150);
       })
     );
     this.registerEvent(
@@ -1453,12 +1482,30 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       },
     });
 
+    this.addCommand({
+      id: 'pdf-region-ask-gemini',
+      name: '框选 PDF 区域发给 Ask Gemini / OmniChat',
+      checkCallback: (checking) => {
+        const rootEl = this.getActivePdfInkRoot();
+        if (!rootEl) return false;
+        if (!checking) {
+          this.togglePdfRegionAskMode(rootEl);
+        }
+        return true;
+      },
+    });
+
     this.app.workspace.onLayoutReady(() => {
       this.installMobileInkSystemUiOptimizer();
       this.ensureMobileInkHook();
       this.syncAllLiveAnnotationToolbars();
       this.scheduleRefreshAllViews(120);
-      window.setTimeout(() => this.scheduleRefreshAllViews(60), 600);
+      this.scheduleSyncPdfViews(150);
+      window.setTimeout(() => {
+        this.scheduleRefreshAllViews(60);
+        this.scheduleSyncPdfViews(100);
+      }, 650);
+      window.setTimeout(() => this.scheduleSyncPdfViews(100), 1500);
     });
   }
 
@@ -1466,6 +1513,17 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
     if (this.tableRefreshTimer !== null) window.clearTimeout(this.tableRefreshTimer);
     if (this.selectionTimer !== null) window.clearTimeout(this.selectionTimer);
+    if (this.pdfSyncTimer !== null) window.clearTimeout(this.pdfSyncTimer);
+    if (this.saveDataTimer !== null) {
+      window.clearTimeout(this.saveDataTimer);
+      this.saveDataTimer = null;
+    }
+    if (this.beforeUnloadHandler) {
+      window.removeEventListener('beforeunload', this.beforeUnloadHandler);
+      this.beforeUnloadHandler = null;
+    }
+    this.flushAllPdfPositions(true);
+    this.cleanupAllPdfInkEnhancements();
     if (this.workspaceObserver) {
       this.workspaceObserver.disconnect();
       this.workspaceObserver = null;
@@ -1548,9 +1606,20 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.workspaceObserver = new MutationObserver((mutations) => {
       if (this.isMutatingDom) return;
       let shouldRefreshTables = false;
+      let shouldSyncPdf = false;
       for (const m of mutations) {
         for (const node of m.addedNodes) {
           if (!(node instanceof HTMLElement)) continue;
+          if (
+            node.classList.contains('mobile-ink-root') ||
+            node.classList.contains('mobile-ink-pdf-page-background') ||
+            node.classList.contains('mobile-ink-toolbar-dock') ||
+            node.classList.contains('mobile-ink-capture-menu') ||
+            node.classList.contains('mobile-ink-pdf-text-menu') ||
+            node.querySelector?.('.mobile-ink-root, .mobile-ink-pdf-page-background, .mobile-ink-toolbar-dock, .mobile-ink-capture-menu, .mobile-ink-pdf-text-menu')
+          ) {
+            shouldSyncPdf = true;
+          }
           if (node.classList.contains('ggt-format-bar')) {
             this.enhanceGogogaFormatBar(node);
             continue;
@@ -1582,6 +1651,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
       if (shouldRefreshTables) {
         this.scheduleTableRefresh(120);
+      }
+      if (shouldSyncPdf) {
+        this.scheduleSyncPdfViews(90);
       }
     });
     this.workspaceObserver.observe(root, { childList: true, subtree: true });
@@ -3598,6 +3670,1179 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       captured.beforeCtx,
       captured.afterCtx
     );
+  }
+
+  /* =========================================================================
+   * PDF Annotation Pro Enhancements:
+   *   1. Reliable PDF reading position persistence & restore
+   *   2. OCR / text-layer selection repair (browse & select modes)
+   *   3. Region marquee capture & direct Ask Gemini (OmniChat / Chrome)
+   * ========================================================================= */
+
+  scheduleSaveSettings(delay = 350) {
+    if (this.saveDataTimer !== null) window.clearTimeout(this.saveDataTimer);
+    this.saveDataTimer = window.setTimeout(() => {
+      this.saveDataTimer = null;
+      void this.saveData(this.settings);
+    }, delay);
+  }
+
+  scheduleSyncPdfViews(delay = 100) {
+    if (this.pdfSyncTimer !== null) window.clearTimeout(this.pdfSyncTimer);
+    this.pdfSyncTimer = window.setTimeout(() => {
+      this.pdfSyncTimer = null;
+      this.syncAllPdfInkViews();
+    }, delay);
+  }
+
+  findInkLeafForRoot(rootEl) {
+    if (!(rootEl instanceof HTMLElement)) return null;
+    let found = null;
+    try {
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        if (found) return;
+        const container = leaf?.view?.containerEl;
+        if (container && container.contains(rootEl)) {
+          found = leaf;
+        }
+      });
+    } catch (_e) {}
+    return found;
+  }
+
+  isPdfInkRoot(rootEl) {
+    if (!(rootEl instanceof HTMLElement)) return false;
+    const leaf = this.findInkLeafForRoot(rootEl);
+    const filePath = leaf?.view?.file?.path || leaf?.getViewState?.()?.state?.file || leaf?.view?.annotation?.sourcePath || '';
+    if (typeof filePath === 'string' && /\.pdf$/i.test(filePath.trim())) return true;
+    return Boolean(
+      rootEl.querySelector('.mobile-ink-pdf-page-background, .mobile-ink-pdf-background, .mobile-ink-pdf-page-nav')
+    );
+  }
+
+  getPdfInfoForRoot(rootEl) {
+    const leaf = this.findInkLeafForRoot(rootEl);
+    const view = leaf?.view || null;
+    const sourcePath = String(
+      view?.file?.path ||
+      leaf?.getViewState?.()?.state?.file ||
+      view?.annotation?.sourcePath ||
+      ''
+    ).trim();
+    const basename = sourcePath
+      ? sourcePath.split('/').pop().replace(/\.pdf$/i, '')
+      : (view?.getDisplayText?.() || 'PDF').replace(/^Ink:\s*/i, '').replace(/\.pdf$/i, '');
+    return { leaf, view, sourcePath, basename };
+  }
+
+  getActivePdfInkRoot() {
+    const activeLeaf = this.app.workspace.activeLeaf || this.app.workspace.getMostRecentLeaf?.();
+    const activeRoot = activeLeaf?.view?.containerEl?.querySelector?.('.mobile-ink-root');
+    if (activeRoot && this.isPdfInkRoot(activeRoot)) return activeRoot;
+    for (const r of this.activePdfRoots) {
+      if (r && r.isConnected && r.offsetParent !== null && this.isPdfInkRoot(r)) return r;
+    }
+    return null;
+  }
+
+  syncAllPdfInkViews() {
+    // Clean up detached roots
+    for (const rootEl of Array.from(this.activePdfRoots)) {
+      if (!rootEl || !rootEl.isConnected) {
+        this.detachPdfRoot(rootEl);
+      }
+    }
+
+    const roots = Array.from(document.querySelectorAll('.mobile-ink-root'));
+    for (const rootEl of roots) {
+      if (!(rootEl instanceof HTMLElement)) continue;
+      if (!this.isPdfInkRoot(rootEl)) continue;
+
+      if (!this.pdfRootStates.has(rootEl)) {
+        this.attachPdfRoot(rootEl);
+      } else {
+        const st = this.pdfRootStates.get(rootEl);
+        const { sourcePath } = this.getPdfInfoForRoot(rootEl);
+        if (sourcePath && sourcePath !== st.sourcePath) {
+          this.savePdfPositionForState(st, false);
+          st.sourcePath = sourcePath;
+          st.userInteracted = false;
+          this.beginPdfPositionRestore(st);
+        }
+        const scrollEl = rootEl.querySelector('.mobile-ink-scroll');
+        if (scrollEl && scrollEl !== st.scrollEl) {
+          this.bindPdfScrollElement(st, scrollEl);
+        }
+      }
+
+      this.injectPdfAskToolbarButton(rootEl);
+      this.enhanceNativePdfCaptureMenu(rootEl);
+      this.enhanceNativePdfTextMenu(rootEl);
+    }
+
+    // Also catch menus mounted directly under document.body
+    document.querySelectorAll('.mobile-ink-capture-menu').forEach((menu) => this.enhanceCaptureMenuElement(menu));
+    document.querySelectorAll('.mobile-ink-pdf-text-menu').forEach((menu) => this.enhanceTextMenuElement(menu));
+  }
+
+  attachPdfRoot(rootEl) {
+    const { sourcePath, view } = this.getPdfInfoForRoot(rootEl);
+    const state = {
+      rootEl,
+      scrollEl: null,
+      sourcePath,
+      view,
+      restoring: false,
+      userInteracted: false,
+      restoreTimer: null,
+      saveTimer: null,
+      resizeObs: null,
+      lastSavedTop: -1,
+      cleanupFns: [],
+      scrollCleanupFns: [],
+      lastTextSelection: '',
+    };
+
+    // OCR / text layer selection repair: stop Mobile Ink root handlers from canceling native selection
+    const onSelectStart = (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target || !target.closest('.mobile-ink-pdf-text-layer')) return;
+      if (this.isPdfInkDrawingOrOverlayMode(rootEl)) return;
+      ev.stopPropagation();
+    };
+    const onDragStart = (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target || !target.closest('.mobile-ink-pdf-text-layer')) return;
+      if (target.closest('.mobile-ink-pdf-link')) return;
+      ev.preventDefault();
+    };
+    const onPointerDown = (ev) => {
+      if (ev.button !== 0 || ev.pointerType !== 'mouse') return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      if (!target.closest('.mobile-ink-pdf-text-layer')) return;
+      if (target.closest('.mobile-ink-pdf-link, .mobile-ink-pdf-text-selection-handle, .mobile-ink-pdf-text-note-marker, .mobile-ink-toolbar, .mobile-ink-selection-menu')) return;
+      if (this.isPdfInkDrawingOrOverlayMode(rootEl)) return;
+      // Only let native browser selection work in browse / select modes
+      if (rootEl.classList.contains('mobile-ink-browse-mode') || rootEl.classList.contains('mobile-ink-select-mode')) {
+        ev.stopPropagation();
+      }
+    };
+    const onUserInteract = () => {
+      if (!state.userInteracted) {
+        state.userInteracted = true;
+      }
+      if (state.restoring) {
+        this.cancelPdfRestore(state);
+      }
+    };
+    const onMouseUpTrackSel = () => {
+      try {
+        const sel = window.getSelection();
+        const txt = sel ? String(sel.toString() || '').trim() : '';
+        if (txt && sel.anchorNode && rootEl.contains(sel.anchorNode)) {
+          state.lastTextSelection = txt;
+        }
+      } catch (_e) {}
+    };
+
+    rootEl.addEventListener('selectstart', onSelectStart, true);
+    rootEl.addEventListener('dragstart', onDragStart, true);
+    rootEl.addEventListener('pointerdown', onPointerDown, true);
+    rootEl.addEventListener('wheel', onUserInteract, { capture: true, passive: true });
+    rootEl.addEventListener('touchstart', onUserInteract, { capture: true, passive: true });
+    rootEl.addEventListener('keydown', onUserInteract, { capture: true });
+    rootEl.addEventListener('mouseup', onMouseUpTrackSel, { capture: true });
+
+    state.cleanupFns.push(() => {
+      rootEl.removeEventListener('selectstart', onSelectStart, true);
+      rootEl.removeEventListener('dragstart', onDragStart, true);
+      rootEl.removeEventListener('pointerdown', onPointerDown, true);
+      rootEl.removeEventListener('wheel', onUserInteract, true);
+      rootEl.removeEventListener('touchstart', onUserInteract, true);
+      rootEl.removeEventListener('keydown', onUserInteract, true);
+      rootEl.removeEventListener('mouseup', onMouseUpTrackSel, true);
+    });
+
+    this.pdfRootStates.set(rootEl, state);
+    this.activePdfRoots.add(rootEl);
+
+    const scrollEl = rootEl.querySelector('.mobile-ink-scroll');
+    if (scrollEl) {
+      this.bindPdfScrollElement(state, scrollEl);
+    }
+
+    this.beginPdfPositionRestore(state);
+  }
+
+  isPdfInkDrawingOrOverlayMode(rootEl) {
+    if (!rootEl) return true;
+    const cl = rootEl.classList;
+    return (
+      cl.contains('mobile-ink-pen-mode') ||
+      cl.contains('mobile-ink-eraser-mode') ||
+      cl.contains('mobile-ink-highlighter-mode') ||
+      cl.contains('mobile-ink-capture-mode') ||
+      cl.contains('mobile-ink-stroke-select-mode') ||
+      cl.contains('mobile-ink-cloze-select-mode') ||
+      cl.contains('mirb-pdf-ask-mode')
+    );
+  }
+
+  bindPdfScrollElement(state, scrollEl) {
+    for (const fn of state.scrollCleanupFns) {
+      try { fn(); } catch (_e) {}
+    }
+    state.scrollCleanupFns = [];
+    state.scrollEl = scrollEl;
+
+    const onScroll = () => {
+      if (state.restoring || !state.userInteracted) return;
+      if (state.saveTimer !== null) window.clearTimeout(state.saveTimer);
+      state.saveTimer = window.setTimeout(() => {
+        state.saveTimer = null;
+        this.savePdfPositionForState(state, false);
+      }, 280);
+    };
+    const onScrollBarDown = () => {
+      state.userInteracted = true;
+      if (state.restoring) this.cancelPdfRestore(state);
+    };
+
+    scrollEl.addEventListener('scroll', onScroll, { passive: true });
+    scrollEl.addEventListener('pointerdown', onScrollBarDown, { passive: true });
+    state.scrollCleanupFns.push(() => {
+      scrollEl.removeEventListener('scroll', onScroll);
+      scrollEl.removeEventListener('pointerdown', onScrollBarDown);
+    });
+  }
+
+  cancelPdfRestore(state) {
+    if (!state) return;
+    state.restoring = false;
+    if (state.restoreTimer !== null) {
+      window.clearTimeout(state.restoreTimer);
+      state.restoreTimer = null;
+    }
+    if (state.resizeObs) {
+      try { state.resizeObs.disconnect(); } catch (_e) {}
+      state.resizeObs = null;
+    }
+  }
+
+  detachPdfRoot(rootEl) {
+    const state = this.pdfRootStates.get(rootEl);
+    if (state) {
+      this.savePdfPositionForState(state, false);
+      this.cancelPdfRestore(state);
+      if (state.saveTimer !== null) {
+        window.clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+      }
+      for (const fn of state.scrollCleanupFns) {
+        try { fn(); } catch (_e) {}
+      }
+      for (const fn of state.cleanupFns) {
+        try { fn(); } catch (_e) {}
+      }
+      this.pdfRootStates.delete(rootEl);
+    }
+    this.activePdfRoots.delete(rootEl);
+    if (this.activePdfAsk && this.activePdfAsk.rootEl === rootEl) {
+      this.exitPdfRegionAskMode();
+    }
+  }
+
+  measurePdfPosition(rootEl, scrollEl) {
+    if (!rootEl || !scrollEl) return null;
+    const scrollTop = Number(scrollEl.scrollTop) || 0;
+    const scrollLeft = Number(scrollEl.scrollLeft) || 0;
+    const scrollHeight = Number(scrollEl.scrollHeight) || 0;
+    const clientHeight = Number(scrollEl.clientHeight) || 0;
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    if (maxScroll < 20) return null;
+
+    const scrollRatio = Math.max(0, Math.min(1, scrollTop / maxScroll));
+    const pageEls = Array.from(rootEl.querySelectorAll('.mobile-ink-pdf-page-background'));
+    const totalPagesFromDom = pageEls.length;
+    const scrollRect = scrollEl.getBoundingClientRect();
+
+    let pageNumber = 1;
+    let totalPages = totalPagesFromDom || 1;
+    let pageOffsetRatio = 0;
+
+    if (pageEls.length > 0) {
+      const anchorY = scrollRect.top + Math.min(120, Math.max(24, scrollRect.height * 0.14));
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < pageEls.length; i++) {
+        const r = pageEls[i].getBoundingClientRect();
+        if (r.height < 4) continue;
+        if (r.top <= anchorY && r.bottom >= anchorY) {
+          bestIdx = i;
+          bestDist = 0;
+          pageOffsetRatio = Math.max(0, Math.min(0.999, (anchorY - r.top) / Math.max(1, r.height)));
+          break;
+        }
+        const dist = Math.min(Math.abs(r.top - anchorY), Math.abs(r.bottom - anchorY));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+          pageOffsetRatio = Math.max(0, Math.min(0.999, (anchorY - r.top) / Math.max(1, r.height)));
+        }
+      }
+      pageNumber = bestIdx + 1;
+    } else {
+      const navText = rootEl.querySelector('.mobile-ink-pdf-page-nav')?.textContent || '';
+      const m = navText.match(/(\d+)\s*\/\s*(\d+)/);
+      if (m) {
+        pageNumber = Math.max(1, parseInt(m[1], 10) || 1);
+        totalPages = Math.max(pageNumber, parseInt(m[2], 10) || 1);
+      }
+    }
+
+    const navText = rootEl.querySelector('.mobile-ink-pdf-page-nav')?.textContent || '';
+    const navMatch = navText.match(/(\d+)\s*\/\s*(\d+)/);
+    if (navMatch) {
+      totalPages = Math.max(totalPages, parseInt(navMatch[2], 10) || totalPages);
+    }
+
+    const { view } = this.getPdfInfoForRoot(rootEl);
+    const zoom = Number(view?.zoom) || 0;
+
+    return {
+      scrollTop: Math.round(scrollTop),
+      scrollLeft: Math.round(scrollLeft),
+      scrollHeight: Math.round(scrollHeight),
+      scrollRatio: Number(scrollRatio.toFixed(6)),
+      pageNumber,
+      totalPages,
+      pageOffsetRatio: Number(pageOffsetRatio.toFixed(6)),
+      zoom: zoom > 0 ? Number(zoom.toFixed(4)) : null,
+      updatedAt: Date.now(),
+    };
+  }
+
+  savePdfPositionForState(state, immediate = false) {
+    if (!state || !state.sourcePath || !state.rootEl || !state.rootEl.isConnected) return;
+    if (state.restoring || !state.userInteracted) return;
+    const scrollEl = state.scrollEl || state.rootEl.querySelector('.mobile-ink-scroll');
+    if (!scrollEl) return;
+    const pos = this.measurePdfPosition(state.rootEl, scrollEl);
+    if (!pos) return;
+    // Extra safety: never clobber a valid saved non-zero position with 0 right after mount
+    const prev = this.settings.pdfPositions[state.sourcePath];
+    if (
+      pos.scrollTop === 0 &&
+      pos.pageNumber <= 1 &&
+      prev &&
+      (prev.pageNumber > 1 || prev.scrollTop > 60) &&
+      !state.userInteracted
+    ) {
+      return;
+    }
+    this.settings.pdfPositions[state.sourcePath] = pos;
+    state.lastSavedTop = pos.scrollTop;
+    if (immediate) {
+      if (this.saveDataTimer !== null) {
+        window.clearTimeout(this.saveDataTimer);
+        this.saveDataTimer = null;
+      }
+      void this.saveData(this.settings);
+    } else {
+      this.scheduleSaveSettings(350);
+    }
+  }
+
+  flushAllPdfPositions(immediate = false) {
+    for (const rootEl of Array.from(this.activePdfRoots)) {
+      const state = this.pdfRootStates.get(rootEl);
+      if (state) this.savePdfPositionForState(state, immediate);
+    }
+  }
+
+  getSavedPdfPosition(rootEl, sourcePath) {
+    if (!sourcePath) return null;
+    const own = this.settings?.pdfPositions?.[sourcePath];
+    if (own && (own.pageNumber > 1 || own.scrollTop > 24 || own.scrollRatio > 0.005)) {
+      return own;
+    }
+    // Seed from Mobile Ink's annotation.lastPosition if bridge has no record yet
+    const { view } = this.getPdfInfoForRoot(rootEl);
+    const lp = view?.annotation?.lastPosition;
+    if (lp && (Number(lp.pageNumber) > 1 || Number(lp.offsetRatio) > 0.01)) {
+      return {
+        pageNumber: Number(lp.pageNumber) || 1,
+        pageOffsetRatio: Number(lp.offsetRatio) || 0,
+        scrollRatio: 0,
+        scrollTop: 0,
+        scrollLeft: 0,
+        zoom: Number(lp.zoom) || null,
+        updatedAt: Number(lp.updatedAt) || Date.now(),
+      };
+    }
+    return own || null;
+  }
+
+  beginPdfPositionRestore(state) {
+    if (!state || !state.sourcePath || !state.rootEl) return;
+    const target = this.getSavedPdfPosition(state.rootEl, state.sourcePath);
+    if (!target || (target.pageNumber <= 1 && (target.scrollTop || 0) <= 24 && (target.scrollRatio || 0) <= 0.005)) {
+      return;
+    }
+
+    this.cancelPdfRestore(state);
+    state.restoring = true;
+    const deadline = Date.now() + 6500;
+    let appliedCount = 0;
+
+    const applyOnce = () => {
+      if (!state.restoring || state.userInteracted || !state.rootEl?.isConnected) {
+        this.cancelPdfRestore(state);
+        return true;
+      }
+      const scrollEl = state.scrollEl || state.rootEl.querySelector('.mobile-ink-scroll');
+      if (!scrollEl) return false;
+      if (scrollEl !== state.scrollEl) this.bindPdfScrollElement(state, scrollEl);
+
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      if (maxScroll < 60) return false;
+
+      let targetTop = null;
+      const pageEls = Array.from(state.rootEl.querySelectorAll('.mobile-ink-pdf-page-background'));
+      const pageIdx = Math.max(0, (Number(target.pageNumber) || 1) - 1);
+      if (pageEls.length > pageIdx) {
+        const pageEl = pageEls[pageIdx];
+        const pRect = pageEl.getBoundingClientRect();
+        const sRect = scrollEl.getBoundingClientRect();
+        if (pRect.height > 20) {
+          const offsetPx = (Number(target.pageOffsetRatio) || 0) * pRect.height;
+          targetTop = (pRect.top - sRect.top) + scrollEl.scrollTop + offsetPx;
+        }
+      }
+      if (targetTop === null && Number(target.scrollRatio) > 0) {
+        targetTop = Number(target.scrollRatio) * maxScroll;
+      }
+      if (targetTop === null && Number(target.scrollTop) > 0 && scrollEl.scrollHeight >= Number(target.scrollTop)) {
+        targetTop = Number(target.scrollTop);
+      }
+      if (targetTop === null) return false;
+
+      const clamped = Math.max(0, Math.min(maxScroll, Math.round(targetTop)));
+      if (clamped <= 4 && (target.pageNumber > 1 || (target.scrollTop || 0) > 24)) return false;
+
+      scrollEl.scrollTop = clamped;
+      if (Number(target.scrollLeft) > 0) {
+        scrollEl.scrollLeft = Math.max(0, Number(target.scrollLeft));
+      }
+      try {
+        scrollEl.dispatchEvent(new Event('scroll'));
+      } catch (_e) {}
+      appliedCount++;
+      return appliedCount >= 3;
+    };
+
+    const tick = () => {
+      if (!state.restoring || state.userInteracted || !state.rootEl?.isConnected) {
+        this.cancelPdfRestore(state);
+        return;
+      }
+      const done = applyOnce();
+      if (done && Date.now() > deadline - 4500) {
+        // Leave restoring guard on briefly so plugin's layout scroll events can't overwrite saved position
+        state.restoreTimer = window.setTimeout(() => {
+          this.cancelPdfRestore(state);
+        }, 450);
+        return;
+      }
+      if (Date.now() >= deadline) {
+        this.cancelPdfRestore(state);
+        return;
+      }
+      state.restoreTimer = window.setTimeout(tick, appliedCount > 0 ? 320 : 140);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const scrollEl = state.scrollEl || state.rootEl.querySelector('.mobile-ink-scroll');
+      if (scrollEl) {
+        try {
+          state.resizeObs = new ResizeObserver(() => {
+            if (state.restoring && !state.userInteracted) applyOnce();
+          });
+          state.resizeObs.observe(scrollEl);
+        } catch (_e) {}
+      }
+    }
+
+    state.restoreTimer = window.setTimeout(tick, 120);
+  }
+
+  injectPdfAskToolbarButton(rootEl) {
+    const dock = rootEl.querySelector('.mobile-ink-toolbar-dock');
+    if (!dock || dock.querySelector('.mirb-pdf-ask-toolbar-btn')) return;
+
+    const sep = document.createElement('div');
+    sep.className = 'mirb-pdf-ask-toolbar-sep mirb-pdf-injected';
+    dock.appendChild(sep);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mirb-pdf-ask-toolbar-btn mirb-pdf-injected';
+    btn.setAttribute('aria-label', '框选区域 Ask Gemini');
+    btn.setAttribute('title', '框选 PDF 区域发给 Ask Gemini / OmniChat（省去截图拖拽）');
+    obsidian.setIcon(btn, 'sparkles');
+    const preventSteal = (ev) => {
+      ev.stopPropagation();
+    };
+    btn.addEventListener('pointerdown', preventSteal);
+    btn.addEventListener('mousedown', preventSteal);
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.togglePdfRegionAskMode(rootEl);
+    });
+    dock.appendChild(btn);
+  }
+
+  enhanceNativePdfCaptureMenu(rootEl) {
+    rootEl.querySelectorAll('.mobile-ink-capture-menu').forEach((menu) => this.enhanceCaptureMenuElement(menu));
+  }
+
+  enhanceCaptureMenuElement(menu) {
+    if (!(menu instanceof HTMLElement) || !menu.isConnected) return;
+    const actions = menu.querySelector('.mobile-ink-capture-menu-actions') || menu;
+    if (actions.querySelector('.mirb-pdf-native-ask-btn')) return;
+    if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mobile-ink-selection-menu-button mirb-pdf-native-ask-btn mirb-pdf-injected';
+    btn.setAttribute('aria-label', '发到 Ask Gemini / OmniChat');
+    btn.setAttribute('title', '将框选截图直接发到 OmniChat Gemini（右键选择目标对话/Chrome）');
+    obsidian.setIcon(btn, 'sparkles');
+
+    const getCaptureContext = () => {
+      const rootEl = menu.closest('.mobile-ink-root') || this.getActivePdfInkRoot();
+      if (!rootEl) return null;
+      const box = rootEl.querySelector('.mobile-ink-capture-box');
+      if (!box) return null;
+      const rect = box.getBoundingClientRect();
+      if (rect.width < 8 || rect.height < 8) return null;
+      return this.compositePdfRegionToPng(rootEl, rect);
+    };
+
+    btn.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const data = getCaptureContext();
+      if (!data) {
+        new obsidian.Notice('未找到当前框选区域');
+        return;
+      }
+      this.sendPdfRegionToTarget(data, { target: 'omnichat', includeText: false });
+    });
+    btn.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const data = getCaptureContext();
+      if (!data) return;
+      this.openPdfRegionMenu(ev, data, { includeText: false });
+    });
+
+    actions.prepend(btn);
+  }
+
+  enhanceNativePdfTextMenu(rootEl) {
+    rootEl.querySelectorAll('.mobile-ink-pdf-text-menu').forEach((menu) => this.enhanceTextMenuElement(menu));
+  }
+
+  enhanceTextMenuElement(menu) {
+    if (!(menu instanceof HTMLElement) || !menu.isConnected) return;
+    const actions = menu.querySelector('.mobile-ink-pdf-menu-actions') || menu;
+    if (actions.querySelector('.mirb-pdf-native-ask-btn')) return;
+    if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mobile-ink-selection-menu-button mirb-pdf-native-ask-btn mirb-pdf-injected';
+    btn.setAttribute('aria-label', '发到 Ask Gemini / OmniChat');
+    btn.setAttribute('title', '将选中文字发到 OmniChat Gemini');
+    obsidian.setIcon(btn, 'sparkles');
+
+    btn.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rootEl = menu.closest('.mobile-ink-root') || this.getActivePdfInkRoot();
+      const state = rootEl ? this.pdfRootStates.get(rootEl) : null;
+      const liveTxt = String(window.getSelection?.()?.toString() || '').trim();
+      const txt = liveTxt || state?.lastTextSelection || '';
+      if (!txt) {
+        new obsidian.Notice('未检测到选中文字');
+        return;
+      }
+      const info = rootEl ? this.getPdfInfoForRoot(rootEl) : { basename: 'PDF' };
+      const scrollEl = rootEl?.querySelector?.('.mobile-ink-scroll');
+      const pos = rootEl && scrollEl ? this.measurePdfPosition(rootEl, scrollEl) : null;
+      const pageLabel = pos?.pageNumber ? `第 ${pos.pageNumber} 页` : '';
+      const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
+      const wrapped = `来自《${info.basename}》${pageLabel ? ' ' + pageLabel : ''}：\n${txt}`;
+      if (askPlugin && typeof askPlugin.sendToOmniChat === 'function') {
+        void askPlugin.sendToOmniChat({
+          autoSubmit: false,
+          suffix: askPlugin.settings?.defaultSuffix || '',
+          captured: { text: wrapped, line: null },
+        });
+      }
+    });
+
+    actions.appendChild(btn);
+  }
+
+  togglePdfRegionAskMode(rootEl) {
+    if (this.activePdfAsk && this.activePdfAsk.rootEl === rootEl) {
+      this.exitPdfRegionAskMode();
+      return;
+    }
+    this.exitPdfRegionAskMode();
+    this.enterPdfRegionAskMode(rootEl);
+  }
+
+  enterPdfRegionAskMode(rootEl) {
+    const stageEl = rootEl.querySelector('.mobile-ink-stage') || rootEl;
+    rootEl.classList.add('mirb-pdf-ask-mode');
+    rootEl.querySelectorAll('.mirb-pdf-ask-toolbar-btn').forEach((b) => b.classList.add('is-active'));
+
+    const overlayEl = document.createElement('div');
+    overlayEl.className = 'mirb-pdf-ask-overlay';
+
+    const hintEl = document.createElement('div');
+    hintEl.className = 'mirb-pdf-ask-hint';
+    hintEl.textContent = '拖动框选 PDF 题目/图表区域，直接发给 Ask Gemini · Esc 退出';
+    overlayEl.appendChild(hintEl);
+
+    const marqueeEl = document.createElement('div');
+    marqueeEl.className = 'mirb-pdf-ask-marquee';
+    const dimEl = document.createElement('div');
+    dimEl.className = 'mirb-pdf-ask-dim';
+    marqueeEl.appendChild(dimEl);
+    overlayEl.appendChild(marqueeEl);
+
+    const menuEl = document.createElement('div');
+    menuEl.className = 'mirb-pdf-ask-menu';
+    document.body.appendChild(menuEl);
+
+    const ctx = {
+      rootEl,
+      stageEl,
+      overlayEl,
+      marqueeEl,
+      dimEl,
+      menuEl,
+      dragging: false,
+      startX: 0,
+      startY: 0,
+      cropData: null,
+      includeText: false,
+      cleanup: [],
+    };
+
+    const clearSelectionBox = () => {
+      marqueeEl.style.display = 'none';
+      menuEl.classList.remove('is-visible');
+      menuEl.empty();
+      ctx.cropData = null;
+    };
+
+    const renderMenu = (data, anchorRect) => {
+      menuEl.empty();
+      ctx.cropData = data;
+      const hasText = Boolean(data.extractedText && data.extractedText.trim().length > 0);
+
+      const primaryBtn = document.createElement('button');
+      primaryBtn.type = 'button';
+      primaryBtn.className = 'mirb-pdf-ask-btn is-primary';
+      const iconSpan = document.createElement('span');
+      obsidian.setIcon(iconSpan, 'sparkles');
+      iconSpan.style.display = 'inline-flex';
+      primaryBtn.appendChild(iconSpan);
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = '发到 OmniChat';
+      primaryBtn.appendChild(labelSpan);
+      primaryBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.sendPdfRegionToTarget(data, { target: 'omnichat', includeText: ctx.includeText });
+        this.exitPdfRegionAskMode();
+      });
+      menuEl.appendChild(primaryBtn);
+
+      const caretBtn = document.createElement('button');
+      caretBtn.type = 'button';
+      caretBtn.className = 'mirb-pdf-ask-btn is-icon';
+      caretBtn.title = '选择发送目标（标签页 / 新对话 / Chrome Gemini）';
+      caretBtn.textContent = '▾';
+      caretBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.openPdfRegionMenu(ev, data, {
+          includeText: ctx.includeText,
+          onDone: () => this.exitPdfRegionAskMode(),
+        });
+      });
+      menuEl.appendChild(caretBtn);
+
+      const sep1 = document.createElement('div');
+      sep1.className = 'mirb-pdf-ask-sep';
+      menuEl.appendChild(sep1);
+
+      const imgOnlyBtn = document.createElement('button');
+      imgOnlyBtn.type = 'button';
+      imgOnlyBtn.className = 'mirb-pdf-ask-btn';
+      imgOnlyBtn.title = '仅发送纯净截图，不附加来源文字';
+      imgOnlyBtn.textContent = '仅图';
+      imgOnlyBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.sendPdfRegionToTarget(data, { target: 'omnichat-image-only', includeText: false });
+        this.exitPdfRegionAskMode();
+      });
+      menuEl.appendChild(imgOnlyBtn);
+
+      if (hasText) {
+        const toggleTextBtn = document.createElement('button');
+        toggleTextBtn.type = 'button';
+        toggleTextBtn.className = 'mirb-pdf-ask-btn is-toggle' + (ctx.includeText ? ' is-on' : '');
+        toggleTextBtn.title = `检测到 ${data.extractedText.length} 字，点击切换是否一并附带文字`;
+        toggleTextBtn.textContent = `含文字(${data.extractedText.length})`;
+        toggleTextBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ctx.includeText = !ctx.includeText;
+          toggleTextBtn.classList.toggle('is-on', ctx.includeText);
+        });
+        menuEl.appendChild(toggleTextBtn);
+      }
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'mirb-pdf-ask-btn';
+      copyBtn.title = '仅复制截图到剪贴板';
+      copyBtn.textContent = '复制';
+      copyBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.sendPdfRegionToTarget(data, { target: 'copy-image', includeText: false });
+        clearSelectionBox();
+      });
+      menuEl.appendChild(copyBtn);
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'mirb-pdf-ask-btn is-icon';
+      cancelBtn.title = '清除选区（Esc 退出框选模式）';
+      cancelBtn.textContent = '×';
+      cancelBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearSelectionBox();
+      });
+      menuEl.appendChild(cancelBtn);
+
+      menuEl.classList.add('is-visible');
+      menuEl.style.visibility = 'hidden';
+      const mw = menuEl.offsetWidth || 300;
+      const mh = menuEl.offsetHeight || 38;
+      let left = anchorRect.left + (anchorRect.width - mw) / 2;
+      let top = anchorRect.bottom + 10;
+      if (top + mh > window.innerHeight - 12) {
+        top = Math.max(12, anchorRect.top - mh - 10);
+      }
+      left = Math.max(12, Math.min(window.innerWidth - mw - 12, left));
+      menuEl.style.left = `${Math.round(left)}px`;
+      menuEl.style.top = `${Math.round(top)}px`;
+      menuEl.style.visibility = 'visible';
+    };
+
+    const onPointerDown = (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearSelectionBox();
+      const sRect = overlayEl.getBoundingClientRect();
+      ctx.dragging = true;
+      ctx.startX = ev.clientX - sRect.left;
+      ctx.startY = ev.clientY - sRect.top;
+      marqueeEl.style.display = 'block';
+      marqueeEl.style.left = `${ctx.startX}px`;
+      marqueeEl.style.top = `${ctx.startY}px`;
+      marqueeEl.style.width = '0px';
+      marqueeEl.style.height = '0px';
+      dimEl.textContent = '0 × 0';
+      try { overlayEl.setPointerCapture(ev.pointerId); } catch (_e) {}
+    };
+
+    const onPointerMove = (ev) => {
+      if (!ctx.dragging) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const sRect = overlayEl.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(sRect.width, ev.clientX - sRect.left));
+      const curY = Math.max(0, Math.min(sRect.height, ev.clientY - sRect.top));
+      const x = Math.min(ctx.startX, curX);
+      const y = Math.min(ctx.startY, curY);
+      const w = Math.abs(curX - ctx.startX);
+      const h = Math.abs(curY - ctx.startY);
+      marqueeEl.style.left = `${x}px`;
+      marqueeEl.style.top = `${y}px`;
+      marqueeEl.style.width = `${w}px`;
+      marqueeEl.style.height = `${h}px`;
+      dimEl.textContent = `${Math.round(w)} × ${Math.round(h)}`;
+    };
+
+    const onPointerUp = (ev) => {
+      if (!ctx.dragging) return;
+      ctx.dragging = false;
+      ev.preventDefault();
+      ev.stopPropagation();
+      try { overlayEl.releasePointerCapture(ev.pointerId); } catch (_e) {}
+      const rect = marqueeEl.getBoundingClientRect();
+      if (rect.width < 16 || rect.height < 16) {
+        clearSelectionBox();
+        return;
+      }
+      const data = this.compositePdfRegionToPng(rootEl, rect);
+      if (!data) {
+        clearSelectionBox();
+        new obsidian.Notice('未能截取该区域图像，请确保 PDF 页面已渲染完成');
+        return;
+      }
+      renderMenu(data, rect);
+    };
+
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.exitPdfRegionAskMode();
+      }
+    };
+
+    overlayEl.addEventListener('pointerdown', onPointerDown);
+    overlayEl.addEventListener('pointermove', onPointerMove);
+    overlayEl.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('keydown', onKeyDown, true);
+
+    ctx.cleanup.push(() => {
+      overlayEl.removeEventListener('pointerdown', onPointerDown);
+      overlayEl.removeEventListener('pointermove', onPointerMove);
+      overlayEl.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown, true);
+    });
+
+    stageEl.appendChild(overlayEl);
+    this.activePdfAsk = ctx;
+  }
+
+  exitPdfRegionAskMode() {
+    const ctx = this.activePdfAsk;
+    if (!ctx) return;
+    this.activePdfAsk = null;
+    for (const fn of ctx.cleanup) {
+      try { fn(); } catch (_e) {}
+    }
+    try { ctx.overlayEl.remove(); } catch (_e) {}
+    try { ctx.menuEl.remove(); } catch (_e) {}
+    if (ctx.rootEl) {
+      ctx.rootEl.classList.remove('mirb-pdf-ask-mode');
+      ctx.rootEl.querySelectorAll('.mirb-pdf-ask-toolbar-btn').forEach((b) => b.classList.remove('is-active'));
+    }
+  }
+
+  compositePdfRegionToPng(rootEl, viewportRect) {
+    if (!rootEl || !viewportRect || viewportRect.width < 4 || viewportRect.height < 4) return null;
+    const pageEls = Array.from(rootEl.querySelectorAll('.mobile-ink-pdf-page-background'));
+    const hits = [];
+    for (let i = 0; i < pageEls.length; i++) {
+      const pEl = pageEls[i];
+      const r = pEl.getBoundingClientRect();
+      const ix = Math.max(viewportRect.left, r.left);
+      const iy = Math.max(viewportRect.top, r.top);
+      const ir = Math.min(viewportRect.right, r.right);
+      const ib = Math.min(viewportRect.bottom, r.bottom);
+      if (ir - ix >= 2 && ib - iy >= 2) {
+        hits.push({ pageEl: pEl, pageNumber: i + 1, rect: r, ix, iy, ir, ib });
+      }
+    }
+    if (hits.length === 0) return null;
+
+    const rawScale = Math.min(2.5, Math.max(1.5, window.devicePixelRatio || 2));
+    const maxSide = 2000;
+    const fitScale = Math.min(
+      rawScale,
+      maxSide / Math.max(1, viewportRect.width),
+      maxSide / Math.max(1, viewportRect.height)
+    );
+    const outW = Math.max(1, Math.round(viewportRect.width * fitScale));
+    const outH = Math.max(1, Math.round(viewportRect.height * fitScale));
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const ctx2d = outCanvas.getContext('2d');
+    if (!ctx2d) return null;
+
+    ctx2d.fillStyle = '#ffffff';
+    ctx2d.fillRect(0, 0, outW, outH);
+
+    const drawCanvasLayer = (canvasEl, pageRect) => {
+      if (!(canvasEl instanceof HTMLCanvasElement)) return;
+      if (!canvasEl.width || !canvasEl.height) return;
+      const st = window.getComputedStyle(canvasEl);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return;
+      const cRect = canvasEl.getBoundingClientRect();
+      if (cRect.width < 2 || cRect.height < 2) return;
+      const ix = Math.max(viewportRect.left, cRect.left);
+      const iy = Math.max(viewportRect.top, cRect.top);
+      const ir = Math.min(viewportRect.right, cRect.right);
+      const ib = Math.min(viewportRect.bottom, cRect.bottom);
+      if (ir - ix < 1 || ib - iy < 1) return;
+
+      const sx = ((ix - cRect.left) / cRect.width) * canvasEl.width;
+      const sy = ((iy - cRect.top) / cRect.height) * canvasEl.height;
+      const sw = ((ir - ix) / cRect.width) * canvasEl.width;
+      const sh = ((ib - iy) / cRect.height) * canvasEl.height;
+      const dx = (ix - viewportRect.left) * fitScale;
+      const dy = (iy - viewportRect.top) * fitScale;
+      const dw = (ir - ix) * fitScale;
+      const dh = (ib - iy) * fitScale;
+      try {
+        ctx2d.drawImage(canvasEl, sx, sy, sw, sh, dx, dy, dw, dh);
+      } catch (_e) {}
+    };
+
+    const textChunks = [];
+    for (const hit of hits) {
+      const pEl = hit.pageEl;
+      const pageHost = pEl.closest('.mobile-ink-page') || pEl;
+
+      // 1. Base PDF page canvas
+      pEl.querySelectorAll('.mobile-ink-pdf-page-canvas').forEach((c) => drawCanvasLayer(c, hit.rect));
+      // 2. Detail canvas & ready tiles
+      pEl.querySelectorAll('.mobile-ink-pdf-page-detail-canvas, .mobile-ink-pdf-page-detail-tile-ready').forEach((c) => drawCanvasLayer(c, hit.rect));
+      // 3. Ink strokes / highlights rendered on canvas
+      pageHost.querySelectorAll('.mobile-ink-pdf-ink-canvas, .mobile-ink-committed-canvas').forEach((c) => drawCanvasLayer(c, hit.rect));
+
+      // 4. Collect any OCR / embedded text layer spans intersecting crop rect
+      const spans = pEl.querySelectorAll('.mobile-ink-pdf-text-layer span');
+      const items = [];
+      for (const sp of spans) {
+        const t = String(sp.textContent || '');
+        if (!t.trim()) continue;
+        const sr = sp.getBoundingClientRect();
+        if (sr.width < 1 || sr.height < 1) continue;
+        const cx = sr.left + sr.width / 2;
+        const cy = sr.top + sr.height / 2;
+        if (cx >= hit.ix && cx <= hit.ir && cy >= hit.iy && cy <= hit.ib) {
+          items.push({ text: t, top: sr.top, left: sr.left, h: sr.height });
+        }
+      }
+      if (items.length > 0) {
+        items.sort((a, b) => (Math.abs(a.top - b.top) < Math.min(a.h, b.h) * 0.6 ? a.left - b.left : a.top - b.top));
+        let pageText = '';
+        let prevTop = null;
+        for (const it of items) {
+          if (prevTop !== null && Math.abs(it.top - prevTop) >= Math.max(6, it.h * 0.65)) {
+            pageText += '\n';
+          }
+          pageText += it.text;
+          prevTop = it.top;
+        }
+        const cleaned = pageText.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        if (cleaned) textChunks.push(cleaned);
+      }
+    }
+
+    let pngDataUrl = '';
+    try {
+      pngDataUrl = outCanvas.toDataURL('image/png');
+    } catch (e) {
+      console.error('[mirb] canvas toDataURL failed:', e);
+      return null;
+    }
+
+    const { basename, sourcePath } = this.getPdfInfoForRoot(rootEl);
+    const pageNums = hits.map((h) => h.pageNumber);
+    const pageLabel = pageNums.length > 1
+      ? `${pageNums[0]}-${pageNums[pageNums.length - 1]}`
+      : String(pageNums[0]);
+    const safeFile = `${(basename || 'pdf').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)}_p${pageLabel}.png`;
+
+    return {
+      pngDataUrl,
+      filename: safeFile,
+      basename: basename || 'PDF',
+      sourcePath,
+      pageLabel,
+      extractedText: textChunks.join('\n').trim(),
+      width: outW,
+      height: outH,
+    };
+  }
+
+  buildPdfRegionPrompt(data, includeText = false) {
+    const header = `请分析以下来自《${data.basename}》第 ${data.pageLabel} 页的截图：`;
+    if (includeText && data.extractedText) {
+      return `${header}\n\n（提取参考文字，以截图为准）：\n${data.extractedText}`;
+    }
+    return header;
+  }
+
+  sendPdfRegionToTarget(data, { target = 'omnichat', tabId = null, leaf = null, openNewService = null, includeText = false, autoSubmit = false } = {}) {
+    const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
+    if (!askPlugin) {
+      new obsidian.Notice('未检测到 ask-gemini 插件');
+      return;
+    }
+
+    if (target === 'copy-image') {
+      const ok = typeof askPlugin.writeImageToClipboard === 'function'
+        ? askPlugin.writeImageToClipboard(data.pngDataUrl)
+        : false;
+      new obsidian.Notice(ok ? '已复制 PDF 区域截图到剪贴板' : '复制截图失败');
+      return;
+    }
+
+    if (target === 'text-only') {
+      if (!data.extractedText) {
+        new obsidian.Notice('该区域未提取到文字');
+        return;
+      }
+      const wrapped = `来自《${data.basename}》第 ${data.pageLabel} 页：\n${data.extractedText}`;
+      void askPlugin.sendToOmniChat?.({
+        leaf,
+        tabId,
+        openNewService,
+        autoSubmit,
+        suffix: askPlugin.settings?.defaultSuffix || '',
+        captured: { text: wrapped, line: null },
+      });
+      return;
+    }
+
+    const prompt = target === 'omnichat-image-only' ? '' : this.buildPdfRegionPrompt(data, includeText);
+
+    if (target === 'chrome' || target === 'chrome-new') {
+      void askPlugin.sendImageToChrome?.({
+        pngDataUrl: data.pngDataUrl,
+        prompt,
+        mode: target === 'chrome-new' ? 'new' : 'current',
+        autoSubmit,
+      });
+      return;
+    }
+
+    void askPlugin.sendImageToOmniChat?.({
+      pngDataUrl: data.pngDataUrl,
+      filename: data.filename,
+      prompt,
+      leaf,
+      tabId,
+      openNewService,
+      autoSubmit,
+    });
+  }
+
+  openPdfRegionMenu(ev, data, { includeText = false, onDone = null } = {}) {
+    const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
+    const menu = new obsidian.Menu();
+    const run = (opts) => {
+      this.sendPdfRegionToTarget(data, opts);
+      if (typeof onDone === 'function') onDone();
+    };
+
+    menu.addItem((item) => {
+      item.setTitle('发到当前 OmniChat（图文）').setIcon('sparkles').onClick(() => {
+        run({ target: 'omnichat', includeText });
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle('仅发图片到当前 OmniChat').setIcon('image').onClick(() => {
+        run({ target: 'omnichat-image-only', includeText: false });
+      });
+    });
+
+    const omniTabs = typeof askPlugin?.getOmniChatTabsList === 'function' ? askPlugin.getOmniChatTabsList() : [];
+    if (omniTabs.length > 0) {
+      menu.addSeparator();
+      for (const tb of omniTabs) {
+        menu.addItem((item) => {
+          item
+            .setTitle(`发到：${tb.title}${tb.active ? '（当前）' : ''}`)
+            .setIcon(tb.service === 'chatgpt' ? 'message-square' : 'sparkles')
+            .onClick(() => {
+              run({ target: 'omnichat', tabId: tb.id, leaf: tb.leaf, includeText });
+            });
+        });
+      }
+    }
+
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle('新建 OmniChat Gemini 标签页发送').setIcon('plus-circle').onClick(() => {
+        run({ target: 'omnichat', openNewService: 'gemini', includeText });
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle('新建 OmniChat ChatGPT 标签页发送').setIcon('plus-circle').onClick(() => {
+        run({ target: 'omnichat', openNewService: 'chatgpt', includeText });
+      });
+    });
+
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle('发送到 Chrome Gemini（当前对话）').setIcon('external-link').onClick(() => {
+        run({ target: 'chrome', includeText });
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle('发送到 Chrome Gemini（新对话）').setIcon('external-link').onClick(() => {
+        run({ target: 'chrome-new', includeText });
+      });
+    });
+
+    if (data.extractedText) {
+      menu.addSeparator();
+      menu.addItem((item) => {
+        item.setTitle(`仅发送提取文字（${data.extractedText.length} 字）`).setIcon('text').onClick(() => {
+          run({ target: 'text-only', includeText: true });
+        });
+      });
+    }
+
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle('复制截图到剪贴板').setIcon('copy').onClick(() => {
+        run({ target: 'copy-image', includeText: false });
+      });
+    });
+
+    menu.showAtMouseEvent(ev);
+  }
+
+  cleanupAllPdfInkEnhancements() {
+    this.exitPdfRegionAskMode();
+    for (const rootEl of Array.from(this.activePdfRoots)) {
+      this.detachPdfRoot(rootEl);
+    }
+    document.querySelectorAll('.mirb-pdf-injected').forEach((el) => el.remove());
   }
 }
 

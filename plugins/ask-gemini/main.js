@@ -71,6 +71,28 @@ async function writeSystemClipboard(text) {
   return false;
 }
 
+function writeSystemImageClipboard(pngDataUrl) {
+  try {
+    const electron = require("electron");
+    if (
+      electron &&
+      electron.clipboard &&
+      electron.nativeImage &&
+      typeof electron.nativeImage.createFromDataURL === "function" &&
+      typeof electron.clipboard.writeImage === "function"
+    ) {
+      const img = electron.nativeImage.createFromDataURL(String(pngDataUrl || ""));
+      if (img && typeof img.isEmpty === "function" && !img.isEmpty()) {
+        electron.clipboard.writeImage(img);
+        return true;
+      }
+    }
+  } catch (e) {
+    console.error("[ask-gemini] writeSystemImageClipboard error:", e);
+  }
+  return false;
+}
+
 function cleanGeminiTitle(title, url) {
   let t = String(title || "").trim();
   t = t.replace(/\s*[-–—|]\s*Google\s+Gemini\s*$/i, "").trim();
@@ -2519,6 +2541,337 @@ return "OK_KEYS"
       await writeSystemClipboard(payload);
       new Notice("已复制到剪贴板，请按 Cmd+V 粘贴到 OmniChat");
     }
+  }
+
+  writeImageToClipboard(pngDataUrl) {
+    return writeSystemImageClipboard(pngDataUrl);
+  }
+
+  buildWebviewAttachImageJS(pngDataUrl, filename = "pdf-crop.png", promptB64 = "", autoSubmit = false) {
+    const safeUrl = JSON.stringify(String(pngDataUrl || ""));
+    const safeName = JSON.stringify(String(filename || "pdf-crop.png"));
+    const safePromptB64 = JSON.stringify(String(promptB64 || ""));
+    const submitFlag = autoSubmit ? "true" : "false";
+    return `(async () => {
+      try {
+        const dataUrl = ${safeUrl};
+        const comma = dataUrl.indexOf(",");
+        if (comma === -1) return "BAD_DATA_URL";
+        const b64Img = dataUrl.slice(comma + 1);
+        const binImg = atob(b64Img);
+        const bytesImg = new Uint8Array(binImg.length);
+        for (let i = 0; i < binImg.length; i++) bytesImg[i] = binImg.charCodeAt(i);
+        const file = new File([bytesImg], ${safeName}, { type: "image/png" });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+
+        const INPUT_SEL = 'rich-textarea div.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], #prompt-textarea[contenteditable="true"], #prompt-textarea, [role="textbox"][contenteditable="true"], textarea';
+        const findEl = () => document.querySelector(INPUT_SEL);
+        const el = findEl();
+        if (el) {
+          try { el.click(); el.focus(); } catch (_e) {}
+        }
+
+        const countImgPreviews = () => {
+          return document.querySelectorAll(
+            'img[src^="blob:"], img[src^="data:image"], .file-preview, [data-testid*="attachment"], [data-test-id*="image-preview"], .uploader-file-preview, mat-chip, .image-preview'
+          ).length;
+        };
+        const beforeCount = countImgPreviews();
+        let method = "";
+
+        if (el) {
+          try {
+            const ev = new ClipboardEvent("paste", {
+              clipboardData: dt,
+              bubbles: true,
+              cancelable: true
+            });
+            el.dispatchEvent(ev);
+            await new Promise((r) => setTimeout(r, 180));
+            if (ev.defaultPrevented || countImgPreviews() > beforeCount) {
+              method = "paste";
+            }
+          } catch (_e) {}
+        }
+
+        if (!method) {
+          const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+          const scoreInput = (inp) => {
+            const acc = (inp.getAttribute("accept") || "").toLowerCase();
+            if (acc.includes("image") || acc.includes("png")) return 4;
+            if (!acc || acc.includes("*")) return 3;
+            return 0;
+          };
+          inputs.sort((a, b) => scoreInput(b) - scoreInput(a));
+          const targetInput = inputs.find((inp) => scoreInput(inp) > 0);
+          if (targetInput) {
+            try {
+              const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files")?.set;
+              if (setter) setter.call(targetInput, dt.files);
+              else targetInput.files = dt.files;
+              targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+              targetInput.dispatchEvent(new Event("change", { bubbles: true }));
+              await new Promise((r) => setTimeout(r, 200));
+              method = "file";
+            } catch (_e) {}
+          }
+        }
+
+        if (!method && el) {
+          try {
+            const dropTarget = el.closest('form, .input-area, .text-input-field, rich-textarea') || el;
+            for (const type of ["dragenter", "dragover", "drop"]) {
+              dropTarget.dispatchEvent(new DragEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: dt
+              }));
+            }
+            await new Promise((r) => setTimeout(r, 220));
+            if (countImgPreviews() > beforeCount) {
+              method = "drop";
+            }
+          } catch (_e) {}
+        }
+
+        if (!method) return "NO_ATTACH";
+
+        const pB64 = ${safePromptB64};
+        if (pB64) {
+          const bin = atob(pB64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const prompt = new TextDecoder("utf-8").decode(bytes);
+          if (prompt && prompt.trim()) {
+            const target = findEl() || el;
+            if (target) {
+              target.focus();
+              if (target.tagName === "TEXTAREA") {
+                target.value = (target.value ? target.value + "\\n" : "") + prompt;
+                target.dispatchEvent(new Event("input", { bubbles: true }));
+              } else {
+                const beforeLen = (target.innerText || "").trim().length;
+                try {
+                  const range = document.createRange();
+                  range.selectNodeContents(target);
+                  range.collapse(false);
+                  const sel = window.getSelection();
+                  sel.removeAllRanges();
+                  sel.addRange(range);
+                  if (beforeLen > 0) document.execCommand("insertText", false, "\\n");
+                  document.execCommand("insertText", false, prompt);
+                } catch (_e) {}
+                if ((target.innerText || "").trim().length <= beforeLen) {
+                  const p = document.createElement("p");
+                  p.textContent = prompt;
+                  target.appendChild(p);
+                  target.classList.remove("ql-blank");
+                  target.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: prompt }));
+                }
+              }
+            }
+          }
+        }
+
+        if (${submitFlag}) {
+          let tries = 0;
+          const timer = setInterval(() => {
+            tries++;
+            const btn = document.querySelector('button.send-button:not([disabled]), button[data-testid="send-button"]:not([disabled]), button[aria-label*="发送"]:not([disabled]), button[aria-label*="Send"]:not([disabled]), button[data-mat-icon-name="send"]');
+            if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") {
+              clearInterval(timer);
+              btn.click();
+            } else if (tries >= 12) {
+              clearInterval(timer);
+            }
+          }, 350);
+        }
+
+        return "IMG_OK:" + method;
+      } catch (err) {
+        return "IMG_ERR:" + (err && err.message ? err.message : String(err));
+      }
+    })()`;
+  }
+
+  async sendImageToOmniChat({
+    pngDataUrl,
+    filename = "pdf-crop.png",
+    prompt = "",
+    leaf = null,
+    tabId = null,
+    openNewService = null,
+    autoSubmit = false
+  } = {}) {
+    if (!pngDataUrl || !String(pngDataUrl).startsWith("data:image/")) {
+      new Notice("截图数据为空");
+      return false;
+    }
+
+    const targetLeaf = await this.ensureOmniChatOpen(leaf);
+    const view = targetLeaf?.view;
+    if (!view) {
+      writeSystemImageClipboard(pngDataUrl);
+      new Notice("未找到 OmniChat 面板，已复制截图到剪贴板");
+      return false;
+    }
+
+    const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
+    const ctrl = (host && this.omniTabControllers.get(host)) || this.getPrimaryOmniTabController();
+    let targetWv = view.webview;
+    let needWaitReady = false;
+
+    if (openNewService && ctrl && typeof this.createOmniTab === "function") {
+      const isGpt = openNewService === "chatgpt";
+      const created = this.createOmniTab(ctrl, isGpt ? CHATGPT_APP_URL : GEMINI_APP_URL, {
+        activate: true,
+        title: isGpt ? "ChatGPT" : "新对话"
+      });
+      targetWv = created?.webview || view.webview;
+      needWaitReady = true;
+    } else if (tabId && ctrl && typeof this.activateOmniTab === "function") {
+      const tabObj = ctrl.tabs?.find((t) => t.id === tabId);
+      const wasLazy = !!(tabObj && !tabObj.webview);
+      this.activateOmniTab(ctrl, tabId);
+      targetWv = tabObj?.webview || view.webview;
+      needWaitReady = wasLazy;
+    }
+
+    if (needWaitReady && targetWv) {
+      await this.waitForWebviewInputReady(targetWv, 12000);
+    }
+
+    if (view.currentMode === "agent" && view.agentChat && typeof view.agentChat.injectContext === "function") {
+      writeSystemImageClipboard(pngDataUrl);
+      if (prompt) view.agentChat.injectContext(prompt);
+      new Notice("Agent 模式暂不支持直传图片，已复制截图到剪贴板（可 Cmd+V 粘贴）");
+      return false;
+    }
+
+    if (targetWv && typeof targetWv.executeJavaScript === "function") {
+      try {
+        const promptB64 = prompt ? toBase64Utf8(prompt) : "";
+        const js = this.buildWebviewAttachImageJS(pngDataUrl, filename, promptB64, autoSubmit);
+        const res = await targetWv.executeJavaScript(js);
+        if (typeof res === "string" && res.startsWith("IMG_OK:")) {
+          if (typeof targetWv.focus === "function") targetWv.focus();
+          new Notice(prompt ? "已将截图与说明填入 OmniChat" : "已将截图填入 OmniChat");
+          return true;
+        }
+        console.warn("[ask-gemini] OmniChat attach image returned:", res);
+      } catch (e) {
+        console.error("[ask-gemini] OmniChat attach image error:", e);
+      }
+    }
+
+    writeSystemImageClipboard(pngDataUrl);
+    if (prompt && targetWv && typeof targetWv.executeJavaScript === "function") {
+      try {
+        await targetWv.executeJavaScript(this.buildChromeInjectJS(toBase64Utf8(prompt), false, false));
+      } catch (_e) {}
+    }
+    new Notice("当前页面未接受自动插图，已复制截图到剪贴板，请在输入框按 Cmd+V 粘贴", 5000);
+    return false;
+  }
+
+  async sendImageToChrome({ pngDataUrl, prompt = "", mode = "current", url = "", autoSubmit = false } = {}) {
+    if (!pngDataUrl || !String(pngDataUrl).startsWith("data:image/")) {
+      new Notice("截图数据为空");
+      return false;
+    }
+    if (!writeSystemImageClipboard(pngDataUrl)) {
+      new Notice("写入图片剪贴板失败");
+      return false;
+    }
+
+    const hostDomain = escapeAppleScriptString(GEMINI_HOST);
+    const appPathPrefix = escapeAppleScriptString(GEMINI_HOST + "/app/");
+    const targetUrl = escapeAppleScriptString(url || GEMINI_APP_URL);
+    const frag = escapeAppleScriptString(url ? extractAppFragment(url) : extractAppFragment(this.settings.targetKeyword));
+    const injectPromptJS = prompt
+      ? escapeAppleScriptString(this.buildChromeInjectJS(toBase64Utf8(prompt), autoSubmit, false))
+      : "";
+    const submitOnly = !prompt && autoSubmit;
+    const isNew = mode === "new";
+
+    const script = `
+tell application "Google Chrome"
+  activate
+  set matched to false
+  if ${isNew ? "true" : "false"} then
+    if (count of windows) is 0 then make new window
+    tell front window to set newTab to make new tab with properties {URL:"${targetUrl}"}
+    set matched to true
+    delay 2.6
+  else
+    repeat with w in windows
+      set tabIdx to 0
+      repeat with t in tabs of w
+        set tabIdx to tabIdx + 1
+        set u to URL of t
+        if (u contains "${hostDomain}") and (("${frag}" is "" and u contains "${appPathPrefix}") or ("${frag}" is not "" and u contains "${frag}")) then
+          set active tab index of w to tabIdx
+          set index of w to 1
+          set matched to true
+          exit repeat
+        end if
+      end repeat
+      if matched then exit repeat
+    end repeat
+  end if
+  if not matched then return "NO_TARGET"
+end tell
+delay 0.25
+try
+  tell application "System Events"
+    keystroke "v" using command down
+  end tell
+on error errMsg
+  return "PASTE_BLOCKED:" & errMsg
+end try
+delay 0.45
+${injectPromptJS ? `
+try
+  tell application "Google Chrome"
+    execute active tab of front window javascript "${injectPromptJS}"
+  end tell
+end try
+` : ""}
+${submitOnly ? `
+delay 0.8
+try
+  tell application "System Events"
+    key code 36
+  end tell
+end try
+` : ""}
+return "OK"
+`;
+
+    return new Promise((resolve) => {
+      execFile("/usr/bin/osascript", ["-e", script], { timeout: 16000 }, (err, stdout, stderr) => {
+        const out = (stdout || "").trim();
+        if (err) {
+          console.error("[ask-gemini] sendImageToChrome error:", err, stderr);
+          new Notice("已复制截图到剪贴板，但切换 Chrome 失败，请手动 Cmd+V 粘贴");
+          resolve(false);
+          return;
+        }
+        if (out === "NO_TARGET") {
+          new Notice("已复制截图，但未找到已打开的 Chrome Gemini 对话标签页");
+          resolve(false);
+          return;
+        }
+        if (out.startsWith("PASTE_BLOCKED:")) {
+          new Notice("已切到 Chrome 并复制截图，请按 Cmd+V 粘贴", 5000);
+          resolve(false);
+          return;
+        }
+        new Notice("已将截图发送到 Chrome Gemini");
+        resolve(true);
+      });
+    });
   }
   rememberActiveMarkdownFile(fileOrLeaf = null) {
     let file = null;
