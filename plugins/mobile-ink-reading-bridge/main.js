@@ -3828,17 +3828,34 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         if (sourcePath && sourcePath !== st.sourcePath) {
           this.savePdfPositionForState(st, false);
           st.sourcePath = sourcePath;
+          st.mountedAt = Date.now();
           st.lastGoodPos = this.getSavedPdfPosition(rootEl, sourcePath) || null;
           st.userInteracted = false;
           st.lastUserInteractAt = 0;
-          this.beginPdfPositionRestore(st);
+          if (kind !== 'native' || !this.hasExplicitNativePdfTarget(rootEl)) {
+            this.beginPdfPositionRestore(st);
+          }
         } else if (st.wasHidden && isVisible) {
-          // Tab switched back from display:none — block zoom/layout scroll jump!
+          // Tab switched back from display:none
           st.wasHidden = false;
           st.isActive = this.app.workspace.activeLeaf === leaf;
-          st.userInteracted = false;
-          st.lastUserInteractAt = 0;
-          this.beginPdfPositionRestore(st, st.lastGoodPos);
+          if (kind === 'native') {
+            const curScrollEl = st.scrollEl || rootEl.querySelector(sel.scroll);
+            const hasSavedOffset = Boolean(
+              st.lastGoodPos && (st.lastGoodPos.pageNumber > 1 || (st.lastGoodPos.scrollTop || 0) > 24)
+            );
+            const resetToTop = !curScrollEl || curScrollEl.scrollTop <= 4;
+            if (resetToTop && hasSavedOffset && Date.now() - st.lastUserInteractAt > 2000) {
+              st.userInteracted = false;
+              st.lastUserInteractAt = 0;
+              this.beginPdfPositionRestore(st, st.lastGoodPos);
+            }
+          } else {
+            // Mobile Ink: block zoom/layout 2x*p+0.5 scroll jump on tab restore
+            st.userInteracted = false;
+            st.lastUserInteractAt = 0;
+            this.beginPdfPositionRestore(st, st.lastGoodPos);
+          }
         } else if (!isVisible) {
           st.wasHidden = true;
           st.isActive = false;
@@ -3873,21 +3890,37 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       const isNowActive = Boolean(leaf && activeLeaf === leaf);
       const isVisible = rootEl.offsetParent !== null;
       if (st.isActive && !isNowActive) {
-        // Leaving this PDF tab: flush last valid user-driven position (never hidden/jumped DOM)
-        if (isVisible && !st.restoring && Date.now() - st.lastUserInteractAt < 4000) {
+        // Leaving this PDF tab: flush last valid position (never hidden/jumped DOM)
+        if (isVisible && !st.restoring && (st.kind === 'native' || Date.now() - st.lastUserInteractAt < 4000)) {
           this.savePdfPositionForState(st, false);
         }
         st.isActive = false;
         if (!isVisible) st.wasHidden = true;
         this.cancelPdfRestore(st);
       } else if (!st.isActive && isNowActive) {
-        const shouldRestore = st.wasHidden || !isVisible || this.didPdfScrollJump(st);
+        const wasHiddenBefore = st.wasHidden;
         st.isActive = true;
         if (isVisible) st.wasHidden = false;
-        if (shouldRestore) {
-          st.userInteracted = false;
-          st.lastUserInteractAt = 0;
-          this.beginPdfPositionRestore(st, st.lastGoodPos);
+        if (st.kind === 'native') {
+          const sel = this.getPdfSelectors('native');
+          const scrollEl = st.scrollEl || rootEl.querySelector(sel.scroll);
+          const hasSavedOffset = Boolean(
+            st.lastGoodPos && (st.lastGoodPos.pageNumber > 1 || (st.lastGoodPos.scrollTop || 0) > 24)
+          );
+          const resetToTop = !scrollEl || scrollEl.scrollTop <= 4;
+          if (wasHiddenBefore && resetToTop && hasSavedOffset && Date.now() - st.lastUserInteractAt > 2000) {
+            st.userInteracted = false;
+            st.lastUserInteractAt = 0;
+            this.beginPdfPositionRestore(st, st.lastGoodPos);
+          }
+        } else {
+          const allowJumpCheck = Date.now() - st.lastUserInteractAt > 3500;
+          const shouldRestore = wasHiddenBefore || !isVisible || (allowJumpCheck && this.didPdfScrollJump(st));
+          if (shouldRestore) {
+            st.userInteracted = false;
+            st.lastUserInteractAt = 0;
+            this.beginPdfPositionRestore(st, st.lastGoodPos);
+          }
         }
       } else if (!isVisible) {
         st.wasHidden = true;
@@ -3951,6 +3984,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       sourcePath,
       view,
       leaf,
+      mountedAt: Date.now(),
       isActive: Boolean(leaf && this.app.workspace.activeLeaf === leaf),
       wasHidden: rootEl.offsetParent === null,
       lastGoodPos: savedSeed || null,
@@ -4001,12 +4035,12 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     };
     const onDocNavPointerDown = (ev) => {
-      if (!state.isActive) return;
+      if (rootEl.offsetParent === null) return;
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
       if (
         target.closest(
-          '.mobile-ink-pdf-page-nav, .mobile-ink-pdf-link, .pdf-toolbar, .pdf-findbar, .pdf-outline-view, .pdf-sidebar-container, .linkAnnotation, .workspace-leaf-content[data-type*="outline"], .xu-quiet-outline, .mobile-ink-outline'
+          '.mobile-ink-pdf-page-nav, .mobile-ink-pdf-link, .pdf-toolbar, .pdf-findbar, .pdf-outline-view, .pdf-sidebar-container, .linkAnnotation, .workspace-leaf-content[data-type*="outline"], .quiet-outline, .xu-quiet-outline, .n-tree, .n-tree-node, .tree-item-self, .mobile-ink-outline, .internal-link'
         )
       ) {
         state.userInteracted = true;
@@ -4063,7 +4097,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.bindPdfScrollElement(state, scrollEl);
     }
 
-    this.beginPdfPositionRestore(state, savedSeed);
+    if (kind !== 'native' || !this.hasExplicitNativePdfTarget(rootEl)) {
+      this.beginPdfPositionRestore(state, savedSeed);
+    }
   }
 
   isPdfInkDrawingOrOverlayMode(rootEl) {
@@ -4096,13 +4132,23 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         state.wasHidden = true;
         return;
       }
-      const recentUser = state.userInteracted && Date.now() - state.lastUserInteractAt < 2500;
-      if (!recentUser) {
-        // Programmatic scroll jump (e.g. Mobile Ink's 2x*p+0.5 bug on zoom/tab restore): block save & snap back!
-        if (state.lastGoodPos && this.didPdfScrollJump(state)) {
-          this.beginPdfPositionRestore(state, state.lastGoodPos);
+      if (state.kind === 'native') {
+        const earlyTopZero =
+          scrollEl.scrollTop <= 4 &&
+          !state.userInteracted &&
+          Date.now() - (state.mountedAt || 0) < 1500 &&
+          state.lastGoodPos &&
+          (state.lastGoodPos.pageNumber > 1 || (state.lastGoodPos.scrollTop || 0) > 24);
+        if (earlyTopZero) return;
+      } else {
+        const recentUser = state.userInteracted && Date.now() - state.lastUserInteractAt < 2500;
+        if (!recentUser) {
+          // Programmatic scroll jump (e.g. Mobile Ink's 2x*p+0.5 bug on zoom/tab restore): block save & snap back!
+          if (state.lastGoodPos && this.didPdfScrollJump(state)) {
+            this.beginPdfPositionRestore(state, state.lastGoodPos);
+          }
+          return;
         }
-        return;
       }
       if (state.saveTimer !== null) window.clearTimeout(state.saveTimer);
       state.saveTimer = window.setTimeout(() => {
@@ -4238,12 +4284,25 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
   savePdfPositionForState(state, immediate = false) {
     if (!state || !state.sourcePath || !state.rootEl || !state.rootEl.isConnected) return;
-    if (state.restoring || !state.userInteracted) return;
+    if (state.restoring) return;
     if (state.rootEl.offsetParent === null) return;
-    if (Date.now() - state.lastUserInteractAt > 4000) return;
+    if (state.kind !== 'native') {
+      if (!state.userInteracted) return;
+      if (Date.now() - state.lastUserInteractAt > 4000) return;
+    }
     const sel = this.getPdfSelectors(state.kind || 'ink');
     const scrollEl = state.scrollEl || state.rootEl.querySelector(sel.scroll);
     if (!scrollEl || scrollEl.scrollHeight < 100) return;
+    if (
+      state.kind === 'native' &&
+      scrollEl.scrollTop <= 4 &&
+      !state.userInteracted &&
+      Date.now() - (state.mountedAt || 0) < 1500 &&
+      state.lastGoodPos &&
+      (state.lastGoodPos.pageNumber > 1 || (state.lastGoodPos.scrollTop || 0) > 24)
+    ) {
+      return;
+    }
     const pos = this.measurePdfPosition(state.rootEl, scrollEl, state.kind);
     if (!pos) return;
     this.settings.pdfPositions[state.sourcePath] = pos;
@@ -4258,6 +4317,28 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     } else {
       this.scheduleSaveSettings(300);
     }
+  }
+
+  hasExplicitNativePdfTarget(rootEl) {
+    try {
+      const { view, leaf } = this.getPdfInfoForRoot(rootEl);
+      const vs = leaf?.getViewState?.()?.state || null;
+      const es = view?.getEphemeralState?.() || null;
+      const candidates = [
+        vs?.subpath,
+        vs?.eState?.subpath,
+        es?.subpath,
+        view?.viewer?.child?.subpath,
+        view?.viewer?.child?.pdfViewer?.initialBookmark,
+      ];
+      for (const c of candidates) {
+        if (typeof c === 'string' && /#?(page|selection|annotation|nameddest|height|offset)=/i.test(c)) {
+          return true;
+        }
+      }
+      if (Number(vs?.page) > 1 || Number(es?.page) > 1) return true;
+    } catch (_e) {}
+    return false;
   }
 
   flushAllPdfPositions(immediate = false) {
