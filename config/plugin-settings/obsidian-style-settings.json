@@ -10,5 +10,7 @@
   "left-sidebar-tabs-visibility@@hide-left-tab-easy-sync": false,
   "minimal-advanced@@cursor": "pointer",
   "left-sidebar-autohide-bars@@autohide-left-ribbon": true,
-  "left-sidebar-tabs-visibility@@hide-left-tab-bar-all": false
+  "left-sidebar-tabs-visibility@@hide-left-tab-bar-all": false,
+  "leesin-note-reading-unified@@nr-margin-x": 82,
+  "leesin-note-reading-unified@@nr-p-spacing": 0.75
 }

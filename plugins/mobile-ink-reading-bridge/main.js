@@ -18,6 +18,419 @@ function parseFontStyleAttr(attrText) {
   return parts.join('; ');
 }
 
+function parseLineInlineTagPairs(lineText, lineFrom = 0) {
+  const pairs = [];
+  const stack = [];
+  const orphanCloses = [];
+  if (!lineText || lineText.indexOf('<') === -1 || !/<\/?(?:font|u)\b/i.test(lineText)) {
+    return { pairs, unclosedOpens: stack, orphanCloses };
+  }
+  const tagRe = /(`+)|<font\b([^>\n]*)>|<\/font>|<u(?:\s[^>\n]*)?>|<\/u>/gi;
+  let inCodeTicks = '';
+  let m;
+  while ((m = tagRe.exec(lineText)) !== null) {
+    const full = m[0];
+    if (m[1]) {
+      if (!inCodeTicks) inCodeTicks = m[1];
+      else if (m[1] === inCodeTicks) inCodeTicks = '';
+      continue;
+    }
+    if (inCodeTicks) continue;
+    const absFrom = lineFrom + m.index;
+    const absTo = absFrom + full.length;
+    const lower = full.toLowerCase();
+    if (lower.startsWith('<font')) {
+      stack.push({ type: 'font', openTag: full, closeTag: '</font>', from: absFrom, to: absTo, style: parseFontStyleAttr(m[2]) });
+    } else if (lower === '</font>') {
+      let matched = false;
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k].type === 'font') {
+          const open = stack.splice(k, 1)[0];
+          pairs.push({
+            type: 'font',
+            openTag: open.openTag,
+            closeTag: '</font>',
+            openFrom: open.from,
+            openTo: open.to,
+            closeFrom: absFrom,
+            closeTo: absTo,
+            style: open.style,
+          });
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) orphanCloses.push({ type: 'font', closeTag: full, from: absFrom, to: absTo });
+    } else if (lower.startsWith('<u')) {
+      stack.push({ type: 'u', openTag: full, closeTag: '</u>', from: absFrom, to: absTo, style: '' });
+    } else if (lower === '</u>') {
+      let matched = false;
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k].type === 'u') {
+          const open = stack.splice(k, 1)[0];
+          pairs.push({
+            type: 'u',
+            openTag: open.openTag,
+            closeTag: '</u>',
+            openFrom: open.from,
+            openTo: open.to,
+            closeFrom: absFrom,
+            closeTo: absTo,
+            style: '',
+          });
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) orphanCloses.push({ type: 'u', closeTag: full, from: absFrom, to: absTo });
+    }
+  }
+  pairs.sort((a, b) => a.openFrom - b.openFrom);
+  return {
+    pairs,
+    unclosedOpens: stack.map((x) => ({ type: x.type, openTag: x.openTag, closeTag: x.closeTag, from: x.from, to: x.to })),
+    orphanCloses,
+  };
+}
+
+function prevCharStart(text, idx) {
+  if (idx <= 0) return 0;
+  let i = idx - 1;
+  if (i > 0) {
+    const lo = text.charCodeAt(i);
+    const hi = text.charCodeAt(i - 1);
+    if (lo >= 0xDC00 && lo <= 0xDFFF && hi >= 0xD800 && hi <= 0xDBFF) {
+      i -= 1;
+    }
+  }
+  return i;
+}
+
+function nextCharEnd(text, idx) {
+  if (idx >= text.length) return text.length;
+  let i = idx + 1;
+  if (i < text.length) {
+    const hi = text.charCodeAt(idx);
+    const lo = text.charCodeAt(i);
+    if (hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF) {
+      i += 1;
+    }
+  }
+  return i;
+}
+
+function stripEmptyInlineTagsInLine(text) {
+  if (!text || text.indexOf('<') === -1 || !/<\/?(?:font|u)\b/i.test(text)) return text;
+  let cur = text;
+  for (let pass = 0; pass < 8; pass++) {
+    const parsed = parseLineInlineTagPairs(cur, 0);
+    const emptyPairs = parsed.pairs.filter((p) => p.openTo === p.closeFrom);
+    if (!emptyPairs.length) break;
+    // Remove innermost empty pairs first
+    const ranges = emptyPairs
+      .map((p) => ({ from: p.openFrom, to: p.closeTo }))
+      .sort((a, b) => b.from - a.from);
+    let next = cur;
+    let lastFrom = Infinity;
+    for (const r of ranges) {
+      if (r.to > lastFrom) continue;
+      next = next.slice(0, r.from) + next.slice(r.to);
+      lastFrom = r.from;
+    }
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function healLineInlineTagBalance(text) {
+  if (!text || text.indexOf('<') === -1 || !/<\/?(?:font|u)\b/i.test(text)) return text;
+  let cur = stripEmptyInlineTagsInLine(text);
+  const parsed = parseLineInlineTagPairs(cur, 0);
+  if (!parsed.orphanCloses.length && !parsed.unclosedOpens.length) return cur;
+
+  const removals = [];
+  for (const oc of parsed.orphanCloses) {
+    removals.push({ from: oc.from, to: oc.to });
+  }
+  const closersToAppend = [];
+  const opensAsc = [...parsed.unclosedOpens].sort((a, b) => a.from - b.from);
+  for (let i = 0; i < opensAsc.length; i++) {
+    const op = opensAsc[i];
+    const after = cur.slice(op.to);
+    if (!after.trim()) {
+      removals.push({ from: op.from, to: op.to });
+    } else {
+      closersToAppend.push(op.closeTag);
+    }
+  }
+  removals.sort((a, b) => b.from - a.from);
+  let lastFrom = Infinity;
+  for (const r of removals) {
+    if (r.to > lastFrom) continue;
+    cur = cur.slice(0, r.from) + cur.slice(r.to);
+    lastFrom = r.from;
+  }
+  if (closersToAppend.length) {
+    cur += closersToAppend.reverse().join('');
+  }
+  return stripEmptyInlineTagsInLine(cur);
+}
+
+function computeInlineTagGuardSpec({
+  startDoc,
+  newDoc,
+  hunks,
+  isUndoRedo,
+  isLivePreviewMode,
+  isLineInFence,
+  isDeleteBackward,
+  isDeleteForward,
+}) {
+  if (!isLivePreviewMode || isUndoRedo) return null;
+  if (!Array.isArray(hunks) || hunks.length === 0 || hunks.length > 4) return null;
+  let totalSpan = 0;
+  for (const h of hunks) {
+    totalSpan += Math.abs(h.toA - h.fromA) + (h.ins ? h.ins.length : 0);
+    if (totalSpan > 4000) return null;
+  }
+
+  // Rule A: Single-hunk Enter / line split touching a line with balanced inline tags
+  if (hunks.length === 1 && hunks[0].ins && hunks[0].ins.includes('\n')) {
+    const h = hunks[0];
+    const lineA = startDoc.lineAt(h.fromA);
+    const endLineA = startDoc.lineAt(Math.min(h.toA, startDoc.length));
+    if (lineA.number === endLineA.number && !isLineInFence(lineA.number)) {
+      const parsed = parseLineInlineTagPairs(lineA.text, lineA.from);
+      if (parsed.pairs.length > 0) {
+        const enclosing = parsed.pairs.filter((p) => p.openTo <= h.fromA && h.fromA <= p.closeFrom);
+        if (enclosing.length > 0) {
+          // Subcase A1: pure caret Enter immediately before closing tag(s)
+          if (h.fromA === h.toA && h.ins.startsWith('\n')) {
+            let shifted = h.fromA;
+            const remaining = [...enclosing];
+            while (remaining.length > 0) {
+              const inner = remaining[remaining.length - 1];
+              if (inner.closeFrom === shifted) {
+                shifted = inner.closeTo;
+                remaining.pop();
+              } else {
+                break;
+              }
+            }
+            if (shifted !== h.fromA && remaining.length === 0) {
+              return {
+                kind: 'shift-after-close',
+                changes: [{ from: shifted, to: shifted, insert: h.ins }],
+                selection: { anchor: shifted + h.ins.length, head: shifted + h.ins.length },
+              };
+            }
+            if (shifted !== h.fromA && remaining.length > 0) {
+              // Fall through to Subcase A2 starting from shifted position with only outer tags
+              const nlIdx = h.ins.indexOf('\n');
+              const beforeNl = h.ins.slice(0, nlIdx);
+              const afterNl = h.ins.slice(nlIdx + 1);
+              const pMatch = afterNl.match(/^([ \t]*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)|[ \t]*(?:>\s*)+|[ \t]*)/);
+              const blockPrefix = pMatch ? pMatch[1] : '';
+              const afterPrefix = afterNl.slice(blockPrefix.length);
+              const closeSeq = remaining.slice().reverse().map((p) => p.closeTag).join('');
+              const openSeq = remaining.map((p) => p.openTag).join('');
+              const replacement = beforeNl + closeSeq + '\n' + blockPrefix + openSeq + afterPrefix;
+              const caret = shifted + beforeNl.length + closeSeq.length + 1 + blockPrefix.length + openSeq.length + afterPrefix.length;
+              return {
+                kind: 'split-outer-tags',
+                changes: [{ from: shifted, to: shifted, insert: replacement }],
+                selection: { anchor: caret, head: caret },
+              };
+            }
+          }
+
+          // Subcase A2: Enter / split strictly inside active inline tag(s)
+          const inner = enclosing[enclosing.length - 1];
+          const nlIdx = h.ins.indexOf('\n');
+          const beforeNl = h.ins.slice(0, nlIdx);
+          const afterNl = h.ins.slice(nlIdx + 1);
+          const pMatch = afterNl.match(/^([ \t]*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)|[ \t]*(?:>\s*)+|[ \t]*)/);
+          const blockPrefix = pMatch ? pMatch[1] : '';
+          const afterPrefix = afterNl.slice(blockPrefix.length);
+
+          // If caret is at the very start of the innermost tag with empty beforeNl, shift BEFORE opening tag
+          if (h.fromA === h.toA && beforeNl === '' && h.fromA === inner.openTo) {
+            let shiftStart = inner.openFrom;
+            for (let k = enclosing.length - 2; k >= 0; k--) {
+              if (enclosing[k].openTo === shiftStart) {
+                shiftStart = enclosing[k].openFrom;
+              } else {
+                break;
+              }
+            }
+            const insertion = h.ins;
+            return {
+              kind: 'shift-before-open',
+              changes: [{ from: shiftStart, to: shiftStart, insert: insertion }],
+              selection: { anchor: shiftStart + insertion.length, head: shiftStart + insertion.length },
+            };
+          }
+
+          // Only split tags whose closeFrom is >= h.toA
+          const activeTags = enclosing.filter((p) => p.closeFrom >= h.toA);
+          if (activeTags.length > 0) {
+            const innerActive = activeTags[activeTags.length - 1];
+            const rightInside = startDoc.sliceString(h.toA, innerActive.closeFrom);
+            const hasRightText = (rightInside + afterPrefix).trim().length > 0;
+            const closeSeq = activeTags.slice().reverse().map((p) => p.closeTag).join('');
+            const openSeq = activeTags.map((p) => p.openTag).join('');
+
+            if (hasRightText) {
+              const replacement = beforeNl + closeSeq + '\n' + blockPrefix + openSeq + afterPrefix;
+              const caret = h.fromA + beforeNl.length + closeSeq.length + 1 + blockPrefix.length + openSeq.length + afterPrefix.length;
+              return {
+                kind: 'split-inline-tags',
+                changes: [{ from: h.fromA, to: h.toA, insert: replacement }],
+                selection: { anchor: caret, head: caret },
+              };
+            } else {
+              // Nothing non-whitespace remains before close tag(s): place newline after close tags
+              const outerCloseEnd = activeTags[0].closeTo;
+              const replacement = beforeNl + closeSeq + '\n' + blockPrefix + afterPrefix;
+              const caret = h.fromA + replacement.length;
+              return {
+                kind: 'close-and-newline',
+                changes: [{ from: h.fromA, to: outerCloseEnd, insert: replacement }],
+                selection: { anchor: caret, head: caret },
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Rule B: Single-hunk atomic tag edge deletion (Backspace / Delete hitting hidden tag boundary)
+  if (hunks.length === 1 && !hunks[0].ins && hunks[0].fromA < hunks[0].toA) {
+    const h = hunks[0];
+    const lineA = startDoc.lineAt(h.fromA);
+    const endLineA = startDoc.lineAt(Math.min(h.toA, startDoc.length));
+    if (lineA.number === endLineA.number && !isLineInFence(lineA.number)) {
+      const parsed = parseLineInlineTagPairs(lineA.text, lineA.from);
+      for (const p of parsed.pairs) {
+        if (h.fromA === p.closeFrom && h.toA === p.closeTo) {
+          if (isDeleteForward) {
+            if (p.closeTo < lineA.to) {
+              const nextEnd = lineA.from + nextCharEnd(lineA.text, p.closeTo - lineA.from);
+              return {
+                kind: 'forward-delete-after-close',
+                changes: [{ from: p.closeTo, to: nextEnd, insert: '' }],
+                selection: { anchor: p.closeFrom, head: p.closeFrom },
+              };
+            } else if (p.closeTo < startDoc.length) {
+              return {
+                kind: 'forward-delete-newline-after-close',
+                changes: [{ from: p.closeTo, to: p.closeTo + 1, insert: '' }],
+                selection: { anchor: p.closeFrom, head: p.closeFrom },
+              };
+            }
+            return { kind: 'noop-at-eof', changes: [], selection: { anchor: p.closeFrom, head: p.closeFrom } };
+          }
+          // Default / Backspace hitting closing tag: delete last char INSIDE the tag
+          if (p.openTo < p.closeFrom) {
+            const chStart = lineA.from + prevCharStart(lineA.text, p.closeFrom - lineA.from);
+            if (chStart === p.openTo) {
+              return {
+                kind: 'delete-last-char-remove-tag',
+                changes: [{ from: p.openFrom, to: p.closeTo, insert: '' }],
+                selection: { anchor: p.openFrom, head: p.openFrom },
+              };
+            }
+            return {
+              kind: 'backspace-inside-before-close',
+              changes: [{ from: chStart, to: p.closeFrom, insert: '' }],
+              selection: { anchor: chStart, head: chStart },
+            };
+          }
+          return {
+            kind: 'delete-empty-tag',
+            changes: [{ from: p.openFrom, to: p.closeTo, insert: '' }],
+            selection: { anchor: p.openFrom, head: p.openFrom },
+          };
+        }
+
+        if (h.fromA === p.openFrom && h.toA === p.openTo) {
+          if (isDeleteBackward) {
+            if (p.openFrom > lineA.from) {
+              const prevStart = lineA.from + prevCharStart(lineA.text, p.openFrom - lineA.from);
+              const newCaret = prevStart + (p.openTo - p.openFrom);
+              return {
+                kind: 'backspace-before-open',
+                changes: [{ from: prevStart, to: p.openFrom, insert: '' }],
+                selection: { anchor: newCaret, head: newCaret },
+              };
+            } else if (p.openFrom > 0) {
+              const newCaret = p.openFrom - 1 + (p.openTo - p.openFrom);
+              return {
+                kind: 'backspace-newline-before-open',
+                changes: [{ from: p.openFrom - 1, to: p.openFrom, insert: '' }],
+                selection: { anchor: newCaret, head: newCaret },
+              };
+            }
+            return { kind: 'noop-at-bof', changes: [], selection: { anchor: p.openTo, head: p.openTo } };
+          }
+          // Default / Forward Delete hitting opening tag: delete first char INSIDE the tag
+          if (p.openTo < p.closeFrom) {
+            const chEnd = lineA.from + nextCharEnd(lineA.text, p.openTo - lineA.from);
+            if (chEnd === p.closeFrom) {
+              return {
+                kind: 'forward-delete-last-char-remove-tag',
+                changes: [{ from: p.openFrom, to: p.closeTo, insert: '' }],
+                selection: { anchor: p.openFrom, head: p.openFrom },
+              };
+            }
+            return {
+              kind: 'forward-delete-inside-after-open',
+              changes: [{ from: p.openTo, to: chEnd, insert: '' }],
+              selection: { anchor: p.openTo, head: p.openTo },
+            };
+          }
+          return {
+            kind: 'delete-empty-tag',
+            changes: [{ from: p.openFrom, to: p.closeTo, insert: '' }],
+            selection: { anchor: p.openFrom, head: p.openFrom },
+          };
+        }
+      }
+    }
+  }
+
+  // Rule C: Universal post-edit line-level balance self-heal on touched lines
+  const touchedLines = new Set();
+  for (const h of hunks) {
+    const ln1 = newDoc.lineAt(Math.min(h.fromB, newDoc.length)).number;
+    const ln2 = newDoc.lineAt(Math.min(h.toB, newDoc.length)).number;
+    for (let ln = ln1; ln <= ln2; ln++) {
+      touchedLines.add(ln);
+      if (touchedLines.size > 20) return null;
+    }
+  }
+  const repairChanges = [];
+  for (const ln of Array.from(touchedLines).sort((a, b) => a - b)) {
+    if (ln < 1 || ln > newDoc.lines) continue;
+    if (isLineInFence(ln)) continue;
+    const line = newDoc.line(ln);
+    if (line.text.indexOf('<') === -1 || !/<\/?(?:font|u)\b/i.test(line.text)) continue;
+    const healed = healLineInlineTagBalance(line.text);
+    if (healed !== line.text) {
+      repairChanges.push({ from: line.from, to: line.to, insert: healed });
+    }
+  }
+  if (repairChanges.length > 0) {
+    return {
+      kind: 'self-heal-lines',
+      repairChanges,
+    };
+  }
+  return null;
+}
+
 function buildLivePreviewHideStyleTagsExtension() {
   let cmView;
   try {
@@ -28,9 +441,15 @@ function buildLivePreviewHideStyleTagsExtension() {
   const { ViewPlugin, Decoration, EditorView } = cmView || {};
   if (!ViewPlugin || !Decoration || !EditorView) return null;
   let StateField = null;
+  let EditorState = null;
+  let Annotation = null;
   try {
-    StateField = require('@codemirror/state')?.StateField || null;
+    const cmState = require('@codemirror/state');
+    StateField = cmState?.StateField || null;
+    EditorState = cmState?.EditorState || null;
+    Annotation = cmState?.Annotation || null;
   } catch (_e) {}
+  const INLINE_TAG_GUARD_ANNOTATION = Annotation ? Annotation.define() : null;
 
   const updateFenceState = (lineText, state) => {
     const trimmed = lineText.trimStart();
@@ -246,6 +665,18 @@ function buildLivePreviewHideStyleTagsExtension() {
     }
   );
 
+  const isLineInFenceFromState = (state, lineNo) => {
+    if (!fenceField) return false;
+    const fenceLines = state.field(fenceField, false) || [];
+    let inside = false;
+    for (let i = 0; i < fenceLines.length; i++) {
+      if (fenceLines[i] === lineNo) return true;
+      if (fenceLines[i] > lineNo) break;
+      inside = !inside;
+    }
+    return inside;
+  };
+
   const ext = [
     plugin,
     EditorView.atomicRanges.of((view) => {
@@ -253,6 +684,60 @@ function buildLivePreviewHideStyleTagsExtension() {
       return inst ? inst.atomic : Decoration.none;
     })
   ];
+  if (EditorState && EditorState.transactionFilter) {
+    ext.push(
+      EditorState.transactionFilter.of((tr) => {
+        if (!tr.docChanged) return tr;
+        if (INLINE_TAG_GUARD_ANNOTATION && tr.annotation(INLINE_TAG_GUARD_ANNOTATION)) return tr;
+        if (!isLivePreview(tr.startState)) return tr;
+        const isUndoRedo = Boolean(tr.isUserEvent?.('undo') || tr.isUserEvent?.('redo'));
+        if (isUndoRedo) return tr;
+
+        const hunks = [];
+        tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+          hunks.push({ fromA, toA, fromB, toB, ins: inserted.toString() });
+        });
+        if (!hunks.length || hunks.length > 4) return tr;
+
+        const isDeleteBackward = Boolean(tr.isUserEvent?.('delete.backward'));
+        const isDeleteForward = Boolean(tr.isUserEvent?.('delete.forward'));
+        const spec = computeInlineTagGuardSpec({
+          startDoc: tr.startState.doc,
+          newDoc: tr.newDoc,
+          hunks,
+          isUndoRedo,
+          isLivePreviewMode: true,
+          isLineInFence: (ln) => isLineInFenceFromState(tr.startState, ln),
+          isDeleteBackward,
+          isDeleteForward,
+        });
+        if (!spec) return tr;
+
+        if (spec.kind === 'self-heal-lines' && spec.repairChanges?.length) {
+          const repairSet = tr.state.changes(spec.repairChanges);
+          const composed = tr.changes.compose(repairSet);
+          const nextAnchor = repairSet.mapPos(tr.newSelection.main.anchor, 1);
+          const nextHead = repairSet.mapPos(tr.newSelection.main.head, 1);
+          return {
+            changes: composed,
+            selection: { anchor: nextAnchor, head: nextHead },
+            scrollIntoView: tr.scrollIntoView,
+            annotations: INLINE_TAG_GUARD_ANNOTATION ? [INLINE_TAG_GUARD_ANNOTATION.of(true)] : [],
+          };
+        }
+
+        if (Array.isArray(spec.changes)) {
+          return {
+            changes: spec.changes,
+            selection: spec.selection,
+            scrollIntoView: tr.scrollIntoView,
+            annotations: INLINE_TAG_GUARD_ANNOTATION ? [INLINE_TAG_GUARD_ANNOTATION.of(true)] : [],
+          };
+        }
+        return tr;
+      })
+    );
+  }
   if (fenceField) ext.unshift(fenceField);
   return ext;
 }
