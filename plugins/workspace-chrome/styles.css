@@ -90,6 +90,39 @@
 	text-align: center;
 }
 
+.wc-preset-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+}
+
+.wc-timing-ctrl {
+	gap: 8px;
+}
+
+.wc-timing-range {
+	width: 132px;
+}
+
+.wc-ms-val {
+	min-width: 48px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.wc-ms-input {
+	width: 64px;
+	height: 24px;
+	padding: 0 6px;
+	border-radius: 5px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: 11.5px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
 
 /* === Module 1: Bar Manager === */
 /* Bar Manager */
@@ -568,9 +601,9 @@ body.wc-autohide-managed.disable-autohide-left-sidebar:not(.disable-autohide-lef
   opacity: 0 !important;
   box-shadow: none !important;
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease,
-    box-shadow 180ms ease !important;
+    transform var(--wc-ah-hide-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--wc-ah-hide-ms, 200ms) ease,
+    box-shadow var(--wc-ah-hide-ms, 200ms) ease !important;
 }
 
 body.wc-autohide-managed.disable-autohide-left-sidebar:not(.disable-autohide-left-top-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-tabs.mod-top > .workspace-tab-header-container:hover,
@@ -582,6 +615,10 @@ body.wc-autohide-managed.disable-autohide-left-sidebar:not(.disable-autohide-lef
   transform: translateY(0) !important;
   opacity: 1 !important;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18) !important;
+  transition:
+    transform var(--wc-ah-show-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--wc-ah-show-ms, 200ms) ease,
+    box-shadow var(--wc-ah-show-ms, 200ms) ease !important;
 }
 
 /* 收起态禁止内部按钮在盲区被误点，展开态恢复点击 */
@@ -604,9 +641,9 @@ body.wc-autohide-managed:not(.disable-autohide-left-bottom-bar) .workspace-split
   opacity: 0 !important;
   box-shadow: none !important;
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease,
-    box-shadow 180ms ease !important;
+    transform var(--wc-ah-hide-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--wc-ah-hide-ms, 200ms) ease,
+    box-shadow var(--wc-ah-hide-ms, 200ms) ease !important;
 }
 
 body.wc-autohide-managed:not(.disable-autohide-left-bottom-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-sidedock-vault-profile:hover,
@@ -615,6 +652,10 @@ body.wc-autohide-managed:not(.disable-autohide-left-bottom-bar) .workspace-split
   transform: translateY(0) !important;
   opacity: 1 !important;
   box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.18) !important;
+  transition:
+    transform var(--wc-ah-show-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--wc-ah-show-ms, 200ms) ease,
+    box-shadow var(--wc-ah-show-ms, 200ms) ease !important;
 }
 
 body.wc-autohide-managed:not(.disable-autohide-left-bottom-bar) .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed) .workspace-sidedock-vault-profile:not(:hover):not(:focus-within):not(:has(.has-active-menu)) > * {
@@ -635,9 +676,9 @@ body.wc-autohide-managed.autohide-left-ribbon .workspace-ribbon:is(.mod-left, .m
   opacity: 0 !important;
   box-shadow: none !important;
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms ease,
-    box-shadow 180ms ease !important;
+    transform var(--wc-ah-hide-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--wc-ah-hide-ms, 200ms) ease,
+    box-shadow var(--wc-ah-hide-ms, 200ms) ease !important;
 }
 
 body.wc-autohide-managed.autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary):hover,
@@ -645,6 +686,10 @@ body.wc-autohide-managed.autohide-left-ribbon .workspace-ribbon:is(.mod-left, .m
   transform: translateX(0) !important;
   opacity: 1 !important;
   box-shadow: 6px 0 18px rgba(0, 0, 0, 0.18) !important;
+  transition:
+    transform var(--wc-ah-show-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--wc-ah-show-ms, 200ms) ease,
+    box-shadow var(--wc-ah-show-ms, 200ms) ease !important;
 }
 
 body.wc-autohide-managed.autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary):not(:hover):not(:focus-within) > * {
@@ -669,8 +714,8 @@ body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-left-sidebar) .wo
   pointer-events: none !important;
   transform: translateX(calc(-100% - var(--autohide-ribbon-w, var(--ribbon-width, 44px)) - 12px)) !important;
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms ease !important;
+    transform var(--wc-ah-hide-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--wc-ah-hide-ms, 200ms) ease !important;
   will-change: transform;
 }
 
@@ -705,8 +750,8 @@ body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-left-sidebar).aut
   pointer-events: none !important;
   transform: translateX(calc(-100% - 8px)) !important;
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms ease !important;
+    transform var(--wc-ah-hide-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--wc-ah-hide-ms, 200ms) ease !important;
   will-change: transform;
 }
 
@@ -715,6 +760,9 @@ body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-left-sidebar).aut
 body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace-ribbon:is(.mod-left, .mod-primary):has(.has-active-menu) {
   transform: translateX(0) !important;
   pointer-events: auto !important;
+  transition:
+    transform var(--wc-ah-show-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--wc-ah-show-ms, 200ms) ease !important;
 }
 
 body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-left-sidebar).autohide-left-ribbon .workspace.is-left-autohide-open > .workspace-split:is(.mod-left-split, .mod-primary-split):not(.is-sidedock-collapsed),
@@ -724,6 +772,9 @@ body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-left-sidebar) .wo
   transform: translateX(0) !important;
   pointer-events: auto !important;
   box-shadow: 10px 0 28px rgba(0, 0, 0, 0.36) !important;
+  transition:
+    transform var(--wc-ah-show-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--wc-ah-show-ms, 200ms) ease !important;
 }
 
 /* 4B. 若关闭了 Ribbon 自动隐藏：Ribbon 常驻，左侧边栏在其右侧边缘滑出 */
@@ -762,8 +813,8 @@ body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-right-sidebar) .w
   pointer-events: none !important;
   transform: translateX(calc(100% + 12px)) !important;
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 200ms ease !important;
+    transform var(--wc-ah-hide-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--wc-ah-hide-ms, 200ms) ease !important;
   will-change: transform;
 }
 
@@ -784,6 +835,9 @@ body.wc-autohide-managed:not(.is-mobile):not(.disable-autohide-right-sidebar) .w
   transform: translateX(0) !important;
   pointer-events: auto !important;
   box-shadow: -10px 0 28px rgba(0, 0, 0, 0.36) !important;
+  transition:
+    transform var(--wc-ah-show-ms, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--wc-ah-show-ms, 200ms) ease !important;
 }
 
 /* 收起态屏蔽内部子元素点击，展开态稳定放行防止 <webview> 命中区振荡跳动 */

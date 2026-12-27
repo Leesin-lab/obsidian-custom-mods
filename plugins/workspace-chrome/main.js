@@ -156,6 +156,11 @@ const DEFAULT_SETTINGS = {
     leftTopBar: true,
     leftBottomBar: true,
     leftRibbon: true,
+    openDelayMs: 140,
+    closeDelayMs: 380,
+    showDurationMs: 200,
+    hideDurationMs: 200,
+    blurCloseDelayMs: 300,
   },
   vtColors: {
     enabled: true,
@@ -179,6 +184,12 @@ const DEFAULT_SETTINGS = {
     colorOrder: [...DEFAULT_COLOR_ORDER],
   },
 };
+
+function clampMs(val, fallback, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
 
 function safeAttrKey(raw) {
   return String(raw || "")
@@ -629,6 +640,8 @@ class WorkspaceChromePlugin extends Plugin {
       "disable-autohide-left-bottom-bar",
       "autohide-left-ribbon"
     );
+    document.documentElement.style.removeProperty("--wc-ah-show-ms");
+    document.documentElement.style.removeProperty("--wc-ah-hide-ms");
 
     // Teardown VT Folder Colors DOM & hooks
     this.teardownVtFolderColors(true);
@@ -669,6 +682,11 @@ class WorkspaceChromePlugin extends Plugin {
         leftTopBar: rawAuto.leftTopBar !== false,
         leftBottomBar: rawAuto.leftBottomBar !== false,
         leftRibbon: rawAuto.leftRibbon !== false,
+        openDelayMs: clampMs(rawAuto.openDelayMs, 140, 0, 1000),
+        closeDelayMs: clampMs(rawAuto.closeDelayMs, 380, 0, 2000),
+        showDurationMs: clampMs(rawAuto.showDurationMs, 200, 0, 800),
+        hideDurationMs: clampMs(rawAuto.hideDurationMs, 200, 0, 800),
+        blurCloseDelayMs: clampMs(rawAuto.blurCloseDelayMs, 300, 0, 1500),
       },
       vtColors: {
         ...DEFAULT_SETTINGS.vtColors,
@@ -1067,6 +1085,12 @@ class WorkspaceChromePlugin extends Plugin {
     document.body.classList.toggle("disable-autohide-left-bottom-bar", !leftBottomOn);
     document.body.classList.toggle("autohide-left-ribbon", ribbonOn);
 
+    // Push live CSS animation duration variables for independent show/hide speeds
+    const showMs = clampMs(ah.showDurationMs, 200, 0, 800);
+    const hideMs = clampMs(ah.hideDurationMs, 200, 0, 800);
+    document.documentElement.style.setProperty("--wc-ah-show-ms", `${showMs}ms`);
+    document.documentElement.style.setProperty("--wc-ah-hide-ms", `${hideMs}ms`);
+
     if (this._autohideCtrl) {
       if (!leftOn) this._autohideCtrl.closeLeft();
       if (!rightOn) this._autohideCtrl.closeRight();
@@ -1235,14 +1259,29 @@ class WorkspaceChromePlugin extends Plugin {
       st.isOpen = false;
     };
 
-    const scheduleOpen = (st, delay = 140) => {
+    const getOpenDelayMs = () => clampMs(this.settings.autohide.openDelayMs, 140, 0, 1000);
+    const getCloseDelayMs = () => clampMs(this.settings.autohide.closeDelayMs, 380, 0, 2000);
+    const getBlurCloseDelayMs = () => clampMs(this.settings.autohide.blurCloseDelayMs, 300, 0, 1500);
+
+    const scheduleOpen = (st, delay = getOpenDelayMs()) => {
       if (st.isOpen || st.openTimer) return;
+      if (delay <= 0) {
+        openDrawer(st);
+        return;
+      }
       st.openTimer = window.setTimeout(() => openDrawer(st), delay);
     };
 
-    const scheduleClose = (st, delay = 380) => {
+    const scheduleClose = (st, delay = getCloseDelayMs()) => {
       if (!st.isOpen || st.closeTimer) return;
       if (isSideLocked(st)) return;
+      if (delay <= 0) {
+        const insideLeft = lastPointerX <= cachedRibbonW + leftState.cachedDrawerW + 20;
+        const insideRight = lastPointerX >= cachedVw - rightState.cachedDrawerW - 20;
+        if ((st.side === "left" && insideLeft) || (st.side === "right" && insideRight)) return;
+        closeDrawer(st);
+        return;
+      }
       st.closeTimer = window.setTimeout(() => {
         st.closeTimer = 0;
         if (isSideLocked(st)) return;
@@ -1264,7 +1303,7 @@ class WorkspaceChromePlugin extends Plugin {
           st.side === "left"
             ? lastPointerX <= cachedRibbonW + st.cachedDrawerW + 20
             : lastPointerX >= cachedVw - st.cachedDrawerW - 20;
-        if (!inside) scheduleClose(st, 380);
+        if (!inside) scheduleClose(st, getCloseDelayMs());
       }
     };
 
@@ -1277,12 +1316,12 @@ class WorkspaceChromePlugin extends Plugin {
         if (leftState.isOpen) closeDrawer(leftState, true);
       } else if (leftState.isOpen) {
         const threshold = cachedRibbonW + leftState.cachedDrawerW + 20;
-        if (x > threshold && !isSideLocked(leftState)) scheduleClose(leftState, 380);
+        if (x > threshold && !isSideLocked(leftState)) scheduleClose(leftState, getCloseDelayMs());
         else cancelClose(leftState);
       } else {
         const openEdge = isRibbonAutoHidden() ? 10 : cachedRibbonW + 6;
         if (x <= openEdge && (!buttonsPressed || isDragging) && !hasBlockingModalForOpen()) {
-          scheduleOpen(leftState, 140);
+          scheduleOpen(leftState, getOpenDelayMs());
         } else {
           cancelOpen(leftState);
         }
@@ -1292,11 +1331,11 @@ class WorkspaceChromePlugin extends Plugin {
         if (rightState.isOpen) closeDrawer(rightState, true);
       } else if (rightState.isOpen) {
         const threshold = cachedVw - rightState.cachedDrawerW - 20;
-        if (x < threshold && !isSideLocked(rightState)) scheduleClose(rightState, 380);
+        if (x < threshold && !isSideLocked(rightState)) scheduleClose(rightState, getCloseDelayMs());
         else cancelClose(rightState);
       } else {
         if (x >= cachedVw - 10 && (!buttonsPressed || isDragging) && !hasBlockingModalForOpen()) {
-          scheduleOpen(rightState, 140);
+          scheduleOpen(rightState, getOpenDelayMs());
         } else {
           cancelOpen(rightState);
         }
@@ -1331,8 +1370,8 @@ class WorkspaceChromePlugin extends Plugin {
     const onDocLeave = () => {
       cancelOpen(leftState);
       cancelOpen(rightState);
-      if (leftState.isOpen && !isSideLocked(leftState)) scheduleClose(leftState, 380);
-      if (rightState.isOpen && !isSideLocked(rightState)) scheduleClose(rightState, 380);
+      if (leftState.isOpen && !isSideLocked(leftState)) scheduleClose(leftState, getCloseDelayMs());
+      if (rightState.isOpen && !isSideLocked(rightState)) scheduleClose(rightState, getCloseDelayMs());
     };
     const onWinBlur = () => {
       cancelOpen(leftState);
@@ -1340,8 +1379,8 @@ class WorkspaceChromePlugin extends Plugin {
       const rs = getRightSplitEl();
       const ae = document.activeElement;
       const inRightWebview = Boolean(rs && ae && ae.tagName === "WEBVIEW" && rs.contains(ae));
-      if (leftState.isOpen && !isSideLocked(leftState)) scheduleClose(leftState, 300);
-      if (rightState.isOpen && !inRightWebview && !isSideLocked(rightState)) scheduleClose(rightState, 300);
+      if (leftState.isOpen && !isSideLocked(leftState)) scheduleClose(leftState, getBlurCloseDelayMs());
+      if (rightState.isOpen && !inRightWebview && !isSideLocked(rightState)) scheduleClose(rightState, getBlurCloseDelayMs());
     };
     const onResize = () => syncGeometry();
 
@@ -2010,6 +2049,120 @@ class WorkspaceChromePlugin extends Plugin {
       "左下角仓库切换与设置底栏自动隐藏",
       "脱离文档流不占垂直高度，鼠标移至左下角边缘时上滑浮现",
       "leftBottomBar"
+    );
+
+    const timingCard = parent.createDiv({ cls: "vtfc-card" });
+    timingCard.style.marginTop = "10px";
+    const tHdr = timingCard.createDiv({ cls: "vtfc-card-header" });
+    tHdr.createDiv({ cls: "vtfc-card-title", text: "显示/收回速率与延迟时间（实时生效，单位 ms）" });
+
+    const presets = [
+      { label: "极速跟手", vals: { openDelayMs: 40, closeDelayMs: 180, showDurationMs: 100, hideDurationMs: 100, blurCloseDelayMs: 150 } },
+      { label: "瞬间无动画", vals: { openDelayMs: 0, closeDelayMs: 120, showDurationMs: 0, hideDurationMs: 0, blurCloseDelayMs: 100 } },
+      { label: "默认均衡", vals: { openDelayMs: 140, closeDelayMs: 380, showDurationMs: 200, hideDurationMs: 200, blurCloseDelayMs: 300 } },
+      { label: "柔和防误触", vals: { openDelayMs: 260, closeDelayMs: 650, showDurationMs: 320, hideDurationMs: 280, blurCloseDelayMs: 500 } },
+    ];
+    const presetRow = tHdr.createDiv({ cls: "wc-preset-row" });
+    for (const pr of presets) {
+      const btn = presetRow.createEl("button", { type: "button", cls: "vtfc-btn vtfc-btn-sm", text: pr.label });
+      btn.disabled = !this.settings.modules.sidebarAutohide;
+      btn.addEventListener("click", () => {
+        Object.assign(this.settings.autohide, pr.vals);
+        this.syncAutohideBodyClasses();
+        this.scheduleSave();
+        rerender();
+      });
+    }
+
+    const makeTimingSlider = (label, desc, key, min, max, step, fallback) => {
+      const row = timingCard.createDiv({ cls: "vtfc-row" });
+      const info = row.createDiv({ cls: "vtfc-row-info" });
+      info.createDiv({ cls: "vtfc-row-label", text: label });
+      if (desc) info.createDiv({ cls: "vtfc-row-desc", text: desc });
+      const ctrl = row.createDiv({ cls: "vtfc-row-ctrl wc-timing-ctrl" });
+      const cur = clampMs(this.settings.autohide[key], fallback, min, max);
+      const valSpan = ctrl.createSpan({ cls: "vtfc-slider-val wc-ms-val", text: cur === 0 ? "0 ms" : `${cur} ms` });
+      const range = ctrl.createEl("input", {
+        type: "range",
+        cls: "vtfc-range wc-timing-range",
+        attr: { min: String(min), max: String(max), step: String(step) },
+      });
+      range.value = String(cur);
+      range.disabled = !this.settings.modules.sidebarAutohide;
+
+      const num = ctrl.createEl("input", {
+        type: "number",
+        cls: "wc-ms-input",
+        attr: { min: String(min), max: String(max), step: String(step) },
+      });
+      num.value = String(cur);
+      num.disabled = !this.settings.modules.sidebarAutohide;
+
+      const commitVal = (raw) => {
+        const clamped = clampMs(raw, fallback, min, max);
+        this.settings.autohide[key] = clamped;
+        range.value = String(clamped);
+        num.value = String(clamped);
+        valSpan.setText(`${clamped} ms`);
+        this.syncAutohideBodyClasses();
+        this.scheduleSave();
+      };
+
+      range.addEventListener("input", () => {
+        const clamped = clampMs(range.value, fallback, min, max);
+        this.settings.autohide[key] = clamped;
+        num.value = String(clamped);
+        valSpan.setText(`${clamped} ms`);
+        this.syncAutohideBodyClasses();
+        this.scheduleSave();
+      });
+      num.addEventListener("change", () => commitVal(num.value));
+    };
+
+    makeTimingSlider(
+      "显示触发延迟",
+      "鼠标移到窗口左右边缘后，等待多久才开始滑出侧边栏（0 ms = 触边即开）",
+      "openDelayMs",
+      0,
+      1000,
+      10,
+      140
+    );
+    makeTimingSlider(
+      "收回触发延迟",
+      "鼠标移出侧边栏范围后，等待多久才自动收回（防滑过误收）",
+      "closeDelayMs",
+      0,
+      2000,
+      10,
+      380
+    );
+    makeTimingSlider(
+      "显示 / 展开动画时长",
+      "侧边栏滑出过程的耗时（越小越快，0 ms = 瞬间显示）",
+      "showDurationMs",
+      0,
+      800,
+      10,
+      200
+    );
+    makeTimingSlider(
+      "收回 / 隐藏动画时长",
+      "侧边栏滑回隐藏过程的耗时（越小越快，0 ms = 瞬间收回）",
+      "hideDurationMs",
+      0,
+      800,
+      10,
+      200
+    );
+    makeTimingSlider(
+      "窗口失焦收回延迟",
+      "切换到其他 App 后，等待多久收回侧边栏（焦点在 OmniChat 内不收回）",
+      "blurCloseDelayMs",
+      0,
+      1500,
+      10,
+      300
     );
   }
 

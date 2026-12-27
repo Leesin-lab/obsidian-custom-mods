@@ -45,7 +45,12 @@
     "rightSidebar": true,
     "leftTopBar": true,
     "leftBottomBar": true,
-    "leftRibbon": true
+    "leftRibbon": true,
+    "openDelayMs": 140,
+    "closeDelayMs": 380,
+    "showDurationMs": 200,
+    "hideDurationMs": 200,
+    "blurCloseDelayMs": 300
   },
   "vtColors": {
     "enabled": true,
