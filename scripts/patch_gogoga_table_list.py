@@ -8,10 +8,11 @@ Features added inside table cell editing (both CodeMirror rich-edit & Textarea m
    - Auto-renumbers subsequent contiguous numbered items when inserting in the middle.
    - Pressing Shift + Enter on an empty list marker clears the marker to exit the list.
    - Preserves CodeMirror inline formatting breaks (places list prefix outside tags).
-2. Cmd + . (macOS, including Chinese IME Cmd + 。) / Ctrl + . cycle toggle:
+2. OneNote-style shortcuts inside table cell editing (macOS, incl. Chinese IME):
+   - Cmd + . / Cmd + 。 (Ctrl + . on Win/Linux): toggle unordered bullet list (• ).
+   - Cmd + 1 (Ctrl + 1 on Win/Linux): toggle ordered numbered list (1. 2. 3.).
    - Works on the current line or all selected lines inside a cell.
-   - 3-state cycle: Plain -> •  -> 1. 2. 3. -> Plain.
-   - Keeps multi-line selection active so repeated Cmd + . cycles smoothly.
+   - Keeps multi-line selection active so repeated toggling works smoothly.
    - Preserves undo history (Cmd + Z).
 
 Usage:
@@ -22,19 +23,23 @@ Usage:
 """
 
 from __future__ import annotations
-import os
 
 import argparse
+import os
 import re
 import shutil
 import sys
 from pathlib import Path
 
-DEFAULT_TARGET = Path(
-    os.path.join(os.environ.get("OBSIDIAN_VAULT", "."), ".obsidian/plugins/gogoga-table/main.js")
+_VAULT = Path(
+    os.environ.get(
+        "OBSIDIAN_VAULT",
+        "/Users/mac/Desktop/口腔笔记 ob/AI口腔笔记_副本",
+    )
 )
+DEFAULT_TARGET = _VAULT / ".obsidian/plugins/gogoga-table/main.js"
 
-PATCH_VERSION = "1.0.0"
+PATCH_VERSION = "1.1.0"
 
 # Markers for idempotency & clean removal/re-application
 M1_START = "/* GGT_LIST_PATCH_1_START */"
@@ -133,16 +138,25 @@ function __ggtComputeListBreak(text, from, to, nlInsert) {{
   return {{ type: "continue", insert: insertText, renumbers }};
 }}
 
-function __ggtToggleListLines(text, selStart, selEnd) {{
+function __ggtToggleListLines(text, selStart, selEnd, mode = "cycle") {{
   const blockStart = text.lastIndexOf("\\n", selStart - 1) + 1;
   const effectiveEnd = selEnd > selStart && text[selEnd - 1] === "\\n" ? selEnd - 1 : selEnd;
   const nextNl = text.indexOf("\\n", effectiveEnd);
   const blockEnd = nextNl === -1 ? text.length : nextNl;
   const lines = text.slice(blockStart, blockEnd).split("\\n");
 
-  const sample = lines.find((l) => l.trim().length > 0) ?? lines[0];
-  const sampleInfo = __ggtParseListLine(sample);
-  const target = !sampleInfo ? "bullet" : sampleInfo.kind === "bullet" ? "num" : "none";
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const sampleLines = nonEmpty.length ? nonEmpty : lines;
+  const infos = sampleLines.map((l) => __ggtParseListLine(l));
+  let target;
+  if (mode === "bullet") {{
+    target = infos.every((i) => i && i.kind === "bullet") ? "none" : "bullet";
+  }} else if (mode === "num") {{
+    target = infos.every((i) => i && i.kind === "num") ? "none" : "num";
+  }} else {{
+    const sampleInfo = infos[0];
+    target = !sampleInfo ? "bullet" : sampleInfo.kind === "bullet" ? "num" : "none";
+  }}
 
   let numCounter = 1;
   const outLines = lines.map((line) => {{
@@ -226,16 +240,19 @@ ANCHOR_3_PATCHED = f"""{M3_START}
       return true;
     }}
     if (!ev.shiftKey && this.editing && (ev.code === "Period" || ev.key === "." || ev.key === "\u3002")) {{
-      return this.toggleListPrefix();
+      return this.toggleListPrefix("bullet");
+    }}
+    if (!ev.shiftKey && this.editing && (ev.code === "Digit1" || ev.key === "1")) {{
+      return this.toggleListPrefix("num");
     }}
     if (!mark && !link) return false;
     return this.formatMark(mark);
   }}
-  /** Cmd + . / Cmd + 。 循环切换当前行或选中行的列表前缀：无 -> • -> 1. 2. 3. -> 无 */
-  toggleListPrefix() {{
+  /** OneNote 风格：Cmd+. / Cmd+。 切换无序列表 (• )，Cmd+1 切换有序列表 (1. 2. 3.) */
+  toggleListPrefix(mode = "cycle") {{
     const el = this.input;
     const text = el.value;
-    const r = __ggtToggleListLines(text, el.selectionStart, el.selectionEnd);
+    const r = __ggtToggleListLines(text, el.selectionStart, el.selectionEnd, mode);
     if (el instanceof CodeMirrorInput) {{
       el.view.dispatch({{
         changes: {{ from: r.blockStart, to: r.blockEnd, insert: r.newBlock }},
@@ -350,8 +367,8 @@ def main() -> int:
 
     if args.check:
         content = target.read_text(encoding="utf-8")
-        applied = is_patched(content)
-        print(f"[{'APPLIED' if applied else 'PENDING'}] gogoga-table-list patch")
+        applied = is_patched(content) and f"(v{PATCH_VERSION})" in content
+        print(f"[{'APPLIED' if applied else 'PENDING'}] gogoga-table-list patch (v{PATCH_VERSION})")
         return 0 if applied else 1
 
     if args.status:

@@ -1,4 +1,4 @@
-const { Plugin } = require('obsidian');
+const { Plugin, MarkdownView } = require('obsidian');
 const { Annotation, Prec, StateField } = require('@codemirror/state');
 const { EditorView, keymap } = require('@codemirror/view');
 
@@ -460,9 +460,183 @@ function buildExtension() {
   ];
 }
 
+function applyListKindToggle(view, targetKind) {
+  if (isModalOrSuggestOpen()) return false;
+  const state = view.state;
+  const doc = state.doc;
+  const range = state.selection.main;
+  const startLineNo = doc.lineAt(range.from).number;
+  const endLineNo = doc.lineAt(range.to > range.from ? range.to - 1 : range.to).number;
+
+  if (isInNonListContext(doc, startLineNo, state)) return false;
+
+  const isMulti = endLineNo > startLineNo;
+  const toggleLineRe = /^(\t*)((?:>\s*)*)(?:([-*+]|(\d+)\.)(\s+))?(.*)$/;
+  const parsedTargets = [];
+  for (let ln = startLineNo; ln <= endLineNo; ln++) {
+    const line = doc.line(ln);
+    const m = toggleLineRe.exec(line.text);
+    const tabs = m ? m[1] : '';
+    const bq = m ? m[2] : '';
+    const marker = m ? (m[3] || '') : '';
+    const numStr = m ? (m[4] || '') : '';
+    const body = m ? m[6] : line.text;
+    const isTask = TASK_BODY_RE.test(body);
+    if (isTask) continue;
+    const curKind = !marker ? 'none' : (numStr ? 'ol' : 'ul');
+    parsedTargets.push({
+      lineNo: ln,
+      from: line.from,
+      to: line.to,
+      origText: line.text,
+      tabs,
+      bq,
+      curKind,
+      body,
+      blank: line.text.trim().length === 0,
+    });
+  }
+  if (!parsedTargets.length) return false;
+
+  const sampleItems = isMulti ? parsedTargets.filter((x) => !x.blank) : parsedTargets;
+  if (!sampleItems.length) return false;
+  const allAlreadyTarget = sampleItems.every((x) => x.curKind === targetKind);
+  const nextKind = allAlreadyTarget ? 'none' : targetKind;
+
+  // Build updated lines map
+  const lineOverrides = new Map();
+  let olCounter = 1;
+  for (const item of parsedTargets) {
+    if (isMulti && item.blank) continue;
+    let newText;
+    if (nextKind === 'none') {
+      newText = `${item.tabs}${item.bq}${item.body}`;
+      olCounter = 1;
+    } else if (nextKind === 'ul') {
+      newText = `${item.tabs}${item.bq}- ${item.body}`;
+      olCounter = 1;
+    } else {
+      newText = `${item.tabs}${item.bq}${olCounter++}. ${item.body}`;
+    }
+    lineOverrides.set(item.lineNo, { item, newText });
+  }
+
+  // If pure plain lines (no blockquotes) are toggled to 'ol', also renumber surrounding contiguous ordered list block
+  const hasBlockquote = parsedTargets.some((x) => x.bq.length > 0);
+  const rawChanges = [];
+  if (!hasBlockquote) {
+    const { first, last } = getListBlockRange(
+      {
+        lines: doc.lines,
+        line: (n) => {
+          const ov = lineOverrides.get(n);
+          return ov ? { text: ov.newText } : doc.line(n);
+        },
+      },
+      startLineNo,
+      endLineNo
+    );
+    const olCounters = new Map();
+    for (let ln = first; ln <= last; ln++) {
+      const origLine = doc.line(ln);
+      const ov = lineOverrides.get(ln);
+      const baseText = ov ? ov.newText : origLine.text;
+      const info = parseAnyListLine(baseText);
+      let finalText = baseText;
+      if (info && !info.isTask && info.parsed) {
+        for (const d of Array.from(olCounters.keys())) {
+          if (d > info.indent) olCounters.delete(d);
+        }
+        if (info.parsed.kind === 'ol') {
+          const nextNum = (olCounters.get(info.indent) || 0) + 1;
+          olCounters.set(info.indent, nextNum);
+          finalText = `${'\t'.repeat(info.indent)}${nextNum}. ${info.parsed.body}`;
+        } else {
+          olCounters.delete(info.indent);
+        }
+      } else if (!info) {
+        olCounters.clear();
+      }
+      if (finalText !== origLine.text) {
+        rawChanges.push({ from: origLine.from, to: origLine.to, insert: finalText });
+      }
+    }
+  } else {
+    for (const { item, newText } of lineOverrides.values()) {
+      if (newText !== item.origText) {
+        rawChanges.push({ from: item.from, to: item.to, insert: newText });
+      }
+    }
+  }
+
+  if (!rawChanges.length) return true;
+
+  // Compute selection carefully: keep caret on same body text for single line, keep block selected for multi-line
+  let nextSel;
+  if (!isMulti) {
+    const only = rawChanges.find((c) => c.from === doc.line(startLineNo).from);
+    if (only) {
+      const oldLine = doc.line(startLineNo);
+      const delta = only.insert.length - oldLine.text.length;
+      const caret = Math.max(oldLine.from, Math.min(oldLine.from + only.insert.length, range.from + delta));
+      nextSel = { anchor: caret, head: caret };
+    } else {
+      nextSel = { anchor: range.from, head: range.to };
+    }
+  } else {
+    let shiftStart = 0;
+    let totalShift = 0;
+    const firstFrom = doc.line(startLineNo).from;
+    const lastTo = doc.line(endLineNo).to;
+    for (const c of rawChanges) {
+      const diff = c.insert.length - (c.to - c.from);
+      if (c.to < firstFrom) shiftStart += diff;
+      if (c.from <= lastTo) totalShift += diff;
+    }
+    nextSel = {
+      anchor: firstFrom + shiftStart,
+      head: lastTo + totalShift,
+    };
+  }
+
+  view.dispatch({
+    changes: rawChanges,
+    selection: nextSel,
+    annotations: OFFICE_LIST_SYNC.of(true),
+  });
+  return true;
+}
+
 class OfficeListIndentPlugin extends Plugin {
   async onload() {
     this.registerEditorExtension(buildExtension());
+    // OneNote-style shortcuts: Cmd + . (incl. Chinese IME Cmd + 。) -> bullet list; Cmd + 1 -> ordered list
+    this.registerDomEvent(
+      window,
+      'keydown',
+      (ev) => {
+        const mod = ev.metaKey || ev.ctrlKey;
+        if (!mod || ev.altKey || ev.shiftKey) return;
+        const isBulletKey = ev.code === 'Period' || ev.key === '.' || ev.key === '。';
+        const isNumKey = ev.code === 'Digit1' || ev.key === '1';
+        if (!isBulletKey && !isNumKey) return;
+        if (isModalOrSuggestOpen()) return;
+        const target = ev.target;
+        // Let gogoga-table handle its own cell editing shortcuts
+        if (target instanceof Element && target.closest('.ggt-cell, .ggt-input, .ggt-input-cm')) return;
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (!view || view.getMode?.() !== 'source') return;
+        const cm = view.editor?.cm;
+        if (!cm || !cm.contentDOM) return;
+        if (!(target instanceof Node) || !cm.contentDOM.contains(target)) return;
+        const handled = applyListKindToggle(cm, isBulletKey ? 'ul' : 'ol');
+        if (handled) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      },
+      { capture: true }
+    );
     // Exposed for automated unit testing without mutating user notes
     this._testAPI = {
       parseListLine,
@@ -470,6 +644,7 @@ class OfficeListIndentPlugin extends Plugin {
       buildExtension,
       applyIndentDelta,
       handleBackspaceOutdent,
+      applyListKindToggle,
       OFFICE_LIST_SYNC,
     };
   }
