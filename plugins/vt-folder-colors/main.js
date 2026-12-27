@@ -33,6 +33,7 @@ const DEFAULT_SETTINGS = {
   priorityMode: "panel-rules-nn", // "panel-rules-nn" | "folders-first" | "pdf-first"
   displayStyle: "border", // "border" | "accent-bar" | "icon-and-text" | "icon-only"
   tintStrength: 100, // 20..150
+  showTypeBadges: true,
   pdfEnabled: true,
   pdfColor: "var(--color-red)",
   keywordRules: [
@@ -184,6 +185,7 @@ class VtFolderColorsPlugin extends Plugin {
     await this.loadSettings();
     this.nnFolderColors = {};
     this.saveTimer = 0;
+    this.badgeSyncTimer = 0;
     this.toolbarObs = null;
     this.refreshTimers = [];
     this.activeModal = null;
@@ -209,6 +211,19 @@ class VtFolderColorsPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
         this.mountToolbarButtons();
+        this.scheduleSyncTabTypeBadges(40);
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.scheduleSyncTabTypeBadges(40);
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("file-open", () => {
+        this.scheduleSyncTabTypeBadges(60);
       })
     );
 
@@ -242,6 +257,7 @@ class VtFolderColorsPlugin extends Plugin {
     // Mount palette button into Vertical Tabs toolbar whenever VT sidebar appears
     this.toolbarObs = new MutationObserver(() => {
       this.mountToolbarButtons();
+      this.scheduleSyncTabTypeBadges(60);
     });
     const workspaceEl = document.querySelector(".workspace");
     if (workspaceEl) {
@@ -253,6 +269,7 @@ class VtFolderColorsPlugin extends Plugin {
       const id = window.setTimeout(async () => {
         await this.reloadNNFolderColors();
         this.mountToolbarButtons();
+        this.syncTabTypeBadges();
         this.forceRefresh(false, false);
       }, delay);
       this.refreshTimers.push(id);
@@ -266,6 +283,10 @@ class VtFolderColorsPlugin extends Plugin {
       window.clearTimeout(this.saveTimer);
       this.saveTimer = 0;
     }
+    if (this.badgeSyncTimer) {
+      window.clearTimeout(this.badgeSyncTimer);
+      this.badgeSyncTimer = 0;
+    }
     if (this.toolbarObs) {
       this.toolbarObs.disconnect();
       this.toolbarObs = null;
@@ -275,7 +296,9 @@ class VtFolderColorsPlugin extends Plugin {
       this.activeModal = null;
     }
     document.querySelectorAll('.clickable-icon[data-action="vtfc-colors"]').forEach((el) => el.remove());
+    document.querySelectorAll(".obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]").forEach((el) => el.removeAttribute("data-vtfc-kind"));
     document.body.removeAttribute("data-vtfc-style");
+    document.body.removeAttribute("data-vtfc-type-badges");
     document.body.style.removeProperty("--vtfc-tint-strength");
     if (globalThis.__vtTabColorResolver === this._resolverFn) delete globalThis.__vtTabColorResolver;
     if (globalThis.__vtTabColorRank === this._rankFn) delete globalThis.__vtTabColorRank;
@@ -321,8 +344,55 @@ class VtFolderColorsPlugin extends Plugin {
 
   applyBodyStyleAttrs() {
     document.body.setAttribute("data-vtfc-style", this.settings.displayStyle || "border");
+    document.body.setAttribute("data-vtfc-type-badges", this.settings.showTypeBadges !== false ? "on" : "off");
     const strength = Math.max(0.2, Math.min(1.5, (Number(this.settings.tintStrength) || 100) / 100));
     document.body.style.setProperty("--vtfc-tint-strength", String(strength.toFixed(2)));
+  }
+
+  classifyTabKind(leaf) {
+    if (!leaf) return "";
+    const { path, viewType, isPdf } = this.extractLeafInfo(leaf);
+    if (isPdf || viewType === "mobile-ink-annotation-view") return "pdf";
+    if (!path) return "";
+    if (path.startsWith("必背数据速查表/") || /数据速查|速查表/.test(path)) return "sheet";
+    if (path.startsWith("wiki/")) return "book";
+    return "";
+  }
+
+  scheduleSyncTabTypeBadges(delay = 50) {
+    if (this.badgeSyncTimer) window.clearTimeout(this.badgeSyncTimer);
+    this.badgeSyncTimer = window.setTimeout(() => {
+      this.badgeSyncTimer = 0;
+      this.syncTabTypeBadges();
+    }, delay);
+  }
+
+  syncTabTypeBadges() {
+    const tabEls = document.querySelectorAll(".obsidian-vertical-tabs-container .tree-item.is-tab[data-id]");
+    if (!tabEls.length) return;
+    const enabled = this.settings.showTypeBadges !== false;
+    if (!enabled) {
+      for (const el of tabEls) {
+        if (el.hasAttribute("data-vtfc-kind")) el.removeAttribute("data-vtfc-kind");
+      }
+      return;
+    }
+    const leafMap = new Map();
+    if (typeof this.app?.workspace?.iterateAllLeaves === "function") {
+      this.app.workspace.iterateAllLeaves((leaf) => {
+        if (leaf && leaf.id) leafMap.set(String(leaf.id), leaf);
+      });
+    }
+    for (const el of tabEls) {
+      const id = el.getAttribute("data-id") || "";
+      const leaf = leafMap.get(id) || this.app?.workspace?.getLeafById?.(id) || null;
+      const kind = leaf ? this.classifyTabKind(leaf) : "";
+      if (kind) {
+        if (el.getAttribute("data-vtfc-kind") !== kind) el.setAttribute("data-vtfc-kind", kind);
+      } else if (el.hasAttribute("data-vtfc-kind")) {
+        el.removeAttribute("data-vtfc-kind");
+      }
+    }
   }
 
   async reloadNNFolderColors() {
@@ -463,6 +533,7 @@ class VtFolderColorsPlugin extends Plugin {
 
   forceRefresh(forceColorSort = false, showNotice = false) {
     this.installHooks();
+    this.syncTabTypeBadges();
     if (typeof globalThis.__vtForceColorRefresh === "function") {
       globalThis.__vtForceColorRefresh(Boolean(forceColorSort));
       if (showNotice) {
@@ -618,6 +689,17 @@ class VtFolderColorsPlugin extends Plugin {
       this.settings.enabled,
       (val) => {
         this.settings.enabled = val;
+        this.scheduleSaveAndRefresh(false);
+      }
+    );
+
+    makeToggle(
+      genCard,
+      "显示类型标志（教材书本 / PDF 框标 / 速查表表格）",
+      "wiki/ 教材显示书本图标，PDF 右侧显示带边框「PDF」徽标，必背数据速查表显示表格图标",
+      this.settings.showTypeBadges !== false,
+      (val) => {
+        this.settings.showTypeBadges = val;
         this.scheduleSaveAndRefresh(false);
       }
     );

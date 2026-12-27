@@ -60,6 +60,110 @@ body[data-vtfc-style="icon-only"] .obsidian-vertical-tabs-container .tree-item.i
 	background-color: color-mix(in srgb, var(--ag-vt-error) 8%, transparent) !important;
 }
 
+/* 类型醒目标识：教材（书本）/ PDF（带框 PDF 徽标）/ 数据速查表（表格图标） */
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self {
+	border-width: 1.5px;
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self .tree-item-inner {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self .tree-item-inner-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-weight: 560;
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="book"]:not([data-ag-ai-status]) > .tree-item-self,
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="sheet"]:not([data-ag-ai-status]) > .tree-item-self,
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="pdf"]:not([data-ag-ai-status]) > .tree-item-self {
+	background-color: color-mix(in hsl, var(--vt-custom-color, var(--interactive-accent)) calc(8.5% * var(--vtfc-tint-strength, 1)), transparent);
+}
+
+body.theme-dark[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self {
+	background-color: color-mix(in hsl, var(--vt-custom-color, var(--interactive-accent)) calc(14% * var(--vtfc-tint-strength, 1)), transparent);
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="book"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon,
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="sheet"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	opacity: 1 !important;
+	color: var(--vt-custom-color, var(--icon-color));
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="book"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon > svg,
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="sheet"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon > svg {
+	opacity: 0 !important;
+	width: 15px;
+	height: 15px;
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="book"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon::before,
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="sheet"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon::before {
+	content: "";
+	position: absolute;
+	width: 15px;
+	height: 15px;
+	background-color: var(--vt-custom-color, currentColor);
+	-webkit-mask-position: center;
+	-webkit-mask-repeat: no-repeat;
+	-webkit-mask-size: contain;
+	mask-position: center;
+	mask-repeat: no-repeat;
+	mask-size: contain;
+}
+
+/* 教材：书本图标（Lucide book-open） */
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="book"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon::before {
+	-webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.15' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 7v14'/%3E%3Cpath d='M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z'/%3E%3C/svg%3E");
+	mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.15' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 7v14'/%3E%3Cpath d='M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z'/%3E%3C/svg%3E");
+}
+
+/* 数据速查表：表格图标（Lucide table-2） */
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="sheet"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon::before {
+	-webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.15' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='18' x='3' y='3' rx='2'/%3E%3Cpath d='M3 9h18'/%3E%3Cpath d='M3 15h18'/%3E%3Cpath d='M9 9v12'/%3E%3C/svg%3E");
+	mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.15' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='18' x='3' y='3' rx='2'/%3E%3Cpath d='M3 9h18'/%3E%3Cpath d='M3 15h18'/%3E%3Cpath d='M9 9v12'/%3E%3C/svg%3E");
+}
+
+/* PDF：标题旁带框「PDF」小标签，左侧图标保持清晰红/主色 */
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="pdf"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-icon {
+	opacity: 1 !important;
+	color: var(--vt-custom-color, var(--color-red));
+}
+
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="pdf"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-inner::after {
+	content: "PDF";
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	margin-left: auto;
+	padding: 1px 4.5px;
+	font-size: 9.5px;
+	font-weight: 700;
+	letter-spacing: 0.05em;
+	line-height: 1.25;
+	border-radius: 4px;
+	border: 1.2px solid color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 78%, transparent);
+	background-color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 12%, transparent);
+	color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 96%, var(--text-normal));
+}
+
+body.theme-dark[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="pdf"]:not([data-ag-ai-status]) > .tree-item-self .tree-item-inner::after {
+	border-color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 82%, white);
+	background-color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 20%, transparent);
+	color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 75%, white);
+}
+
 /* Toolbar button */
 .vtfc-toolbar-btn {
 	display: inline-flex;
