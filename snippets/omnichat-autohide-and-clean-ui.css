@@ -53,6 +53,11 @@
 	position: relative !important;
 }
 
+.ai-chat-view .ai-chat-browser-shell,
+.ai-chat-view .ai-chat-browser-host {
+	background-color: var(--background-primary, #2e3440) !important;
+}
+
 /* 多标签页 webview 绝对定位叠放：0ms 秒切且后台保持渲染与流式生成 */
 .ai-chat-view .ai-chat-browser-webview {
 	position: absolute !important;
@@ -65,6 +70,18 @@
 	visibility: visible !important;
 	opacity: 1 !important;
 	pointer-events: auto !important;
+	background-color: var(--background-primary, #2e3440) !important;
+}
+
+/* 冷启动防闪烁蒙版：仅在首帧揭幕阶段启用 110ms 淡入，保持多标签 0ms 秒切 */
+.ai-chat-view .ai-chat-browser-webview.is-oc-revealing:not(.is-oc-tab-hidden) {
+	transition: opacity 110ms ease-out !important;
+}
+
+.ai-chat-view .ai-chat-browser-webview.is-oc-masking {
+	opacity: 0 !important;
+	pointer-events: none !important;
+	transition: none !important;
 }
 
 .ai-chat-view .ai-chat-browser-webview.is-oc-tab-hidden {
@@ -72,6 +89,7 @@
 	visibility: hidden !important;
 	opacity: 0 !important;
 	pointer-events: none !important;
+	transition: none !important;
 }
 
 /* 2.5 Chrome 风格多标签栏（由 ask-gemini 挂载在 .ai-chat-app 顶部） */

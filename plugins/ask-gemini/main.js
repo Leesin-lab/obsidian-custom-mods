@@ -1565,12 +1565,12 @@ class AskGeminiPlugin extends Plugin {
     if (ctrl.userAgent) {
       wv.setAttribute("useragent", ctrl.userAgent);
     }
-    wv.setAttribute("src", tab.url || GEMINI_APP_URL);
     wv._ocReady = false;
-    ctrl.hostEl.appendChild(wv);
     if (typeof ctrl.view._ocSetupExtraWebview === "function") {
       ctrl.view._ocSetupExtraWebview(wv);
     }
+    wv.setAttribute("src", tab.url || GEMINI_APP_URL);
+    ctrl.hostEl.appendChild(wv);
     this.bindOmniTabWebview(ctrl, tab, wv);
     return wv;
   }

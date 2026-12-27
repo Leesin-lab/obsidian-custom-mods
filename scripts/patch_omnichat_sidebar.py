@@ -1,4 +1,3 @@
-import os
 #!/usr/bin/env python3
 """
 All-in-one idempotent patch for Obsidian OmniChat (aibrowser-chat v1.9.0+):
@@ -40,20 +39,27 @@ Usage:
 """
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from datetime import datetime
 from pathlib import Path
 
-MAIN_JS = Path(
-    os.path.join(os.environ.get("OBSIDIAN_VAULT", "."), ".obsidian/plugins/aibrowser-chat/main.js")
+VAULT_DIR = Path(
+    os.environ.get(
+        "OBSIDIAN_VAULT",
+        "/Users/mac/Desktop/口腔笔记 ob/AI口腔笔记_副本",
+    )
 )
-BACKUP_JS = MAIN_JS.with_name("main.js.bak.20261222")
+MAIN_JS = VAULT_DIR / ".obsidian/plugins/aibrowser-chat/main.js"
+BACKUP_ROOT = Path("/Users/mac/Desktop/口腔笔记 ob/backups/obsidian-plugins")
 JSC = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
 
 SIDEBAR_MARKER = "__omnichat_sidebar_compact_v2_9"
-TYPO_MARKER = "__oc_typo_controls_v2_9"
+TYPO_MARKER = "__oc_typo_controls_v3_0"
 
 # --- Part A: Blank-screen & stability fixes ---
 PART_A_REPLACEMENTS = [
@@ -487,7 +493,7 @@ OLD_DOM_READY_V28 = (
 )
 
 
-NEW_DOM_READY = (
+OLD_DOM_READY_V29 = (
     'e.addEventListener("mouseenter",()=>{activeDocument.activeElement!==e&&e.focus()}),'
     '(this._ocApplyZoom=()=>{try{'
     'let pf=this._ocLoadPrefs?this._ocLoadPrefs():{zoomMode:"auto",zoomManual:.9};'
@@ -521,6 +527,47 @@ NEW_DOM_READY = (
     'this._ocApplyZoom&&this._ocApplyZoom(),this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,e),this.updateNavButtons(),'
     'this.pendingText&&this.flushPendingText()})'
 )
+
+NEW_DOM_READY = (
+    'this._ocBindFastMask&&this._ocBindFastMask(e),'
+    'e.addEventListener("mouseenter",()=>{activeDocument.activeElement!==e&&e.focus()}),'
+    '(this._ocApplyZoom=()=>{try{'
+    'let pf=this._ocLoadPrefs?this._ocLoadPrefs():{zoomMode:"auto",zoomManual:.9};'
+    'let z=1;if(pf.zoomMode==="manual"){z=Math.max(.7,Math.min(1.3,Number(pf.zoomManual)||.9))}'
+    'else{let w=(this.hostEl&&this.hostEl.clientWidth)||0;if(!w)return;z=w<330?.78:w<400?.83:w<480?.88:w<560?.94:1}'
+    'let wvs=new Set();this.webview&&wvs.add(this.webview);'
+    'Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)});'
+    'wvs.forEach(wv=>{try{if((wv._ocReady||(wv===this.webview&&this.webviewReady))&&typeof wv.setZoomFactor=="function")wv.setZoomFactor(z)}catch(_e){}})'
+    '}catch(_err){}}),'
+    '(this._ocSetupExtraWebview=wv=>{if(!wv||wv._ocExtraBound)return;wv._ocExtraBound=!0;'
+    'this._ocBindFastMask&&this._ocBindFastMask(wv);'
+    'wv.addEventListener("mouseenter",()=>{activeDocument.activeElement!==wv&&wv.focus()});'
+    'let applyWv=()=>{wv._ocReady=!0;this.lastInteractedAt=Date.now();'
+    'wv.executeJavaScript&&(wv.executeJavaScript(Le()),wv.executeJavaScript(Pe()));'
+    'this.applyWebviewTheme&&this.applyWebviewTheme(wv);'
+    'this._ocApplyTypography&&this._ocApplyTypography(wv);this._ocApplyZoom&&this._ocApplyZoom();'
+    'setTimeout(()=>{try{this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,wv)}catch(_err){}},700)};'
+    'wv.addEventListener("dom-ready",()=>{if(this.webview===wv){this.webviewReady=!0,this.clearLoadWatchdog(),this.setLoading(!1),this.updateNavButtons()}'
+    'applyWv();setTimeout(()=>{try{applyWv()}catch(_e){}},900)});'
+    'wv.addEventListener("did-finish-load",()=>{applyWv()});'
+    'let onNavFull=ev=>{if(this.webview===wv&&ev&&typeof ev.url=="string"&&/^https?:\\/\\//i.test(ev.url))this.activeUrl=ev.url;'
+    'applyWv();this.webview===wv&&this.updateNavButtons&&this.updateNavButtons()};'
+    'let onNavInPage=ev=>{if(this.webview===wv&&ev&&typeof ev.url=="string"&&/^https?:\\/\\//i.test(ev.url))this.activeUrl=ev.url;'
+    'this.lastInteractedAt=Date.now();this._ocApplyZoom&&this._ocApplyZoom();'
+    'setTimeout(()=>{try{this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,wv)}catch(_err){}},700);'
+    'this.webview===wv&&this.updateNavButtons&&this.updateNavButtons()};'
+    'wv.addEventListener("did-navigate",onNavFull),wv.addEventListener("did-navigate-in-page",onNavInPage)}),'
+    '(typeof ResizeObserver!="undefined"&&this.hostEl&&('
+    'this._ocZoomObs&&this._ocZoomObs.disconnect(),'
+    'this._ocZoomObs=new ResizeObserver(()=>this._ocApplyZoom&&this._ocApplyZoom()),'
+    'this._ocZoomObs.observe(this.hostEl))),'
+    'e.addEventListener("dom-ready",()=>{var t;e._ocReady=!0,this.webviewReady=!0,'
+    'this.clearLoadWatchdog(),this.setLoading(!1),(t=this.fallbackEl)==null||t.hide(),'
+    'this.lastInteractedAt=Date.now(),e.executeJavaScript&&(e.executeJavaScript(Le()),'
+    'e.executeJavaScript(Pe())),this.applyWebviewTheme(e),this._ocApplyTypography&&this._ocApplyTypography(e),'
+    'this._ocApplyZoom&&this._ocApplyZoom(),setTimeout(()=>{try{this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,e)}catch(_err){}},700),this.updateNavButtons(),'
+    'this.pendingText&&this.flushPendingText()})'
+)
 OLD_DID_NAV_RAW = (
     'e.addEventListener("did-navigate",()=>{this.lastInteractedAt=Date.now(),'
     'e.executeJavaScript&&e.executeJavaScript(Pe()),this.applyWebviewTheme(),this.updateNavButtons()}),'
@@ -542,11 +589,18 @@ OLD_DID_NAV_V25 = (
     'e.executeJavaScript&&e.executeJavaScript(Pe()),this._ocApplyTypography&&this._ocApplyTypography(),this._ocApplyZoom&&this._ocApplyZoom(),this.applyWebviewTheme(),this.updateNavButtons()})'
 )
 
-NEW_DID_NAV = (
+OLD_DID_NAV_V29 = (
     'e.addEventListener("did-navigate",ev=>{ev&&typeof ev.url=="string"&&/^https?:\\/\\//i.test(ev.url)&&(this.activeUrl=ev.url),this.lastInteractedAt=Date.now(),'
     'e.executeJavaScript&&e.executeJavaScript(Pe()),this._ocApplyTypography&&this._ocApplyTypography(),this._ocApplyZoom&&this._ocApplyZoom(),this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(),this.applyWebviewTheme(),this.updateNavButtons()}),'
     'e.addEventListener("did-navigate-in-page",ev=>{ev&&typeof ev.url=="string"&&/^https?:\\/\\//i.test(ev.url)&&(this.activeUrl=ev.url),this.lastInteractedAt=Date.now(),'
     'e.executeJavaScript&&e.executeJavaScript(Pe()),this._ocApplyTypography&&this._ocApplyTypography(),this._ocApplyZoom&&this._ocApplyZoom(),this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(),this.applyWebviewTheme(),this.updateNavButtons()})'
+)
+
+NEW_DID_NAV = (
+    'e.addEventListener("did-navigate",ev=>{ev&&typeof ev.url=="string"&&/^https?:\\/\\//i.test(ev.url)&&(this.activeUrl=ev.url),this.lastInteractedAt=Date.now(),'
+    'e.executeJavaScript&&e.executeJavaScript(Pe()),this._ocApplyTypography&&this._ocApplyTypography(),this._ocApplyZoom&&this._ocApplyZoom(),setTimeout(()=>{try{this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,e)}catch(_err){}},700),this.applyWebviewTheme(),this.updateNavButtons()}),'
+    'e.addEventListener("did-navigate-in-page",ev=>{ev&&typeof ev.url=="string"&&/^https?:\\/\\//i.test(ev.url)&&(this.activeUrl=ev.url),this.lastInteractedAt=Date.now(),'
+    'this._ocApplyZoom&&this._ocApplyZoom(),setTimeout(()=>{try{this._ocEnsureNeonMedium&&this._ocEnsureNeonMedium(!1,e)}catch(_err){}},700),this.updateNavButtons()})'
 )
 
 OLD_APPLY_MODE = (
@@ -673,7 +727,7 @@ OLD_SERVICE_ROW_TAIL = (
     'this.openExternalBtnEl.addEventListener("click",()=>{var a,l;let i=((l=(a=this.webview)==null?void 0:a.getURL)==null?void 0:l.call(a))||this.activeUrl;i&&this.getWin().open(i)})}'
 )
 
-TYPO_INJECT_JS = r'''/* __oc_typo_controls_v2_9 */
+TYPO_INJECT_JS = r'''/* __oc_typo_controls_v3_0 */
 (this._ocTypoDefaults={fontPreset:"pingfang",customFont:"",fontSize:14.5,lineHeight:1.72,letterSpacing:.02,pSpacing:.55,fontWeight:400,zoomMode:"auto",zoomManual:.9,applyInput:!0,autoNeonMedium:!0},
 this._ocFontPresets=[
   ["pingfang","苹方简体 (PingFang SC)",'"PingFang SC", -apple-system, BlinkMacSystemFont, "Hiragino Sans GB", sans-serif'],
@@ -773,7 +827,57 @@ pre, pre code, code, .code-block, .code-block * {
 }
 `;
 },
-this._ocApplyTypography=(targetWv)=>{try{let css=this._ocBuildTypoCSS(this._ocLoadPrefs());let js=`(function(){try{let id='oc-typo-style',el=document.getElementById(id);if(!el){el=document.createElement('style');el.id=id;}(document.head||document.documentElement).appendChild(el);el.textContent=${JSON.stringify(css)};}catch(_e){}})();`;let wvs=new Set();if(targetWv){wvs.add(targetWv)}else{this.webview&&wvs.add(this.webview);Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)})}wvs.forEach(wv=>{try{if(wv&&typeof wv.executeJavaScript=="function")wv.executeJavaScript(js)}catch(_e){}})}catch(_e){}},
+this._ocWriteMaskCache=()=>{try{
+  let fs=require("fs"),path=require("path"),url=require("url");
+  let base=this.app&&this.app.vault&&this.app.vault.adapter&&typeof this.app.vault.adapter.getBasePath=="function"?this.app.vault.adapter.getBasePath():"";
+  if(!base)return "";
+  let cfgDir=(this.app&&this.app.vault&&this.app.vault.configDir)||".obsidian";
+  let dir=path.join(base,cfgDir,"plugins","aibrowser-chat");
+  let rootCs=getComputedStyle(document.body);
+  let bg=(rootCs.getPropertyValue("--background-primary")||"#2e3440").trim();
+  let bg2=(rootCs.getPropertyValue("--background-secondary")||"#272c36").trim();
+  let txt=(rootCs.getPropertyValue("--text-normal")||"#eceff4").trim();
+  let muted=(rootCs.getPropertyValue("--text-muted")||"#9aa5b1").trim();
+  let acc=(rootCs.getPropertyValue("--interactive-accent")||"#88c0d0").trim();
+  let bdr=(rootCs.getPropertyValue("--background-modifier-border")||"rgba(136,192,208,0.2)").trim();
+  let vars=`:root,html,body{--omnichat-bg:${bg};--omnichat-bg-secondary:${bg2};--omnichat-input-bg:${bg2};--omnichat-text:${txt};--omnichat-text-muted:${muted};--omnichat-accent:${acc};--omnichat-border:${bdr};background-color:${bg} !important;color:${txt} !important;}a[aria-label*="Get app" i],button[aria-label*="Get app" i],a[aria-label*="获取应用"],button[aria-label*="获取应用"],upsell-button,.get-app-button{display:none !important;}`;
+  let typo=this._ocBuildTypoCSS?this._ocBuildTypoCSS(this._ocLoadPrefs()):"";
+  let fullCss=vars+"\n"+typo;
+  let preloadPath=path.join(dir,"oc-preload.js");
+  if(this._ocLastPreloadCss!==fullCss||!fs.existsSync(preloadPath)){
+    this._ocLastPreloadCss=fullCss;
+    let preloadCode=`"use strict";(function(){try{const{webFrame}=require("electron");const css=${JSON.stringify(fullCss)};if(webFrame&&typeof webFrame.insertCSS==="function"){webFrame.insertCSS(css);}const mark=()=>{try{if(document.documentElement)document.documentElement.setAttribute("data-oc-preload-masked","1");}catch(_e){}};if(document.documentElement)mark();else document.addEventListener("readystatechange",mark,{once:true});}catch(_err){}})();\n`;
+    fs.writeFileSync(preloadPath,preloadCode,"utf8");
+  }
+  return url.pathToFileURL(preloadPath).href;
+}catch(_e){return ""}},
+this._ocBindFastMask=wv=>{try{
+  if(!wv||wv._ocFastMaskBound)return;
+  wv._ocFastMaskBound=!0;
+  let preloadUrl=this._ocWriteMaskCache&&this._ocWriteMaskCache();
+  if(preloadUrl&&!wv.getAttribute("preload"))wv.setAttribute("preload",preloadUrl);
+  let reveal=()=>{try{clearTimeout(wv._ocMaskTimer);if(wv.classList.contains("is-oc-masking")){wv.classList.add("is-oc-revealing");wv.classList.remove("is-oc-masking");setTimeout(()=>{try{wv.classList.remove("is-oc-revealing")}catch(_e){}},140)}}catch(_e){}};
+  if(!wv._ocReady){wv.classList.add("is-oc-masking");clearTimeout(wv._ocMaskTimer);wv._ocMaskTimer=setTimeout(reveal,500);}
+  wv.addEventListener("did-start-loading",()=>{try{if(!wv._ocReady){wv.classList.add("is-oc-masking");clearTimeout(wv._ocMaskTimer);wv._ocMaskTimer=setTimeout(reveal,500)}}catch(_e){}});
+  wv.addEventListener("dom-ready",()=>{setTimeout(reveal,30)});
+  wv.addEventListener("did-fail-load",reveal);
+}catch(_e){}},
+this._ocApplyTypography=(targetWv)=>{try{
+  this._ocWriteMaskCache&&this._ocWriteMaskCache();
+  let css=this._ocBuildTypoCSS(this._ocLoadPrefs());
+  let wvs=new Set();
+  if(targetWv){wvs.add(targetWv)}else{this.webview&&wvs.add(this.webview);Array.isArray(this._ocTabs)&&this._ocTabs.forEach(tb=>{tb&&tb.webview&&wvs.add(tb.webview)})}
+  wvs.forEach(wv=>{try{
+    if(!wv)return;
+    if(typeof wv.insertCSS=="function"){
+      let prevKey=wv._ocTypoKey;
+      Promise.resolve(wv.insertCSS(css)).then(k=>{wv._ocTypoKey=k;if(prevKey&&prevKey!==k&&typeof wv.removeInsertedCSS=="function"){try{wv.removeInsertedCSS(prevKey)}catch(_e){}}}).catch(()=>{});
+    }else if(typeof wv.executeJavaScript=="function"){
+      let js=`(function(){try{let id='oc-typo-style',el=document.getElementById(id);if(!el){el=document.createElement('style');el.id=id;}(document.head||document.documentElement).appendChild(el);el.textContent=${JSON.stringify(css)};}catch(_e){}})();`;
+      wv.executeJavaScript(js);
+    }
+  }catch(_e){}})
+}catch(_e){}},
 this._ocEnsureNeonMedium=(force,targetWv)=>{try{
   let wv=targetWv||this.webview;
   if(!wv||!(wv._ocReady||(wv===this.webview&&this.webviewReady))||typeof wv.executeJavaScript!="function")return;
@@ -980,12 +1084,19 @@ V_OLD_PE_RE = re.compile(
 )
 
 V_OLD_TYPO_RE = re.compile(
-    r'this\.openExternalBtnEl\.addEventListener\("click",\(\)=>\{var a,l;let i=\(\(l=\(a=this\.webview\)==null\?void 0:a\.getURL\)==null\?void 0:l\.call\(a\)\)\|\|this\.activeUrl;i&&this\.getWin\(\)\.open\(i\)\}\),/\* __oc_typo_controls_v(?:2_5|2_6|2_6_1|2_7|2_8) \*/.*?this\.(?:typoBtnEl|typoQuickBtnEl)\.addEventListener\("click",ev=>\{ev\.stopPropagation\(\),this\._ocToggleTypoPanel\(\)\}\)\)\}',
+    r'this\.openExternalBtnEl\.addEventListener\("click",\(\)=>\{var a,l;let i=\(\(l=\(a=this\.webview\)==null\?void 0:a\.getURL\)==null\?void 0:l\.call\(a\)\)\|\|this\.activeUrl;i&&this\.getWin\(\)\.open\(i\)\}\),/\* __oc_typo_controls_v(?:2_5|2_6|2_6_1|2_7|2_8|2_9) \*/.*?this\.(?:typoBtnEl|typoQuickBtnEl)\.addEventListener\("click",ev=>\{ev\.stopPropagation\(\),this\._ocToggleTypoPanel\(\)\}\)\)\}',
     re.DOTALL,
 )
 
 
 def verify_syntax(path: Path) -> None:
+    node = shutil.which("node")
+    if node:
+        res = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"JS syntax check failed (node):\n{res.stdout}\n{res.stderr}")
+        print("JS syntax check: SYNTAX_OK (node)")
+        return
     if not Path(JSC).exists():
         return
     res = subprocess.run(
@@ -994,8 +1105,19 @@ def verify_syntax(path: Path) -> None:
         text=True,
     )
     if res.returncode != 0 or "SYNTAX_OK" not in res.stdout:
-        raise RuntimeError(f"JS syntax check failed:\n{res.stdout}\n{res.stderr}")
-    print("JS syntax check: SYNTAX_OK")
+        raise RuntimeError(f"JS syntax check failed (jsc):\n{res.stdout}\n{res.stderr}")
+    print("JS syntax check: SYNTAX_OK (jsc)")
+
+
+def make_backup(src: Path) -> Path:
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if BACKUP_ROOT.parent.exists():
+        bak = BACKUP_ROOT / ts / "aibrowser-chat" / "main.js"
+    else:
+        bak = Path(tempfile.gettempdir()) / f"aibrowser-chat-main-{ts}.js.bak"
+    bak.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, bak)
+    return bak
 
 
 def main() -> int:
@@ -1059,9 +1181,11 @@ def main() -> int:
         else:
             missing.append("destroyWebview block (count!=1)")
 
-    # Handle dom-ready upgrade from raw, v2.4, v2.5, v2.6, or v2.8
+    # Handle dom-ready upgrade from raw, v2.4, v2.5, v2.6, v2.8, or v2.9
     if NEW_DOM_READY not in text:
-        if text.count(OLD_DOM_READY_V28) == 1:
+        if text.count(OLD_DOM_READY_V29) == 1:
+            pending.append(("mountWebview dom-ready + fast-mask hooks (from v2.9)", OLD_DOM_READY_V29, NEW_DOM_READY))
+        elif text.count(OLD_DOM_READY_V28) == 1:
             pending.append(("mountWebview dom-ready + multi-tab hooks (from v2.8)", OLD_DOM_READY_V28, NEW_DOM_READY))
         elif text.count(OLD_DOM_READY_V26) == 1:
             pending.append(("mountWebview dom-ready + multi-tab hooks (from v2.6)", OLD_DOM_READY_V26, NEW_DOM_READY))
@@ -1074,9 +1198,11 @@ def main() -> int:
         else:
             missing.append("mountWebview dom-ready block (count!=1)")
 
-    # Handle did-navigate upgrade from raw, v2.4, or v2.5
+    # Handle did-navigate upgrade from raw, v2.4, v2.5, or v2.9
     if NEW_DID_NAV not in text:
-        if text.count(OLD_DID_NAV_V25) == 1:
+        if text.count(OLD_DID_NAV_V29) == 1:
+            pending.append(("mountWebview did-navigate SPA fast-mask (from v2.9)", OLD_DID_NAV_V29, NEW_DID_NAV))
+        elif text.count(OLD_DID_NAV_V25) == 1:
             pending.append(("mountWebview did-navigate + auto Neon Medium (from v2.5)", OLD_DID_NAV_V25, NEW_DID_NAV))
         elif text.count(OLD_DID_NAV_V24) == 1:
             pending.append(("mountWebview did-navigate + typography + auto Neon Medium (from v2.4)", OLD_DID_NAV_V24, NEW_DID_NAV))
@@ -1109,7 +1235,7 @@ def main() -> int:
         return 2
 
     if not pending:
-        print("ALREADY_PATCHED: All Part A & Part B v2.6 patches are active.")
+        print("ALREADY_PATCHED: All Part A & Part B v3.0 fast-mask patches are active.")
         if args.apply:
             verify_syntax(MAIN_JS)
         return 0
@@ -1120,9 +1246,8 @@ def main() -> int:
             print("  -", lbl)
         return 0
 
-    if not BACKUP_JS.exists():
-        shutil.copy2(MAIN_JS, BACKUP_JS)
-        print(f"Backup created: {BACKUP_JS}")
+    bak = make_backup(MAIN_JS)
+    print(f"Backup created: {bak}")
 
     patched = text
     for lbl, old, new in pending:
@@ -1134,7 +1259,7 @@ def main() -> int:
         verify_syntax(MAIN_JS)
     except Exception as exc:
         print(f"ERROR: {exc} — restoring backup!", file=sys.stderr)
-        shutil.copy2(BACKUP_JS, MAIN_JS)
+        shutil.copy2(bak, MAIN_JS)
         return 3
 
     print(f"PATCH_APPLIED: Applied {len(pending)} hunk(s) cleanly.")

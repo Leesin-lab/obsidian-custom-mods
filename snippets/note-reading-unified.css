@@ -1,0 +1,378 @@
+/* @settings
+name: 正文页面统一排版（字号/字距/行距/段距/页边距/栏宽）
+id: leesin-note-reading-unified
+settings:
+  - id: nr-heading-core
+    title: 一、核心字号、间距与页边距
+    type: heading
+    level: 2
+    collapsed: false
+  - id: nr-font-size
+    title: 正文字号
+    type: variable-number-slider
+    default: 16
+    min: 13
+    max: 22
+    step: 0.5
+    format: px
+  - id: nr-line-height
+    title: 正文行距（line-height）
+    description: 中文长笔记推荐 1.75–1.85（默认 1.8）
+    type: variable-number-slider
+    default: 1.8
+    min: 1.4
+    max: 2.4
+    step: 0.05
+  - id: nr-letter-spacing
+    title: 正文字间距（letter-spacing）
+    description: 中文精读推荐 0.03–0.06 em（已继承当前 0.06 em）
+    type: variable-number-slider
+    default: 0.06
+    min: 0
+    max: 0.12
+    step: 0.005
+    format: em
+  - id: nr-p-spacing
+    title: 段落间距（p-spacing）
+    description: 段落之间的呼吸感（默认 0.65 em）
+    type: variable-number-slider
+    default: 0.65
+    min: 0.2
+    max: 1.8
+    step: 0.05
+    format: em
+  - id: nr-margin-x
+    title: 左右页边距（仅作用于主笔记页，不影响悬浮窗与内嵌卡片）
+    type: variable-number-slider
+    default: 44
+    min: 12
+    max: 120
+    step: 2
+    format: px
+  - id: nr-margin-top
+    title: 顶部页边距
+    type: variable-number-slider
+    default: 28
+    min: 12
+    max: 80
+    step: 2
+    format: px
+  - id: nr-line-width
+    title: 正文最大栏宽（自动避让 1100px 口腔教材宽表页）
+    type: variable-number-slider
+    default: 780
+    min: 520
+    max: 1200
+    step: 20
+    format: px
+  - id: nr-heading-struct
+    title: 二、标题、列表与表格间距
+    type: heading
+    level: 2
+    collapsed: true
+  - id: nr-heading-top
+    title: 标题上间距（阅读模式）
+    description: 覆盖 Minimal 主题默认 2em 大空档（默认 1.1 em）
+    type: variable-number-slider
+    default: 1.1
+    min: 0.4
+    max: 2.2
+    step: 0.1
+    format: em
+  - id: nr-heading-bottom
+    title: 标题下间距（阅读模式）
+    type: variable-number-slider
+    default: 0.35
+    min: 0
+    max: 1.2
+    step: 0.05
+    format: em
+  - id: nr-block-spacing
+    title: 列表块上下间距（阅读模式）
+    description: 覆盖 Minimal 主题默认 1.75rem 块间距（默认 0.45 em）
+    type: variable-number-slider
+    default: 0.45
+    min: 0
+    max: 1.5
+    step: 0.05
+    format: em
+  - id: nr-list-spacing
+    title: 列表项间距（list-spacing）
+    description: 适配多级嵌套列表的垂直间距（默认 0.25 em）
+    type: variable-number-slider
+    default: 0.25
+    min: 0
+    max: 0.8
+    step: 0.05
+    format: em
+  - id: nr-table-pad
+    title: 表格单元格内边距
+    type: variable-number-slider
+    default: 8
+    min: 4
+    max: 14
+    step: 1
+    format: px
+  - id: nr-heading-sizes
+    title: 三、标题字号阶梯（覆盖 Minimal 偏小默认）
+    type: heading
+    level: 2
+    collapsed: true
+  - id: nr-h1-size
+    title: 一级标题（#）字号
+    type: variable-number-slider
+    default: 1.42
+    min: 1.1
+    max: 2.0
+    step: 0.02
+    format: em
+  - id: nr-h2-size
+    title: 二级标题（##）字号
+    type: variable-number-slider
+    default: 1.28
+    min: 1.05
+    max: 1.8
+    step: 0.02
+    format: em
+  - id: nr-h3-size
+    title: 三级标题（###）字号
+    type: variable-number-slider
+    default: 1.18
+    min: 1.0
+    max: 1.6
+    step: 0.02
+    format: em
+  - id: nr-h4-size
+    title: 四级标题（####）字号
+    type: variable-number-slider
+    default: 1.08
+    min: 0.95
+    max: 1.4
+    step: 0.02
+    format: em
+  - id: nr-h5-size
+    title: 五级标题（#####）字号
+    type: variable-number-slider
+    default: 1.02
+    min: 0.9
+    max: 1.3
+    step: 0.02
+    format: em
+  - id: nr-h6-size
+    title: 六级标题（######）字号
+    type: variable-number-slider
+    default: 1.0
+    min: 0.9
+    max: 1.2
+    step: 0.02
+    format: em
+  - id: nr-heading-layout
+    title: 四、属性栏布局
+    type: heading
+    level: 2
+    collapsed: true
+  - id: nr-disable-props-bottom
+    title: 关闭「笔记属性栏沉底显示」（恢复顶部显示）
+    description: 默认关闭即属性栏沉底；开启后恢复属性栏在笔记顶部显示
+    type: class-toggle
+    default: false
+*/
+
+/* ==========================================================================
+ * note-reading-unified.css
+ * 整合替代: chinese-typography.css + nord-bold-fix.css + properties-at-bottom.css
+ * 注意: 高亮、划线、5色暗色自适应、Cloze 防透字与 FakeLink 兼容仍由 nord-highlight-fix.css 独立负责
+ * ========================================================================== */
+
+:root {
+  --nr-font-size: 16px;
+  --nr-line-height: 1.8;
+  --nr-letter-spacing: 0.06em;
+  --nr-p-spacing: 0.65em;
+  --nr-margin-x: 44px;
+  --nr-margin-top: 28px;
+  --nr-line-width: 780px;
+  --nr-heading-top: 1.1em;
+  --nr-heading-bottom: 0.35em;
+  --nr-block-spacing: 0.45em;
+  --nr-list-spacing: 0.25em;
+  --nr-table-pad: 8px;
+  --nr-h1-size: 1.42em;
+  --nr-h2-size: 1.28em;
+  --nr-h3-size: 1.18em;
+  --nr-h4-size: 1.08em;
+  --nr-h5-size: 1.02em;
+  --nr-h6-size: 1.0em;
+}
+
+/* 覆盖 Minimal 默认偏小的中文标题阶梯，并同步基础变量 */
+body {
+  --font-text-size: var(--nr-font-size);
+  --file-line-width: var(--nr-line-width);
+  --h1-size: var(--nr-h1-size);
+  --h2-size: var(--nr-h2-size);
+  --h3-size: var(--nr-h3-size);
+  --h4-size: var(--nr-h4-size);
+  --h5-size: var(--nr-h5-size);
+  --h6-size: var(--nr-h6-size);
+  --h1-weight: 700;
+  --h2-weight: 600;
+  --h3-weight: 600;
+  --h4-weight: 600;
+  --h5-weight: 600;
+  --h6-weight: 600;
+  --h5-variant: normal;
+  --h6-variant: normal;
+}
+
+/* 1. 行距、字距与字号（同时作用于实时预览与阅读模式） */
+.markdown-source-view.mod-cm6 .cm-scroller,
+.markdown-preview-view {
+  --line-height-normal: var(--nr-line-height);
+  --p-spacing: var(--nr-p-spacing);
+  --heading-spacing: var(--nr-heading-top);
+  font-size: var(--nr-font-size);
+  line-height: var(--nr-line-height);
+  letter-spacing: var(--nr-letter-spacing);
+}
+
+/* 页边距仅作用于主编辑区顶层笔记页，避免撑大 Hover Editor 悬浮窗与 ![[内嵌笔记]] */
+.workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] > .view-content > .markdown-source-view.mod-cm6 .cm-scroller,
+.workspace-split.mod-root .workspace-leaf-content[data-type="markdown"] > .view-content > .markdown-reading-view > .markdown-preview-view {
+  --file-margins: var(--nr-margin-top) var(--nr-margin-x);
+  padding: var(--nr-margin-top) var(--nr-margin-x);
+}
+
+/* 栏宽自动避让 1100px 口腔教材宽表页（oms-textbook / mucosa-textbook） */
+.markdown-source-view.mod-cm6.is-readable-line-width:not(.oms-textbook):not(.mucosa-textbook) .cm-sizer,
+.markdown-preview-view.is-readable-line-width:not(.oms-textbook):not(.mucosa-textbook) .markdown-preview-sizer {
+  max-width: var(--nr-line-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 2. 阅读模式标题、段落与列表块间距（收紧 Minimal 默认 1.75rem 大空档） */
+.markdown-preview-view :is(h1, h2) {
+  margin-block-start: calc(var(--nr-heading-top) * 1.25);
+  margin-block-end: var(--nr-heading-bottom);
+}
+
+.markdown-preview-view :is(h3, h4, h5, h6) {
+  margin-block-start: var(--nr-heading-top);
+  margin-block-end: var(--nr-heading-bottom);
+}
+
+.markdown-preview-view p {
+  margin-block-start: var(--nr-p-spacing);
+  margin-block-end: var(--nr-p-spacing);
+}
+
+.markdown-preview-view .el-ul > ul,
+.markdown-preview-view .el-ol > ol {
+  margin-block-start: var(--nr-block-spacing);
+  margin-block-end: var(--nr-block-spacing);
+}
+
+.markdown-preview-view :is(ul, ol) :is(ul, ol) {
+  margin-block-start: 0.15em;
+  margin-block-end: 0.15em;
+}
+
+.markdown-preview-view :is(.el-h1, .el-h2, .el-h3, .el-h4, .el-h5, .el-h6) + .el-p > p,
+.markdown-preview-view :is(.el-h1, .el-h2, .el-h3, .el-h4, .el-h5, .el-h6) + .el-ul > ul,
+.markdown-preview-view :is(.el-h1, .el-h2, .el-h3, .el-h4, .el-h5, .el-h6) + .el-ol > ol {
+  margin-block-start: 0.15em;
+}
+
+/* 多级列表项间距（仅作用于列表行，不撑大代码块/Callout/源码表格） */
+.markdown-preview-view li {
+  margin-top: var(--nr-list-spacing);
+  margin-bottom: var(--nr-list-spacing);
+}
+
+.markdown-source-view.mod-cm6 .cm-line.HyperMD-list-line {
+  padding-top: calc(var(--nr-list-spacing) * 0.4);
+  padding-bottom: calc(var(--nr-list-spacing) * 0.4);
+}
+
+/* 3. 表格内边距优化 + 代码块与数学公式字间距保护 */
+.markdown-preview-view table td,
+.markdown-preview-view table th,
+.markdown-source-view.mod-cm6 table td,
+.markdown-source-view.mod-cm6 table th {
+  padding: var(--nr-table-pad) calc(var(--nr-table-pad) + 4px);
+  line-height: calc(var(--nr-line-height) - 0.15);
+}
+
+.markdown-preview-view code,
+.markdown-preview-view pre,
+.markdown-source-view.mod-cm6 .cm-inline-code,
+.markdown-source-view.mod-cm6 .HyperMD-codeblock,
+.math,
+.katex,
+.MathJax {
+  letter-spacing: normal;
+}
+
+/* 4. 整合 nord-bold-fix.css：加粗恢复继承正文原色 */
+body.theme-dark,
+body.theme-light {
+  --bold-color: inherit;
+}
+
+.cm-line .cm-strong,
+.markdown-rendered strong,
+.markdown-rendered b {
+  color: inherit !important;
+}
+
+/* 5. 整合 properties-at-bottom.css：笔记属性栏沉底显示（含反向链接与页脚排序） */
+body:not(.nr-disable-props-bottom) .markdown-source-view.mod-cm6 .cm-sizer > .inline-title {
+  order: -2;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-source-view.mod-cm6 .cm-sizer > .cm-contentContainer {
+  order: 0;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-source-view.mod-cm6 .cm-sizer > .metadata-container {
+  order: 10;
+  margin-top: 2em;
+  margin-bottom: 1em;
+  padding-top: 1em;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+body:not(.nr-disable-props-bottom) .markdown-source-view.mod-cm6 .cm-sizer > .embedded-backlinks {
+  order: 20;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer {
+  display: flex;
+  flex-direction: column;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer > .markdown-preview-pusher {
+  order: -3;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer > .mod-header {
+  display: contents;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer > .mod-header > .inline-title {
+  order: -2;
+}
+
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer > .mod-header > .metadata-container,
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer > .metadata-container {
+  order: 10;
+  margin-top: 2em;
+  margin-bottom: 1em;
+  padding-top: 1em;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+body:not(.nr-disable-props-bottom) .markdown-reading-view .markdown-preview-sizer > .mod-footer {
+  order: 20;
+}

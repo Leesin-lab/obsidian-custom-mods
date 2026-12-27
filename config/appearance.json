@@ -1,23 +1,18 @@
 {
   "showRibbon": true,
   "enabledCssSnippets": [
-    "properties-at-bottom",
     "nord-highlight-fix",
     "oms-textbook",
-    "nord-bold-fix",
     "mucosa-textbook",
     "hide-formatting",
     "ggt-highlight-fix",
-    "hide-right-sidebar-tabs",
     "fakelink-underline-only",
     "omnichat-autohide-and-clean-ui",
-    "chinese-typography",
     "lawlist-ggt-fix",
     "pdf-immersive-and-compact-outline",
-    "left-sidebar-tabs-visibility",
-    "left-sidebar-autohide-bars",
     "onenote-list-bullets",
-    "vertical-tabs-navigator-dock"
+    "vertical-tabs-navigator-dock",
+    "note-reading-unified"
   ],
   "cssTheme": "Minimal",
   "textFontFamily": "Source Han Serif SC",

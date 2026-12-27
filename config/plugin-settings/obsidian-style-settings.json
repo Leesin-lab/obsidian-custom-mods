@@ -2,6 +2,8 @@
   "cn-study-typography@@cn-letter-spacing": 0.06,
   "nord-highlight-underline@@nh-hl-border-style": "dotted",
   "cn-study-typography@@cn-line-height": 1.8,
+  "leesin-note-reading-unified@@nr-letter-spacing": 0.06,
+  "leesin-note-reading-unified@@nr-line-height": 1.8,
   "left-sidebar-tabs-visibility@@hide-left-tab-file-explorer": false,
   "left-sidebar-tabs-visibility@@hide-left-tab-bookmarks": true,
   "left-sidebar-tabs-visibility@@hide-left-tab-search": true,

@@ -1,0 +1,9 @@
+{
+  "id": "workspace-chrome",
+  "name": "Workspace Chrome（工作区界面总管）",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "一体化管理 Obsidian 工作区界面：所有工具栏可视化显隐与排序（Bar Manager）、左右侧边栏与 Ribbon 坐标锁自动收起抽屉、以及 Vertical Tabs 文件夹/关键词自动配色与类型徽标。",
+  "author": "Local",
+  "isDesktopOnly": true
+}

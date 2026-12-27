@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "modules": {
+    "barManager": true,
+    "sidebarAutohide": true,
+    "vtFolderColors": true
+  },
+  "bars": {
+    "barVisibility": {
+      "hideRibbon": false,
+      "hideLeftTabs": false,
+      "hideRightTabs": false,
+      "hideVtToolbar": false,
+      "hideViewActions": false,
+      "hideStatusBar": true,
+      "hideEditingToolbar": false
+    },
+    "hidden": {
+      "left-tabs": [
+        "type-bookmarks",
+        "type-search"
+      ],
+      "right-tabs": [
+        "type-backlink",
+        "type-outgoing-link",
+        "type-tag",
+        "type-all-properties",
+        "type-file-properties",
+        "type-outline"
+      ],
+      "ribbon": [],
+      "status-bar": []
+    },
+    "orders": {},
+    "aliases": {},
+    "customItems": {
+      "ribbon": [],
+      "vt-toolbar": [],
+      "view-actions": [],
+      "status-bar": []
+    }
+  },
+  "autohide": {
+    "leftSidebar": true,
+    "rightSidebar": true,
+    "leftTopBar": true,
+    "leftBottomBar": true,
+    "leftRibbon": true
+  },
+  "vtColors": {
+    "enabled": true,
+    "inheritFromNN": true,
+    "priorityMode": "panel-rules-nn",
+    "displayStyle": "border",
+    "tintStrength": 100,
+    "showTypeBadges": true,
+    "pdfEnabled": true,
+    "pdfColor": "var(--color-red)",
+    "keywordRules": [
+      {
+        "id": "kw-beiyi",
+        "enabled": true,
+        "keyword": "北医",
+        "color": "var(--color-green)"
+      },
+      {
+        "id": "kw-renwei",
+        "enabled": true,
+        "keyword": "人卫",
+        "color": "var(--color-blue)"
+      }
+    ],
+    "folderColors": {
+      "AI Notes/Gemini": "#4285f4",
+      "AI Notes/ChatGPT": "#10a37f",
+      "必背数据速查表": "var(--color-cyan)",
+      "浓缩重编题库_PDF": "var(--color-pink)"
+    },
+    "colorOrder": [
+      "red",
+      "orange",
+      "yellow",
+      "green",
+      "cyan",
+      "blue",
+      "purple",
+      "pink",
+      "neutral"
+    ]
+  }
+}
