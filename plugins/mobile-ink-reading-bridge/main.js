@@ -3010,6 +3010,22 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     });
   }
 
+  captureAskGeminiSelection(askPlugin, pendingSel = null) {
+    if (pendingSel?.selectedText) {
+      return {
+        text: pendingSel.selectedText,
+        line: pendingSel.lineStart ?? null,
+        endLine: pendingSel.lineEnd ?? pendingSel.lineStart ?? null,
+        source: pendingSel.mode || 'mirb',
+      };
+    }
+    if (askPlugin && typeof askPlugin.getSelectedTextAndCursorLine === 'function') {
+      const live = askPlugin.getSelectedTextAndCursorLine();
+      if (live && live.text) return live;
+    }
+    return null;
+  }
+
   attachFusedGeminiControl(bar, isReadingToolbar = false) {
     if (!(bar instanceof HTMLElement) || !bar.isConnected) return;
     if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
@@ -3056,9 +3072,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.closeFusedFontColorPopover();
       this.closeFusedGeminiPopover();
       const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
-      const captured = isReadingToolbar && this.pendingSelection?.selectedText
-        ? { text: this.pendingSelection.selectedText, line: this.pendingSelection.lineStart ?? null }
-        : null;
+      const captured = this.captureAskGeminiSelection(askPlugin, isReadingToolbar ? this.pendingSelection : null);
       if (askPlugin && typeof askPlugin.sendToOmniChat === 'function') {
         void askPlugin.sendToOmniChat({ autoSubmit: false, suffix: askPlugin.settings?.defaultSuffix || '', captured });
       } else {
@@ -3542,7 +3556,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     };
 
     const defaultSuffix = askPlugin?.settings?.defaultSuffix || '';
-    const captured = pendingSel?.selectedText ? { text: pendingSel.selectedText, line: pendingSel.lineStart ?? null } : null;
+    const captured = this.captureAskGeminiSelection(askPlugin, pendingSel);
 
     addItem('send', '填入当前 OmniChat', '', () => {
       void askPlugin.sendToOmniChat({ autoSubmit: false, suffix: defaultSuffix, captured });

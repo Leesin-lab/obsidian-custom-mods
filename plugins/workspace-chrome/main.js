@@ -1097,6 +1097,38 @@ class WorkspaceChromePlugin extends Plugin {
     }
   }
 
+  openRightSidebar(opts = { lockMs: 1600 }) {
+    if (this._autohideCtrl && typeof this._autohideCtrl.openRight === "function") {
+      this._autohideCtrl.openRight(opts);
+    }
+  }
+
+  closeRightSidebar() {
+    if (this._autohideCtrl && typeof this._autohideCtrl.closeRight === "function") {
+      this._autohideCtrl.closeRight();
+    }
+  }
+
+  isRightSidebarDrawerOpen() {
+    return Boolean(this._autohideCtrl && typeof this._autohideCtrl.isRightOpen === "function" && this._autohideCtrl.isRightOpen());
+  }
+
+  openLeftSidebar(opts = { lockMs: 1600 }) {
+    if (this._autohideCtrl && typeof this._autohideCtrl.openLeft === "function") {
+      this._autohideCtrl.openLeft(opts);
+    }
+  }
+
+  closeLeftSidebar() {
+    if (this._autohideCtrl && typeof this._autohideCtrl.closeLeft === "function") {
+      this._autohideCtrl.closeLeft();
+    }
+  }
+
+  isLeftSidebarDrawerOpen() {
+    return Boolean(this._autohideCtrl && typeof this._autohideCtrl.isLeftOpen === "function" && this._autohideCtrl.isLeftOpen());
+  }
+
   installSidebarsAutoHideController() {
     let cachedVw = window.innerWidth || 1200;
     let cachedRibbonW = 44;
@@ -1166,6 +1198,7 @@ class WorkspaceChromePlugin extends Plugin {
       openTimer: 0,
       closeTimer: 0,
       contextLockUntil: 0,
+      programmaticLockUntil: 0,
       cachedDrawerW: side === "left" ? 300 : 380,
     });
 
@@ -1190,6 +1223,7 @@ class WorkspaceChromePlugin extends Plugin {
       const el = getSideEl(st.side);
       if (!el) return false;
       if (Date.now() < st.contextLockUntil) return true;
+      if (Date.now() < st.programmaticLockUntil) return true;
       if (Date.now() < menuJustClosedUntil) return true;
       if (isDragging) return true;
       if (hasGlobalOverlay()) return true;
@@ -1226,7 +1260,7 @@ class WorkspaceChromePlugin extends Plugin {
       }
     };
 
-    const openDrawer = (st) => {
+    const openDrawer = (st, opts = {}) => {
       cancelOpen(st);
       cancelClose(st);
       if (!isSideAutoHideActive(st.side)) return;
@@ -1243,6 +1277,9 @@ class WorkspaceChromePlugin extends Plugin {
       }
       setSideDomOpen(st.side, true);
       st.isOpen = true;
+      if (opts && Number(opts.lockMs) > 0) {
+        st.programmaticLockUntil = Math.max(st.programmaticLockUntil, Date.now() + Number(opts.lockMs));
+      }
     };
 
     const closeDrawer = (st, force = false) => {
@@ -1315,6 +1352,9 @@ class WorkspaceChromePlugin extends Plugin {
       if (!isLeftAutoHideActive()) {
         if (leftState.isOpen) closeDrawer(leftState, true);
       } else if (leftState.isOpen) {
+        if (x <= cachedRibbonW + leftState.cachedDrawerW) {
+          leftState.programmaticLockUntil = 0;
+        }
         const threshold = cachedRibbonW + leftState.cachedDrawerW + 20;
         if (x > threshold && !isSideLocked(leftState)) scheduleClose(leftState, getCloseDelayMs());
         else cancelClose(leftState);
@@ -1330,6 +1370,9 @@ class WorkspaceChromePlugin extends Plugin {
       if (!isRightAutoHideActive()) {
         if (rightState.isOpen) closeDrawer(rightState, true);
       } else if (rightState.isOpen) {
+        if (x >= cachedVw - rightState.cachedDrawerW) {
+          rightState.programmaticLockUntil = 0;
+        }
         const threshold = cachedVw - rightState.cachedDrawerW - 20;
         if (x < threshold && !isSideLocked(rightState)) scheduleClose(rightState, getCloseDelayMs());
         else cancelClose(rightState);
@@ -1339,6 +1382,25 @@ class WorkspaceChromePlugin extends Plugin {
         } else {
           cancelOpen(rightState);
         }
+      }
+    };
+
+    const onPointerDown = (ev) => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".mirb-gem-popover, .mirb-fused-gem-wrap, .mirb-fc-popover, .mobile-ink-md-source-selection-toolbar, .menu, .modal-container")) {
+        return;
+      }
+      for (const st of [leftState, rightState]) {
+        if (!st.isOpen || st.programmaticLockUntil <= 0) continue;
+        const sideEl = getSideEl(st.side);
+        if (sideEl && sideEl.contains(target)) continue;
+        if (st.side === "left") {
+          const rib = getLeftRibbonEl();
+          if (rib && rib.contains(target)) continue;
+        }
+        st.programmaticLockUntil = 0;
+        scheduleClose(st, getCloseDelayMs());
       }
     };
 
@@ -1400,6 +1462,7 @@ class WorkspaceChromePlugin extends Plugin {
 
     syncGeometry();
     document.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
+    document.addEventListener("pointerdown", onPointerDown, { passive: true, capture: true });
     document.addEventListener("contextmenu", onContextMenu, { passive: true, capture: true });
     document.addEventListener("dragstart", onDragStart, { passive: true, capture: true });
     document.addEventListener("dragend", onDragEnd, { passive: true, capture: true });
@@ -1410,8 +1473,12 @@ class WorkspaceChromePlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("layout-change", onResize));
 
     this._autohideCtrl = {
+      openLeft: (opts) => openDrawer(leftState, opts),
+      openRight: (opts) => openDrawer(rightState, opts),
       closeLeft: () => closeDrawer(leftState, true),
       closeRight: () => closeDrawer(rightState, true),
+      isLeftOpen: () => Boolean(leftState.isOpen),
+      isRightOpen: () => Boolean(rightState.isOpen),
     };
 
     this._cleanupSidebarsAutoHide = () => {
@@ -1421,6 +1488,7 @@ class WorkspaceChromePlugin extends Plugin {
       cancelOpen(rightState);
       cancelClose(rightState);
       document.removeEventListener("pointermove", onPointerMove, { capture: true });
+      document.removeEventListener("pointerdown", onPointerDown, { capture: true });
       document.removeEventListener("contextmenu", onContextMenu, { capture: true });
       document.removeEventListener("dragstart", onDragStart, { capture: true });
       document.removeEventListener("dragend", onDragEnd, { capture: true });

@@ -975,6 +975,17 @@ class AskGeminiPlugin extends Plugin {
             document.execCommand("insertText", false, text);
           } catch (e) {}
           if ((el.innerText || "").trim().length > beforeLen) return true;
+          try {
+            var dt = new DataTransfer();
+            dt.setData("text/plain", (beforeLen > 0 ? "\\n" : "") + text);
+            var pasteEv = new ClipboardEvent("paste", {
+              clipboardData: dt,
+              bubbles: true,
+              cancelable: true
+            });
+            el.dispatchEvent(pasteEv);
+          } catch (e) {}
+          if ((el.innerText || "").trim().length > beforeLen) return true;
           var lines = text.split("\\n");
           if (beforeLen === 0) el.innerHTML = "";
           for (var j = 0; j < lines.length; j++) {
@@ -2013,7 +2024,7 @@ class AskGeminiPlugin extends Plugin {
       if (rightSplit) {
         if (rightSplit.classList.contains("is-sidedock-collapsed")) continue;
         const autoHidden = !document.body.classList.contains("is-mobile") && !document.body.classList.contains("disable-autohide-right-sidebar");
-        if (autoHidden && !rightSplit.matches(":hover") && !rightSplit.matches(":focus-within")) continue;
+        if (autoHidden && !rightSplit.classList.contains("is-autohide-open") && !rightSplit.matches(":hover") && !rightSplit.matches(":focus-within")) continue;
       }
       const rect = host.getBoundingClientRect();
       if (rect.width > 10 && rect.height > 10) return true;
@@ -2022,15 +2033,11 @@ class AskGeminiPlugin extends Plugin {
   }
 
   refreshOmniSuggest() {
-    if (!this.omniSuggestCards || this.omniSuggestCards.size === 0) return;
-    if (!this.isAnyOmniHostVisible()) {
-      this.hideAllOmniSuggestCards();
-      return;
-    }
-
     const activeEl = document.activeElement;
     const isInsideOmni = activeEl instanceof Element && !!activeEl.closest(".ai-chat-view, .ag-omni-suggest-card");
-    const isHoveringCard = Array.from(this.omniSuggestCards.values()).some((e) => e.card.matches(":hover"));
+    const isHoveringCard = this.omniSuggestCards
+      ? Array.from(this.omniSuggestCards.values()).some((e) => e.card.matches(":hover"))
+      : false;
 
     const selObj = this.getSelectedTextAndCursorLine();
     const text = (selObj && selObj.text ? String(selObj.text) : "").trim();
@@ -2054,6 +2061,11 @@ class AskGeminiPlugin extends Plugin {
         breadcrumb,
         key
       };
+
+      if (!this.omniSuggestCards || this.omniSuggestCards.size === 0 || !this.isAnyOmniHostVisible()) {
+        this.hideAllOmniSuggestCards();
+        return;
+      }
 
       if (key === this.dismissedOmniKey || (this.dismissedOmniKeys && this.dismissedOmniKeys.has(key))) {
         this.hideAllOmniSuggestCards();
@@ -2079,11 +2091,15 @@ class AskGeminiPlugin extends Plugin {
     }
 
     if (isHoveringCard || isInsideOmni) return;
+    if (!(activeEl instanceof Element && activeEl.closest(".mirb-gem-popover, .mirb-fused-gem-wrap, .mobile-ink-md-source-selection-toolbar, .menu"))) {
+      this.lastOmniSelection = null;
+    }
     this.hideAllOmniSuggestCards();
   }
 
   async triggerOmniAction(leaf, autoSubmit, suffix) {
-    const captured = this.lastOmniSelection;
+    const liveSel = this.getSelectedTextAndCursorLine();
+    const captured = (liveSel && liveSel.text) ? liveSel : this.lastOmniSelection;
     if (!captured || !captured.text) {
       new Notice("请先在笔记里选中一段文字");
       return;
@@ -2161,6 +2177,12 @@ class AskGeminiPlugin extends Plugin {
         try { rightSplit.expand(); } catch (_) {}
       }
       try { this.app.workspace.revealLeaf(leaf); } catch (_) {}
+      if (isSidebarLeaf(leaf)) {
+        const wcPlugin = this.app?.plugins?.plugins?.["workspace-chrome"];
+        if (wcPlugin && typeof wcPlugin.openRightSidebar === "function") {
+          try { wcPlugin.openRightSidebar({ lockMs: 1800 }); } catch (_) {}
+        }
+      }
       try { this.app.workspace.setActiveLeaf(leaf, { focus: true }); } catch (_) {}
       try { omniPlugin?._ocSyncHeaderButtons?.(); } catch (_) {}
     };
@@ -2236,7 +2258,10 @@ class AskGeminiPlugin extends Plugin {
   }
 
   async sendToOmniChat({ leaf = null, tabId = null, openNewService = null, autoSubmit = false, suffix = "", captured = null } = {}) {
-    const selObj = (captured && captured.text) ? captured : (this.lastOmniSelection || this.getSelectedTextAndCursorLine());
+    const liveSel = this.getSelectedTextAndCursorLine();
+    const selObj = (captured && captured.text)
+      ? captured
+      : ((liveSel && liveSel.text) ? liveSel : this.lastOmniSelection);
     const text = (selObj && selObj.text ? String(selObj.text) : "").trim();
     const line = selObj ? selObj.line : null;
     if (!text) {
@@ -2256,7 +2281,8 @@ class AskGeminiPlugin extends Plugin {
 
     const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
     const ctrl = (host && this.omniTabControllers.get(host)) || this.getPrimaryOmniTabController();
-    let targetWv = view.webview;
+    const activeTabObj = ctrl?.tabs?.find((t) => t.id === ctrl.activeId);
+    let targetWv = activeTabObj?.webview || view.webview;
     let needWaitReady = false;
 
     if (openNewService && ctrl && typeof this.createOmniTab === "function") {
@@ -2286,6 +2312,9 @@ class AskGeminiPlugin extends Plugin {
 
     if (targetWv && typeof targetWv.executeJavaScript === "function") {
       try {
+        if (typeof targetWv.focus === "function") {
+          try { targetWv.focus(); } catch (_) {}
+        }
         const js = this.buildChromeInjectJS(toBase64Utf8(payload), autoSubmit, false);
         const res = await targetWv.executeJavaScript(js);
         if (res === "JS_OK") {
@@ -2683,10 +2712,12 @@ class AskGeminiPlugin extends Plugin {
       return;
     }
 
-    let targetWv = view.webview;
+    const hostForWv = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
+    const ctrlForWv = (hostForWv && this.omniTabControllers.get(hostForWv)) || this.getPrimaryOmniTabController();
+    const activeTabObj = ctrlForWv?.tabs?.find((t) => t.id === ctrlForWv.activeId);
+    let targetWv = activeTabObj?.webview || view.webview;
     if (openNewChatGPT) {
-      const host = view.containerEl?.querySelector?.(".ai-chat-app") || view.contentEl;
-      const ctrl = (host && this.omniTabControllers.get(host)) || this.getPrimaryOmniTabController();
+      const ctrl = ctrlForWv;
       if (ctrl && typeof this.createOmniTab === "function") {
         this.createOmniTab(ctrl, CHATGPT_APP_URL, { activate: true, title: "ChatGPT" });
         const activeTab = ctrl.tabs?.find((t) => t.id === ctrl.activeId);
