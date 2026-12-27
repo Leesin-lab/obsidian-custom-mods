@@ -4111,10 +4111,29 @@ class AskGeminiPlugin extends Plugin {
     return `${stem}（第${volNum}卷）.md`;
   }
 
+  localGetVolumeArchiveRelDir(baseTitle, service = "gemini") {
+    const fallback = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat";
+    const stem = this.localSanitizeFilenamePart(baseTitle, 34) || fallback;
+    return path.posix.join("历史卷", stem);
+  }
+
+  localBuildVolumeArchiveRelPath(baseTitle, filename, service = "gemini") {
+    return path.posix.join(this.localGetVolumeArchiveRelDir(baseTitle, service), path.basename(filename));
+  }
+
   localBuildVolumeIndexFilename(baseTitle, service = "gemini") {
     const fallback = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT Chat" : "Gemini Chat";
     const stem = this.localSanitizeFilenamePart(baseTitle, 34) || fallback;
-    return `${stem}（总索引）.md`;
+    return this.localBuildVolumeArchiveRelPath(baseTitle, `${stem}（总索引）.md`, service);
+  }
+
+  isVolumeArchiveOrIndexPath(relOrName) {
+    const p = String(relOrName || "").replace(/\\/g, "/");
+    return p.includes("/历史卷/") || p.startsWith("历史卷/") || /（总索引）\.md$/.test(p);
+  }
+
+  volumeLinkStem(relOrName) {
+    return path.basename(String(relOrName || "").replace(/\\/g, "/")).replace(/\.md$/i, "");
   }
 
   stripVolumeFooter(text) {
@@ -4149,10 +4168,10 @@ class AskGeminiPlugin extends Plugin {
       "volume: " + Number(volNum),
       "volume_count: " + Number(totalVols),
       "volume_role: \"volume\"",
-      "index: " + JSON.stringify(`[[${indexFile.replace(/\.md$/i, "")}]]`),
+      "index: " + JSON.stringify(`[[${this.volumeLinkStem(indexFile)}]]`),
     ];
-    if (prevFile) lines.push("prev: " + JSON.stringify(`[[${prevFile.replace(/\.md$/i, "")}]]`));
-    if (nextFile) lines.push("next: " + JSON.stringify(`[[${nextFile.replace(/\.md$/i, "")}]]`));
+    if (prevFile) lines.push("prev: " + JSON.stringify(`[[${this.volumeLinkStem(prevFile)}]]`));
+    if (nextFile) lines.push("next: " + JSON.stringify(`[[${this.volumeLinkStem(nextFile)}]]`));
     lines.push(
       "created: " + JSON.stringify(iso),
       "updated: " + JSON.stringify(iso),
@@ -4166,7 +4185,7 @@ class AskGeminiPlugin extends Plugin {
   }
 
   buildVolumeNavBlock(indexFile, prevFile, nextFile, prevLastTitle = "") {
-    const linkOf = (f, label) => `[[${f.replace(/\.md$/i, "")}|${label}]]`;
+    const linkOf = (f, label) => `[[${this.volumeLinkStem(f)}|${label}]]`;
     const parts = [linkOf(indexFile, "总索引")];
     if (prevFile) parts.push(linkOf(prevFile, "← 上一卷"));
     if (nextFile) parts.push(linkOf(nextFile, "下一卷 →"));
@@ -4174,7 +4193,7 @@ class AskGeminiPlugin extends Plugin {
     if (prevFile && prevLastTitle) {
       const safeT = String(prevLastTitle).replace(/[\[\]|#\r\n]/g, " ").trim();
       if (safeT) {
-        lines.push(`> 接上卷：[[${prevFile.replace(/\.md$/i, "")}#${prevLastTitle}|${safeT}]]`);
+        lines.push(`> 接上卷：[[${this.volumeLinkStem(prevFile)}#${prevLastTitle}|${safeT}]]`);
       }
     }
     lines.push("<!-- /oc-vol-nav -->", "");
@@ -4183,7 +4202,7 @@ class AskGeminiPlugin extends Plugin {
 
   buildVolumeFooterBlock(nextFile, nextFirstTitle = "") {
     if (!nextFile) return "";
-    const stem = nextFile.replace(/\.md$/i, "");
+    const stem = this.volumeLinkStem(nextFile);
     const safeT = String(nextFirstTitle || "本卷首轮").replace(/[\[\]|#\r\n]/g, " ").trim();
     const link = nextFirstTitle ? `[[${stem}#${nextFirstTitle}|${safeT}]]` : `[[${stem}|下一卷]]`;
     return `\n\n<!-- oc-vol-footer -->\n\n---\n\n> 续见下卷：${link}\n`;
@@ -4287,12 +4306,67 @@ class AskGeminiPlugin extends Plugin {
     });
   }
 
+  localArchiveFrozenVolumes(folder, chat, service = "gemini") {
+    if (!chat || !Array.isArray(chat.volumes) || !chat.volumes.length) return false;
+    const baseTitle = String(chat.title || "AI对话").trim();
+    const desiredIndexRel = this.localBuildVolumeIndexFilename(baseTitle, service);
+    let movedAny = false;
+
+    // 1) 总索引统一归档到 历史卷/<对话名>/，避免外层目录杂乱
+    if (chat.indexPath && chat.indexPath !== desiredIndexRel) {
+      const oldIdxAbs = path.join(folder, chat.indexPath);
+      const newIdxAbs = path.join(folder, desiredIndexRel);
+      if (fs.existsSync(oldIdxAbs)) {
+        fs.mkdirSync(path.dirname(newIdxAbs), { recursive: true });
+        if (fs.existsSync(newIdxAbs)) fs.unlinkSync(oldIdxAbs);
+        else fs.renameSync(oldIdxAbs, newIdxAbs);
+        movedAny = true;
+      }
+      chat.indexPath = desiredIndexRel;
+    } else if (!chat.indexPath) {
+      chat.indexPath = desiredIndexRel;
+    }
+
+    // 2) 非尾卷（历史冻结卷）自动移入 历史卷/<对话名>/；活跃尾卷始终留在外层目录
+    const lastIdx = chat.volumes.length - 1;
+    for (let i = 0; i < chat.volumes.length; i++) {
+      const v = chat.volumes[i];
+      if (!v || !v.path) continue;
+      const baseName = path.basename(v.path);
+      const desiredRel = i < lastIdx
+        ? this.localBuildVolumeArchiveRelPath(baseTitle, baseName, service)
+        : baseName;
+      if (v.path === desiredRel) continue;
+      const oldAbs = path.join(folder, v.path);
+      const newAbs = path.join(folder, desiredRel);
+      if (fs.existsSync(oldAbs)) {
+        fs.mkdirSync(path.dirname(newAbs), { recursive: true });
+        if (!fs.existsSync(newAbs)) {
+          fs.renameSync(oldAbs, newAbs);
+          movedAny = true;
+        } else {
+          // 目标已存在时不覆盖，仅校验大小一致后清理旧副本
+          try {
+            if (fs.statSync(oldAbs).size === fs.statSync(newAbs).size) {
+              fs.unlinkSync(oldAbs);
+              movedAny = true;
+            }
+          } catch (_e) {}
+        }
+      }
+      v.path = desiredRel;
+    }
+    chat.path = chat.volumes[lastIdx].path;
+    return movedAny;
+  }
+
   localRebuildVolumeIndex(folder, chatId, chat, { href = "", service = "gemini", iso = "" } = {}) {
     if (!chat || !Array.isArray(chat.volumes) || !chat.volumes.length) return "";
     const svc = String(service || "").toLowerCase() === "chatgpt" ? "ChatGPT" : "Gemini";
     const baseTitle = String(chat.title || "AI对话").trim();
     const indexFilename = chat.indexPath || this.localBuildVolumeIndexFilename(baseTitle, service);
     const indexPath = path.join(folder, indexFilename);
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
     const defaultHref = svc === "ChatGPT" ? `https://chatgpt.com/c/${chatId}` : `https://gemini.google.com/app/${chatId}`;
     const srcHref = href || defaultHref;
     const nowIso = iso || this.localIsoNow();
@@ -4380,14 +4454,14 @@ class AskGeminiPlugin extends Plugin {
       "| :--- | :---: | :---: | :--- |",
     ];
     for (const v of enriched) {
-      const stem = v.path.replace(/\.md$/i, "");
+      const stem = this.volumeLinkStem(v.path);
       const firstT = v.titles[0] ? v.titles[0].replace(/\|/g, "\\|") : "—";
       const lastT = v.titles.length > 1 ? v.titles[v.titles.length - 1].replace(/\|/g, "\\|") : "";
       const range = lastT && lastT !== firstT ? `${firstT} … ${lastT}` : firstT;
       lines.push(`| [[${stem}\\|第${v.num}卷]] | ${v.rounds} | ${Math.round(v.chars / 1000 * 10) / 10}k | ${range} |`);
     }
     for (const v of enriched) {
-      const stem = v.path.replace(/\.md$/i, "");
+      const stem = this.volumeLinkStem(v.path);
       lines.push("", `## [[${stem}|第${v.num}卷]]（${v.rounds} 轮 · ${Math.round(v.chars / 1000 * 10) / 10}k 字）`, "");
       if (!v.titles.length) {
         lines.push("- （暂无轮次标题）");
@@ -4414,10 +4488,14 @@ class AskGeminiPlugin extends Plugin {
     const volumes = [];
     for (let i = 0; i < packed.length; i++) {
       const volNum = i + 1;
-      const fname = this.localBuildVolumeFilename(title, volNum, service);
-      const vp = path.join(folder, fname);
-      const prevFile = i > 0 ? this.localBuildVolumeFilename(title, volNum - 1, service) : "";
-      const nextFile = i + 1 < packed.length ? this.localBuildVolumeFilename(title, volNum + 1, service) : "";
+      const isTail = i === packed.length - 1;
+      const baseFname = this.localBuildVolumeFilename(title, volNum, service);
+      const relPath = isTail ? baseFname : this.localBuildVolumeArchiveRelPath(title, baseFname, service);
+      const vp = path.join(folder, relPath);
+      const prevBase = i > 0 ? this.localBuildVolumeFilename(title, volNum - 1, service) : "";
+      const nextBase = !isTail ? this.localBuildVolumeFilename(title, volNum + 1, service) : "";
+      const prevFile = prevBase ? (i - 1 < packed.length - 1 ? this.localBuildVolumeArchiveRelPath(title, prevBase, service) : prevBase) : "";
+      const nextFile = nextBase ? (i + 1 < packed.length - 1 ? this.localBuildVolumeArchiveRelPath(title, nextBase, service) : nextBase) : "";
       const hdr = this.buildVolumeHeader(title, href, chatId, created, service, {
         volNum,
         totalVols: packed.length,
@@ -4430,7 +4508,7 @@ class AskGeminiPlugin extends Plugin {
       this.localWriteAtomic(vp, hdr + bodyStr + (ftr || "\n"));
       volumes.push({
         num: volNum,
-        path: fname,
+        path: relPath,
         rounds: packed[i].rounds,
         chars: bodyStr.length,
         seenStart: offsets[i].seenStart,
@@ -4460,16 +4538,28 @@ class AskGeminiPlugin extends Plugin {
   localFindVolumeMetaByFile(filePath) {
     if (!filePath || !fs.existsSync(filePath)) return null;
     try {
-      const folder = path.dirname(filePath);
       const fname = path.basename(filePath);
-      const isGpt = /chatgpt/i.test(path.basename(folder));
-      const service = isGpt ? "chatgpt" : "gemini";
-      const statePath = path.join(folder, isGpt ? ".chatgpt-md-saver-state.json" : ".gemini-md-saver-state.json");
-      if (!fs.existsSync(statePath)) return null;
+      let curDir = path.dirname(filePath);
+      let folder = "";
+      let statePath = "";
+      let service = "gemini";
+      for (let depth = 0; depth < 4; depth++) {
+        const isGpt = /chatgpt/i.test(path.basename(curDir));
+        const candG = path.join(curDir, ".gemini-md-saver-state.json");
+        const candC = path.join(curDir, ".chatgpt-md-saver-state.json");
+        if (fs.existsSync(candG) && !isGpt) { folder = curDir; statePath = candG; service = "gemini"; break; }
+        if (fs.existsSync(candC)) { folder = curDir; statePath = candC; service = "chatgpt"; break; }
+        if (fs.existsSync(candG)) { folder = curDir; statePath = candG; service = "gemini"; break; }
+        const parent = path.dirname(curDir);
+        if (!parent || parent === curDir) break;
+        curDir = parent;
+      }
+      if (!statePath) return null;
       const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
       if (!state || !state.chats) return null;
+      const rel = path.relative(folder, filePath).split(path.sep).join("/");
       for (const [cid, chat] of Object.entries(state.chats)) {
-        if (chat && Array.isArray(chat.volumes) && chat.volumes.some((v) => v && v.path === fname)) {
+        if (chat && Array.isArray(chat.volumes) && chat.volumes.some((v) => v && (v.path === rel || path.basename(v.path) === fname))) {
           return { folder, statePath, state, chatId: cid, chat, service };
         }
       }
@@ -4953,12 +5043,25 @@ class AskGeminiPlugin extends Plugin {
   localFindFileByChatId(folder, chatId) {
     if (!fs.existsSync(folder)) return null;
     const needles = [`chat_id: "${chatId}"`, `chat_id: ${chatId}`];
-    const files = fs.readdirSync(folder).filter((f) => f.endsWith(".md")).sort();
+    const candidates = [];
+    const walk = (dir, depth) => {
+      if (depth > 2 || !fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "历史卷" || depth === 1) walk(full, depth + 1);
+        } else if (entry.isFile() && entry.name.endsWith(".md")) {
+          candidates.push(full);
+        }
+      }
+    };
+    walk(folder, 0);
+    candidates.sort();
     let bestVolFile = null;
     let bestVolNum = -1;
     let fallbackFile = null;
-    for (const f of files) {
-      const full = path.join(folder, f);
+    for (const full of candidates) {
+      const f = path.basename(full);
       try {
         const head = fs.readFileSync(full, "utf8").slice(0, 3000);
         if (!needles.some((n) => head.includes(n))) continue;
@@ -5978,6 +6081,7 @@ class AskGeminiPlugin extends Plugin {
       chat.seen = stored;
       chat.updated = iso;
       if (!chat.created) chat.created = iso;
+      this.localArchiveFrozenVolumes(folder, chat, service);
       state.chats[chatId] = chat;
       if (touchedIndices.length > 0 || titleChanged || replaceFrom > 0) {
         this.localRebuildVolumeIndex(folder, chatId, chat, { href, service, iso });
@@ -6831,6 +6935,7 @@ class AskGeminiPlugin extends Plugin {
   enqueueAiNotesFileForGroup(file) {
     if (!this.settings?.aiNotesGroupEnabled) return;
     if (!this.isAiNotesMarkdownFile(file)) return;
+    if (this.isVolumeArchiveOrIndexPath(file.path)) return;
     this.aiNotesPendingFiles.set(file.path, file);
     if (this.aiNotesDebounceTimer !== null) {
       window.clearTimeout(this.aiNotesDebounceTimer);
@@ -7511,6 +7616,7 @@ class AskGeminiPlugin extends Plugin {
         this.app.vault.on("create", (file) => {
           if (Date.now() < this.aiNotesStatusGraceUntil) return;
           if (!this.isAiNotesMarkdownFile(file)) return;
+          if (this.isVolumeArchiveOrIndexPath(file.path)) return;
           if (file.name && (file.name.startsWith("_") || file.name.startsWith("."))) return;
           if (!this.isFileCurrentlyViewedInRoot(file.path)) {
             this.markAiNoteUnread(file.path, {
