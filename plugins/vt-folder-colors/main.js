@@ -227,6 +227,14 @@ class VtFolderColorsPlugin extends Plugin {
       })
     );
 
+    if (this.app.metadataCache && typeof this.app.metadataCache.on === "function") {
+      this.registerEvent(
+        this.app.metadataCache.on("changed", () => {
+          this.scheduleSyncTabTypeBadges(80);
+        })
+      );
+    }
+
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
         if (!(file instanceof TFolder) || !file.path || file.path === "/") return;
@@ -361,12 +369,45 @@ class VtFolderColorsPlugin extends Plugin {
     document.body.style.setProperty("--vtfc-tint-strength", String(strength.toFixed(2)));
   }
 
+  getFrontmatterForPath(filePath) {
+    try {
+      const clean = normalizePath(filePath);
+      if (!clean) return null;
+      return this.app?.metadataCache?.getCache?.(clean)?.frontmatter || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   classifyPathKind(filePath, viewType = "", isPdf = false) {
     if (isPdf || viewType === "mobile-ink-annotation-view" || /\.pdf$/i.test(filePath || "")) return "pdf";
     const p = normalizePath(filePath);
     if (!p) return "";
     if (p.startsWith("必背数据速查表/") || /数据速查|速查表/.test(p)) return "sheet";
     if (p.startsWith("wiki/")) return "book";
+
+    // AI 来源图标：ChatGPT / Gemini Chat / Gemini Task（笔记本图标）
+    const fm = this.getFrontmatterForPath(p);
+    const fmTags = Array.isArray(fm?.tags)
+      ? fm.tags.map((t) => String(t || "").toLowerCase())
+      : (typeof fm?.tags === "string" ? [fm.tags.toLowerCase()] : []);
+    const fmMode = String(fm?.gemini_mode || fm?.source_mode || fm?.mode || fm?.kind || fm?.type || "").trim().toLowerCase();
+    const fmService = String(fm?.service || "").trim().toLowerCase();
+    const fmSource = String(fm?.source || "").trim().toLowerCase();
+
+    const isGeminiTask =
+      /(?:^|\/)(?:gemini[-_ ]?task|任务)(?:\/|$)/i.test(p) ||
+      /^(?:task|gemini[-_ ]?task)$/i.test(fmMode) ||
+      fmTags.some((t) => /^(?:gemini[-_ ]?task|gemini任务|task)$/.test(t)) ||
+      (fmSource.includes("gemini.google.com") && /\/(?:task|tasks|agent|scheduled|actions)(?:\/|\?|$)/i.test(fmSource));
+    if (isGeminiTask) return "gemini-task";
+
+    if (p.startsWith("AI Notes/ChatGPT/") || fmService === "chatgpt" || /chatgpt\.com|chat\.openai\.com/.test(fmSource)) {
+      return "chatgpt";
+    }
+    if (p.startsWith("AI Notes/Gemini/") || fmService === "gemini" || fmSource.includes("gemini.google.com")) {
+      return "gemini";
+    }
     return "";
   }
 
@@ -824,8 +865,8 @@ class VtFolderColorsPlugin extends Plugin {
 
     makeToggle(
       genCard,
-      "显示类型标志（教材书本 / PDF 框标 / 速查表表格）",
-      "wiki/ 教材显示书本图标，PDF 右侧显示带边框「PDF」徽标，必背数据速查表显示表格图标",
+      "显示类型标志（教材 / PDF / 速查表 / GPT & Gemini）",
+      "wiki/ 显示书本，PDF 显示带框「PDF」，速查表显示表格，ChatGPT/Gemini Chat/Gemini Task 显示对应标志与笔记本图标",
       this.settings.showTypeBadges !== false,
       (val) => {
         this.settings.showTypeBadges = val;
