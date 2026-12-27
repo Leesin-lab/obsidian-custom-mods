@@ -228,6 +228,13 @@ class VtFolderColorsPlugin extends Plugin {
     );
 
     this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (!(file instanceof TFolder) || !file.path || file.path === "/") return;
+        this.addFolderColorMenuItems(menu, file.path);
+      })
+    );
+
+    this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         if (file instanceof TFolder && this.settings.folderColors[oldPath]) {
           const next = { ...this.settings.folderColors };
@@ -297,6 +304,11 @@ class VtFolderColorsPlugin extends Plugin {
     }
     document.querySelectorAll('.clickable-icon[data-action="vtfc-colors"]').forEach((el) => el.remove());
     document.querySelectorAll(".obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]").forEach((el) => el.removeAttribute("data-vtfc-kind"));
+    document.querySelectorAll(".obsidian-vertical-tabs-container .vt-nav-item[data-vtfc-nav-color]").forEach((el) => {
+      el.removeAttribute("data-vtfc-nav-color");
+      el.removeAttribute("data-vtfc-nav-explicit");
+      el.style.removeProperty("--vt-custom-color");
+    });
     document.body.removeAttribute("data-vtfc-style");
     document.body.removeAttribute("data-vtfc-type-badges");
     document.body.style.removeProperty("--vtfc-tint-strength");
@@ -349,14 +361,19 @@ class VtFolderColorsPlugin extends Plugin {
     document.body.style.setProperty("--vtfc-tint-strength", String(strength.toFixed(2)));
   }
 
+  classifyPathKind(filePath, viewType = "", isPdf = false) {
+    if (isPdf || viewType === "mobile-ink-annotation-view" || /\.pdf$/i.test(filePath || "")) return "pdf";
+    const p = normalizePath(filePath);
+    if (!p) return "";
+    if (p.startsWith("必背数据速查表/") || /数据速查|速查表/.test(p)) return "sheet";
+    if (p.startsWith("wiki/")) return "book";
+    return "";
+  }
+
   classifyTabKind(leaf) {
     if (!leaf) return "";
     const { path, viewType, isPdf } = this.extractLeafInfo(leaf);
-    if (isPdf || viewType === "mobile-ink-annotation-view") return "pdf";
-    if (!path) return "";
-    if (path.startsWith("必背数据速查表/") || /数据速查|速查表/.test(path)) return "sheet";
-    if (path.startsWith("wiki/")) return "book";
-    return "";
+    return this.classifyPathKind(path, viewType, isPdf);
   }
 
   scheduleSyncTabTypeBadges(delay = 50) {
@@ -368,31 +385,126 @@ class VtFolderColorsPlugin extends Plugin {
   }
 
   syncTabTypeBadges() {
-    const tabEls = document.querySelectorAll(".obsidian-vertical-tabs-container .tree-item.is-tab[data-id]");
-    if (!tabEls.length) return;
     const enabled = this.settings.showTypeBadges !== false;
-    if (!enabled) {
-      for (const el of tabEls) {
-        if (el.hasAttribute("data-vtfc-kind")) el.removeAttribute("data-vtfc-kind");
+    const tabEls = document.querySelectorAll(".obsidian-vertical-tabs-container .tree-item.is-tab[data-id]:not(.vt-nav-item)");
+    if (tabEls.length) {
+      if (!enabled) {
+        for (const el of tabEls) {
+          if (el.hasAttribute("data-vtfc-kind")) el.removeAttribute("data-vtfc-kind");
+        }
+      } else {
+        const leafMap = new Map();
+        if (typeof this.app?.workspace?.iterateAllLeaves === "function") {
+          this.app.workspace.iterateAllLeaves((leaf) => {
+            if (leaf && leaf.id) leafMap.set(String(leaf.id), leaf);
+          });
+        }
+        for (const el of tabEls) {
+          const id = el.getAttribute("data-id") || "";
+          const leaf = leafMap.get(id) || this.app?.workspace?.getLeafById?.(id) || null;
+          const kind = leaf ? this.classifyTabKind(leaf) : "";
+          if (kind) {
+            if (el.getAttribute("data-vtfc-kind") !== kind) el.setAttribute("data-vtfc-kind", kind);
+          } else if (el.hasAttribute("data-vtfc-kind")) {
+            el.removeAttribute("data-vtfc-kind");
+          }
+        }
       }
-      return;
     }
-    const leafMap = new Map();
-    if (typeof this.app?.workspace?.iterateAllLeaves === "function") {
-      this.app.workspace.iterateAllLeaves((leaf) => {
-        if (leaf && leaf.id) leafMap.set(String(leaf.id), leaf);
-      });
-    }
-    for (const el of tabEls) {
-      const id = el.getAttribute("data-id") || "";
-      const leaf = leafMap.get(id) || this.app?.workspace?.getLeafById?.(id) || null;
-      const kind = leaf ? this.classifyTabKind(leaf) : "";
-      if (kind) {
-        if (el.getAttribute("data-vtfc-kind") !== kind) el.setAttribute("data-vtfc-kind", kind);
+    this.syncNavItemColors();
+  }
+
+  syncNavItemColors() {
+    const navItems = document.querySelectorAll(".obsidian-vertical-tabs-container .vt-nav-item");
+    if (!navItems.length) return;
+    const colorsOn = Boolean(this.settings.enabled);
+    const badgesOn = this.settings.showTypeBadges !== false;
+    for (const el of navItems) {
+      const selfEl = el.querySelector(":scope > .tree-item-self");
+      const rawPath = el.getAttribute("data-path") || (selfEl && selfEl.getAttribute("title")) || "";
+      const itemPath = normalizePath(rawPath);
+      const isFolder = el.classList.contains("vt-nav-folder");
+      let color = null;
+      let isExplicit = false;
+      if (colorsOn && itemPath) {
+        if (isFolder) {
+          const info = this.getFolderEffectiveInfo(itemPath);
+          color = info.color;
+          isExplicit = info.source === "panel" || info.source === "nn";
+        } else {
+          color = this.resolvePathColor(itemPath, /\.pdf$/i.test(itemPath));
+        }
+      }
+      if (color) {
+        if (el.getAttribute("data-vtfc-nav-color") !== "1") el.setAttribute("data-vtfc-nav-color", "1");
+        if (el.style.getPropertyValue("--vt-custom-color") !== color) el.style.setProperty("--vt-custom-color", color);
+        if (isFolder && isExplicit) {
+          if (el.getAttribute("data-vtfc-nav-explicit") !== "1") el.setAttribute("data-vtfc-nav-explicit", "1");
+        } else if (el.hasAttribute("data-vtfc-nav-explicit")) {
+          el.removeAttribute("data-vtfc-nav-explicit");
+        }
+      } else {
+        if (el.hasAttribute("data-vtfc-nav-color")) el.removeAttribute("data-vtfc-nav-color");
+        if (el.hasAttribute("data-vtfc-nav-explicit")) el.removeAttribute("data-vtfc-nav-explicit");
+        if (el.style.getPropertyValue("--vt-custom-color")) el.style.removeProperty("--vt-custom-color");
+      }
+
+      if (!isFolder && badgesOn && itemPath) {
+        const kind = this.classifyPathKind(itemPath, "", /\.pdf$/i.test(itemPath));
+        if (kind) {
+          if (el.getAttribute("data-vtfc-kind") !== kind) el.setAttribute("data-vtfc-kind", kind);
+        } else if (el.hasAttribute("data-vtfc-kind")) {
+          el.removeAttribute("data-vtfc-kind");
+        }
       } else if (el.hasAttribute("data-vtfc-kind")) {
         el.removeAttribute("data-vtfc-kind");
       }
     }
+  }
+
+  addFolderColorMenuItems(menu, folderPath) {
+    const clean = normalizePath(folderPath);
+    if (!clean) return;
+    const current = this.settings.folderColors[clean] || null;
+    const applyColor = (picked) => {
+      const next = { ...this.settings.folderColors };
+      if (!picked) delete next[clean];
+      else next[clean] = picked;
+      this.settings.folderColors = next;
+      this.scheduleSaveAndRefresh(false);
+    };
+    menu.addSeparator();
+    menu.addItem((item) => {
+      item.setTitle("设置文件夹颜色（同步标签页）").setIcon("palette");
+      if (typeof item.setSubmenu === "function") {
+        const sub = item.setSubmenu();
+        for (const sc of SEMANTIC_COLORS) {
+          sub.addItem((si) => {
+            si.setTitle(sc.label).setChecked(Boolean(current && current.toLowerCase() === sc.css.toLowerCase()));
+            if (typeof si.setIcon === "function") si.setIcon("circle");
+            si.onClick(() => applyColor(sc.css));
+            try {
+              if (si.iconEl) {
+                si.iconEl.style.color = sc.hex;
+                const svg = si.iconEl.querySelector("svg");
+                if (svg) svg.style.fill = sc.hex;
+              }
+            } catch (_) {}
+          });
+        }
+        sub.addSeparator();
+        if (current) {
+          sub.addItem((si) =>
+            si.setTitle("清除本文件夹颜色（改为继承/默认）").setIcon("rotate-ccw").onClick(() => applyColor(null))
+          );
+        }
+        sub.addItem((si) =>
+          si.setTitle("打开调色盘（自定义颜色…）").setIcon("sliders-horizontal").onClick(() => this.openPanelModal())
+        );
+      } else {
+        item.onClick(() => this.openPanelModal());
+      }
+    });
   }
 
   async reloadNNFolderColors() {
@@ -467,16 +579,16 @@ class VtFolderColorsPlugin extends Plugin {
     return null;
   }
 
-  resolveLeafColor(leaf) {
+  resolvePathColor(filePath, isPdf = false) {
     if (!this.settings.enabled) return null;
-    const { path, isPdf } = this.extractLeafInfo(leaf);
-    if (!path && !isPdf) return null;
+    const clean = normalizePath(filePath);
+    if (!clean && !isPdf) return null;
 
-    const panelMatch = this.matchFolderColor(path, true, false);
-    const anyFolderMatch = this.matchFolderColor(path, true, true);
+    const panelMatch = this.matchFolderColor(clean, true, false);
+    const anyFolderMatch = this.matchFolderColor(clean, true, true);
     const pdfMatch = this.settings.pdfEnabled && isPdf ? this.settings.pdfColor || "var(--color-red)" : null;
-    const kwMatch = this.matchKeywordColor(path);
-    const nnMatch = this.matchFolderColor(path, false, true);
+    const kwMatch = this.matchKeywordColor(clean);
+    const nnMatch = this.matchFolderColor(clean, false, true);
 
     const mode = this.settings.priorityMode || "panel-rules-nn";
     if (mode === "pdf-first") {
@@ -485,9 +597,13 @@ class VtFolderColorsPlugin extends Plugin {
     if (mode === "folders-first") {
       return anyFolderMatch?.color || pdfMatch || kwMatch || null;
     }
-    // Default: "panel-rules-nn"
-    // Explicit folder colors set in this panel > PDF/keyword rules > Notebook Navigator ancestor colors
     return panelMatch?.color || pdfMatch || kwMatch || nnMatch?.color || null;
+  }
+
+  resolveLeafColor(leaf) {
+    if (!this.settings.enabled) return null;
+    const { path, isPdf } = this.extractLeafInfo(leaf);
+    return this.resolvePathColor(path, isPdf);
   }
 
   getFolderEffectiveInfo(folderPath) {

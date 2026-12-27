@@ -61,7 +61,7 @@ body[data-vtfc-style="icon-only"] .obsidian-vertical-tabs-container .tree-item.i
 }
 
 /* 类型醒目标识：教材（书本）/ PDF（带框 PDF 徽标）/ 数据速查表（表格图标） */
-body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self {
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not(.vt-nav-item):not([data-ag-ai-status]) > .tree-item-self {
 	border-width: 1.5px;
 }
 
@@ -72,19 +72,17 @@ body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is
 	min-width: 0;
 }
 
-body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self .tree-item-inner-text {
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not(.vt-nav-item):not([data-ag-ai-status]) > .tree-item-self .tree-item-inner-text {
 	flex: 1 1 auto;
 	min-width: 0;
 	font-weight: 560;
 }
 
-body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="book"]:not([data-ag-ai-status]) > .tree-item-self,
-body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="sheet"]:not([data-ag-ai-status]) > .tree-item-self,
-body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind="pdf"]:not([data-ag-ai-status]) > .tree-item-self {
+body[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not(.vt-nav-item):not([data-ag-ai-status]) > .tree-item-self {
 	background-color: color-mix(in hsl, var(--vt-custom-color, var(--interactive-accent)) calc(8.5% * var(--vtfc-tint-strength, 1)), transparent);
 }
 
-body.theme-dark[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not([data-ag-ai-status]) > .tree-item-self {
+body.theme-dark[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .tree-item.is-tab[data-vtfc-kind]:not(.vt-nav-item):not([data-ag-ai-status]) > .tree-item-self {
 	background-color: color-mix(in hsl, var(--vt-custom-color, var(--interactive-accent)) calc(14% * var(--vtfc-tint-strength, 1)), transparent);
 }
 
@@ -162,6 +160,34 @@ body.theme-dark[data-vtfc-type-badges="on"] .obsidian-vertical-tabs-container .t
 	border-color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 82%, white);
 	background-color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 20%, transparent);
 	color: color-mix(in srgb, var(--vt-custom-color, var(--color-red)) 75%, white);
+}
+
+/* 「文件导航」分组（vt-nav-group）实时同步颜色（与上方标签页同源） */
+.obsidian-vertical-tabs-container .vt-nav-item[data-vtfc-nav-color="1"] > .tree-item-self {
+	border: none;
+	box-shadow: inset 2.5px 0 0 color-mix(in hsl, var(--vt-custom-color) calc(88% * var(--vtfc-tint-strength, 1)), transparent);
+	background-color: color-mix(in hsl, var(--vt-custom-color) calc(5.5% * var(--vtfc-tint-strength, 1)), transparent);
+}
+
+body.theme-dark .obsidian-vertical-tabs-container .vt-nav-item[data-vtfc-nav-color="1"] > .tree-item-self {
+	background-color: color-mix(in hsl, var(--vt-custom-color) calc(11% * var(--vtfc-tint-strength, 1)), transparent);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-item[data-vtfc-nav-color="1"] > .tree-item-self:hover {
+	background-color: color-mix(in hsl, var(--vt-custom-color) calc(12% * var(--vtfc-tint-strength, 1)), transparent);
+}
+
+.obsidian-vertical-tabs-container .vt-nav-item[data-vtfc-nav-color="1"] > .tree-item-self .tree-item-icon {
+	color: var(--vt-custom-color) !important;
+	opacity: 1 !important;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-item[data-vtfc-nav-color="1"] > .tree-item-self .tree-item-inner-text {
+	color: color-mix(in hsl, var(--vt-custom-color) 86%, var(--text-normal)) !important;
+}
+
+.obsidian-vertical-tabs-container .vt-nav-folder[data-vtfc-nav-explicit="1"] > .tree-item-self .tree-item-inner-text {
+	font-weight: 560;
 }
 
 /* Toolbar button */
