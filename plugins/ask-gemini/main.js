@@ -371,6 +371,9 @@ class AskGeminiPlugin extends Plugin {
       this.syncOmniSuggestDocks();
       this.setupAiNotesGroupWatcher();
       this.setupAiNotesStatusWatcher();
+      window.setTimeout(() => {
+        void this.cleanupArchivedAndGhostAiNotesTabs();
+      }, 600);
     });
   }
 
@@ -4357,6 +4360,13 @@ class AskGeminiPlugin extends Plugin {
       v.path = desiredRel;
     }
     chat.path = chat.volumes[lastIdx].path;
+    if (movedAny && typeof this.cleanupArchivedAndGhostAiNotesTabs === "function") {
+      try {
+        window.setTimeout(() => {
+          void this.cleanupArchivedAndGhostAiNotesTabs();
+        }, 300);
+      } catch (_e) {}
+    }
     return movedAny;
   }
 
@@ -6880,6 +6890,43 @@ class AskGeminiPlugin extends Plugin {
     return { opened, total: existingPaths.size, group };
   }
 
+  async cleanupArchivedAndGhostAiNotesTabs() {
+    try {
+      const savedId = String(this.settings?.aiNotesGroupId || "").trim();
+      const groups = typeof this.getRootTabGroups === "function" ? this.getRootTabGroups() : [];
+      const group = savedId ? groups.find((g) => g && g.id === savedId) : null;
+      if (!group || !Array.isArray(group.children)) return 0;
+      const aiPrefix = this.getNormalizedAiNotesFolder() + "/";
+      const toDetach = [];
+      for (const leaf of group.children) {
+        if (!leaf || typeof leaf.detach !== "function") continue;
+        const st = leaf.view && typeof leaf.view.getState === "function"
+          ? leaf.view.getState()
+          : (typeof leaf.getViewState === "function" ? (leaf.getViewState()?.state || {}) : {});
+        const fp = String((st && st.file) || (leaf.view && leaf.view.file && leaf.view.file.path) || "").trim();
+        if (!fp || !fp.startsWith(aiPrefix)) continue;
+        const exists = Boolean(this.app?.vault?.getAbstractFileByPath?.(fp));
+        if (!exists || this.isVolumeArchiveOrIndexPath(fp)) {
+          toDetach.push(leaf);
+        }
+      }
+      if (!toDetach.length) return 0;
+      const prevSuppress = this.aiNotesSuppressReadClear;
+      this.aiNotesSuppressReadClear = true;
+      try {
+        for (const leaf of toDetach) {
+          try { leaf.detach(); } catch (_e) {}
+        }
+      } finally {
+        this.aiNotesSuppressReadClear = prevSuppress;
+      }
+      this.scheduleAiNotesStatusRender();
+      return toDetach.length;
+    } catch (_e) {
+      return 0;
+    }
+  }
+
   async syncAllAiNotesToGroup({ manual = false, focusGroup = false } = {}) {
     if (this.aiNotesSyncing) {
       if (manual) new Notice("AI Notes 分组正在同步中，请稍候…", 2200);
@@ -6887,9 +6934,10 @@ class AskGeminiPlugin extends Plugin {
     }
     this.aiNotesSyncing = true;
     try {
+      await this.cleanupArchivedAndGhostAiNotesTabs();
       const allMd = this.app.vault.getMarkdownFiles();
       const targetFiles = allMd
-        .filter((f) => this.isAiNotesMarkdownFile(f))
+        .filter((f) => this.isAiNotesMarkdownFile(f) && !this.isVolumeArchiveOrIndexPath(f.path))
         .sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
 
       if (!targetFiles.length) {
@@ -7277,7 +7325,7 @@ class AskGeminiPlugin extends Plugin {
     let changed = false;
     for (const relPath of Object.keys(map)) {
       const f = this.app?.vault?.getAbstractFileByPath?.(relPath);
-      if (!f || !this.isAiNotesMarkdownFile(f)) {
+      if (!f || !this.isAiNotesMarkdownFile(f) || this.isVolumeArchiveOrIndexPath(relPath)) {
         delete map[relPath];
         changed = true;
       }
