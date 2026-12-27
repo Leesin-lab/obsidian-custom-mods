@@ -605,6 +605,7 @@ class AskGeminiPlugin extends Plugin {
       if (cm && typeof cm.posAtDOM === "function" && cm.state?.doc) {
         const candidates = [
           el.closest?.(".ggt"),
+          el.closest?.(".cm-callout"),
           el.closest?.(".cm-embed-block, .cm-table-widget"),
           el,
           el.closest?.(".cm-line")

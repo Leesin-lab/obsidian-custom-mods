@@ -3978,6 +3978,51 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       return null;
     }
 
+    // 2.5 Rendered Callout widget inside Live Preview (.cm-callout), where CM6 editor selection is empty
+    const calloutWidget = anchorEl.closest('.cm-callout');
+    if (calloutWidget && !anchorEl.closest('.cm-line')) {
+      const modeLp = typeof targetView.getMode === 'function' ? targetView.getMode() : '';
+      if (modeLp === 'source') {
+        const cm = targetView.editor?.cm;
+        let lineStart = null;
+        let lineEnd = null;
+        if (cm && typeof cm.posAtDOM === 'function' && cm.state?.doc) {
+          const doc = cm.state.doc;
+          try {
+            const pos = cm.posAtDOM(calloutWidget);
+            if (typeof pos === 'number' && pos >= 0) {
+              const startLn = doc.lineAt(Math.min(pos, doc.length)).number - 1;
+              lineStart = startLn;
+              lineEnd = startLn;
+              for (let ln = startLn + 1; ln <= doc.lines; ln++) {
+                const txt = doc.line(ln).text || '';
+                if (/^\s*>/.test(txt)) {
+                  lineEnd = ln - 1;
+                } else {
+                  break;
+                }
+              }
+            }
+          } catch (_e) {}
+        }
+        const calloutContent = anchorEl.closest('.callout') || calloutWidget;
+        const ctx = getTextContextAroundRange(calloutContent, range, 50);
+        return {
+          mode: 'reading',
+          view: targetView,
+          file: targetView.file,
+          lineStart,
+          lineEnd,
+          selectedText: rawSelText,
+          beforeCtx: ctx.beforeCtx,
+          afterCtx: ctx.afterCtx,
+          rect,
+          isInsideGogogaLp: false,
+          isInsideCallout: true,
+        };
+      }
+    }
+
     // 3. Obsidian Reading View (.markdown-preview-view / .markdown-reading-view), excluding editor .cm-editor
     const mode = typeof targetView.getMode === 'function' ? targetView.getMode() : '';
     const previewEl = anchorEl.closest('.markdown-preview-view, .markdown-reading-view');
