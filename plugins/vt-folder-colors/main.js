@@ -462,17 +462,30 @@ class VtFolderColorsPlugin extends Plugin {
     }
   }
 
+  applyFolderColor(folderPath, picked) {
+    const clean = normalizePath(folderPath);
+    if (!clean) return;
+    const next = { ...this.settings.folderColors };
+    if (!picked) delete next[clean];
+    else next[clean] = picked;
+    this.settings.folderColors = next;
+    let clearedTabs = 0;
+    if (picked && typeof globalThis.__vtClearManualColorForFolder === "function") {
+      try {
+        clearedTabs = Number(globalThis.__vtClearManualColorForFolder(this.app, clean)) || 0;
+      } catch (_) {}
+    }
+    this.scheduleSaveAndRefresh(false);
+    if (clearedTabs > 0) {
+      new Notice(`已同步文件夹颜色，并清除 ${clearedTabs} 个标签的旧手动覆盖色`, 2600);
+    }
+  }
+
   addFolderColorMenuItems(menu, folderPath) {
     const clean = normalizePath(folderPath);
     if (!clean) return;
     const current = this.settings.folderColors[clean] || null;
-    const applyColor = (picked) => {
-      const next = { ...this.settings.folderColors };
-      if (!picked) delete next[clean];
-      else next[clean] = picked;
-      this.settings.folderColors = next;
-      this.scheduleSaveAndRefresh(false);
-    };
+    const applyColor = (picked) => this.applyFolderColor(clean, picked);
     menu.addSeparator();
     menu.addItem((item) => {
       item.setTitle("设置文件夹颜色（同步标签页）").setIcon("palette");
@@ -1110,14 +1123,7 @@ class VtFolderColorsPlugin extends Plugin {
           buildColorPicker(
             this.settings.folderColors[fp] || null,
             (picked) => {
-              const next = { ...this.settings.folderColors };
-              if (!picked) {
-                delete next[fp];
-              } else {
-                next[fp] = picked;
-              }
-              this.settings.folderColors = next;
-              this.scheduleSaveAndRefresh(false);
+              this.applyFolderColor(fp, picked);
               rerenderFolderTree();
             },
             Boolean(this.settings.folderColors[fp])

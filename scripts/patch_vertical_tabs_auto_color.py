@@ -121,11 +121,15 @@ AUTO_COLOR_FN = (
     '}catch(n){}return void 0},'
 )
 
+V1_SNIPPET = (
+    'we=H(k=>{var D;return(D=k.tabMetadata.get(i.id))==null?void 0:D.color})||vtAutoTabColor(r,i),'
+)
 OLD_SNIPPET = (
     'we=H(k=>{var D;return(D=k.tabMetadata.get(i.id))==null?void 0:D.color}),'
 )
 NEW_SNIPPET = (
-    'we=H(k=>{var D;return(D=k.tabMetadata.get(i.id))==null?void 0:D.color})||vtAutoTabColor(r,i),'
+    'we=(k=>typeof k==="string"&&k.indexOf("__vt_auto__:")===0?vtAutoTabColor(r,i):k)'
+    '(H(k=>{var D;return((D=k.tabMetadata.get(i.id))==null?void 0:D.color)||("__vt_auto__:"+(k.vtColorRev||0))})),'
 )
 
 OLD_HELPER_ANCHOR = (
@@ -222,7 +226,7 @@ NEW_LOAD_META = (
 )
 
 OLD_SW_ANCHOR = 'sw=()=>{H.setState({sortStrategy:iw()})};'
-NEW_SW_ANCHOR = (
+V2_SW_ANCHOR = (
     'sw=()=>{H.setState({sortStrategy:iw()})};'
     '/* COLOR_REFRESH_BRIDGE_V2 */'
     'globalThis.__vtForceColorRefresh=(e=!1)=>{try{'
@@ -231,6 +235,30 @@ NEW_SW_ANCHOR = (
     'if(e)t.actions.setSortStrategy(Gt.colorAndTitle);'
     'else if(t.sortStrategy&&t.sortStrategy.compareFn===vtColorTitleCompare)t.actions.sort();'
     '}catch(t){console.error("vtForceColorRefresh",t)}};'
+    'globalThis.__vtIsColorSortActive=()=>{try{'
+    'let e=H.getState().sortStrategy;return!!(e&&e.compareFn===vtColorTitleCompare)'
+    '}catch(e){return!1}};'
+)
+NEW_SW_ANCHOR = (
+    'sw=()=>{H.setState({sortStrategy:iw()})};'
+    '/* COLOR_REFRESH_BRIDGE_V3 */'
+    'globalThis.__vtForceColorRefresh=(e=!1)=>{try{'
+    'H.setState(t=>({tabMetadata:new Map(t.tabMetadata),vtColorRev:(t.vtColorRev||0)+1}));'
+    'let t=H.getState();'
+    'if(e)t.actions.setSortStrategy(Gt.colorAndTitle);'
+    'else if(t.sortStrategy&&t.sortStrategy.compareFn===vtColorTitleCompare)t.actions.sort();'
+    '}catch(t){console.error("vtForceColorRefresh",t)}};'
+    'globalThis.__vtClearManualColorForFolder=(e,t)=>{try{'
+    'let p=String(t||"").replace(/^\\/+|\\/+$/g,"");if(!e||!p)return 0;'
+    'let pref=p+"/",n=0,st=H.getState();'
+    'e.workspace.iterateAllLeaves(l=>{try{'
+    'let o=wt(e,l),vs=l&&l.getViewState?l.getViewState():null;'
+    'let fp=String((o&&o.path)||(vs&&vs.state&&vs.state.file)||"").replace(/^\\/+|\\/+$/g,"");'
+    'if(!fp.startsWith(pref))return;'
+    'let m=st.tabMetadata.get(l.id);'
+    'if(m&&m.color){st.actions.saveTabMetadata(l.id,{color:void 0});n++}'
+    '}catch(_){}});'
+    'return n}catch(_){return 0}};'
     'globalThis.__vtIsColorSortActive=()=>{try{'
     'let e=H.getState().sortStrategy;return!!(e&&e.compareFn===vtColorTitleCompare)'
     '}catch(e){return!1}};'
@@ -247,11 +275,11 @@ NEW_CMD_ANCHOR = (
 # Each patch: (name, [old_candidates...], new)
 PATCHES = [
     ("vertical-tabs-auto-color-helper-v2", [V1_HELPER_BLOCK, OLD_HELPER_ANCHOR], NEW_HELPER_ANCHOR),
-    ("vertical-tabs-auto-color-fallback", [OLD_SNIPPET], NEW_SNIPPET),
+    ("vertical-tabs-auto-color-fallback-v3", [V1_SNIPPET, OLD_SNIPPET], NEW_SNIPPET),
     ("vertical-tabs-color-sort-tables-v2", [V1_SORT_TABLES, OLD_SORT_TABLES], NEW_SORT_TABLES),
     ("vertical-tabs-color-sort-on-save-meta", [OLD_SAVE_META], NEW_SAVE_META),
     ("vertical-tabs-color-sort-on-load-meta", [OLD_LOAD_META], NEW_LOAD_META),
-    ("vertical-tabs-color-refresh-bridge-v2", [OLD_SW_ANCHOR], NEW_SW_ANCHOR),
+    ("vertical-tabs-color-refresh-bridge-v3", [V2_SW_ANCHOR, OLD_SW_ANCHOR], NEW_SW_ANCHOR),
     ("vertical-tabs-color-sort-command", [OLD_CMD_ANCHOR], NEW_CMD_ANCHOR),
 ]
 
