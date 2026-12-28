@@ -28,5 +28,6 @@
   "lazy-plugin-loader",
   "pdf-plus",
   "realclaudian",
-  "workspace-chrome"
+  "workspace-chrome",
+  "cloze"
 ]

@@ -79,7 +79,8 @@
       "AI Notes/Gemini": "#4285f4",
       "AI Notes/ChatGPT": "#10a37f",
       "必背数据速查表": "var(--color-cyan)",
-      "浓缩重编题库_PDF": "var(--color-pink)"
+      "浓缩重编题库_PDF": "var(--color-pink)",
+      "wiki/口腔正畸学/北医3版": "var(--color-cyan)"
     },
     "colorOrder": [
       "red",

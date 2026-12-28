@@ -254,21 +254,35 @@ body.virtual-link-color-only .virtual-link.cm-highlight.virtual-link-type-header
   color: var(--virtual-link-header-color, #81a1c1) !important;
 }
 
-/* 兼容 Cloze 插件一键遮挡：隐藏态时覆盖所有高亮文字与高亮内真实双链/虚拟链接颜色 */
-body .markdown-source-view.cloze-all-hide .cm-s-obsidian span.cm-highlight,
-body .markdown-source-view.cloze-all-hide .cm-highlight,
-body .markdown-source-view.cloze-all-hide .cm-highlight *,
-body .markdown-source-view.cloze-all-hide mark,
-body .markdown-source-view.cloze-all-hide mark *,
-body .markdown-source-view.cloze-all-hide .aih-highlight,
-body .markdown-source-view.cloze-all-hide .aih-highlight *,
-body .markdown-source-view.cloze-all-hide .virtual-link-in-highlight,
-body .markdown-source-view.cloze-all-hide .virtual-link-in-highlight *,
-body.virtual-link-color-only .markdown-source-view.cloze-all-hide .cm-highlight .virtual-link .virtual-link-a,
-body.virtual-link-color-only .markdown-source-view.cloze-all-hide .cm-highlight .virtual-link a,
-body.virtual-link-color-only .markdown-source-view.cloze-all-hide .virtual-link.cm-highlight .virtual-link-a,
-body.virtual-link-color-only .markdown-source-view.cloze-all-hide mark .virtual-link .virtual-link-a,
-body.virtual-link-color-only .markdown-source-view.cloze-all-hide mark .virtual-link a,
+/* 兼容 Cloze 插件一键遮挡：按启用模式类覆盖对应高亮文字与高亮内真实双链/虚拟链接颜色 */
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .cm-s-obsidian span.cm-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .cm-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .cm-highlight *,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on mark,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on mark *,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .aih-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .aih-highlight *,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .virtual-link-in-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-hl-on .virtual-link-in-highlight *,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-s-obsidian span.cm-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-highlight *,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on mark,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on mark *,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .aih-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .aih-highlight *,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .virtual-link-in-highlight,
+body .markdown-source-view.cloze-all-hide.cloze-unified-on .virtual-link-in-highlight *,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-hl-on .cm-highlight .virtual-link .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-hl-on .cm-highlight .virtual-link a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-hl-on .virtual-link.cm-highlight .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-hl-on mark .virtual-link .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-hl-on mark .virtual-link a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-highlight .virtual-link .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-highlight .virtual-link a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-unified-on .virtual-link.cm-highlight .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-unified-on mark .virtual-link .virtual-link-a,
+body.virtual-link-color-only .markdown-source-view.cloze-all-hide.cloze-unified-on mark .virtual-link a,
 body .cm-s-obsidian span.cm-highlight.cloze-hide:not(.cloze-hint),
 body .cm-highlight.cloze-hide:not(.cloze-hint),
 body .markdown-rendered mark.cloze-hide:not(.cloze-hint),
@@ -385,8 +399,10 @@ body.theme-dark span[style*="color:rgb(15, 118, 110)" i]:not([style*="background
 }
 
 /* 兜底保护：Cloze 挖空隐藏态优先级高于暗色自适应字体色，防止挖空透字 */
-body.theme-dark .markdown-source-view.cloze-all-hide font[color],
-body.theme-dark .markdown-source-view.cloze-all-hide span[style*="color"]:not([style*="background"]),
+body.theme-dark .markdown-source-view.cloze-all-hide.cloze-color-on .cm-content font[color],
+body.theme-dark .markdown-source-view.cloze-all-hide.cloze-color-on .cm-content span[style*="color"]:not([style*="background"]),
+body.theme-dark .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-content font[color],
+body.theme-dark .markdown-source-view.cloze-all-hide.cloze-unified-on .cm-content span[style*="color"]:not([style*="background"]),
 body.theme-dark .cloze-hide:not(.cloze-hint) font[color],
 body.theme-dark .cloze-hide:not(.cloze-hint) span[style*="color"]:not([style*="background"]) {
   color: transparent !important;
