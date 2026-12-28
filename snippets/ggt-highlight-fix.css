@@ -7,3 +7,10 @@
   border-bottom: none !important;
   text-decoration: none !important;
 }
+
+/* 防止误拖 gogoga-table 行高导致单元格文字被裁切（保留拉高行高与显式单行截断） */
+.ggt .ggt-cell.is-rh:not(.is-editing):not(.is-trunc) > .ggt-content {
+  min-height: calc(var(--ggt-rh) - 1px) !important;
+  max-height: none !important;
+  overflow: visible !important;
+}
