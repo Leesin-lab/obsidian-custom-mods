@@ -1636,7 +1636,7 @@ class AskGeminiPlugin extends Plugin {
     wv.addEventListener("page-title-updated", (ev) => {
       updateFromWebview(ev?.title || "", "");
     });
-    this.omniBoundWebviews.add(wv);
+    this.bindOmniWebviewSyncEvents();
   }
 
   createOmniTab(ctrl, url = GEMINI_APP_URL, { activate = true, title = "新对话", lazy = false } = {}) {
@@ -2787,8 +2787,13 @@ class AskGeminiPlugin extends Plugin {
 
   buildOmniWebviewWatcherJS() {
     return `(function(){
-      if (window.__agOcWatcherInstalled) return "already";
+      if (window.__agOcWatcherVer === 2) return "already";
+      window.__agOcWatcherVer = 2;
       window.__agOcWatcherInstalled = true;
+      if (window.__agOcWatcherObs && typeof window.__agOcWatcherObs.disconnect === "function") {
+        try { window.__agOcWatcherObs.disconnect(); } catch (_e) {}
+        window.__agOcWatcherObs = null;
+      }
       function isStreamingNow() {
         var host = String(location.hostname || "").toLowerCase();
         if (/chatgpt\\.com|chat\\.openai\\.com/.test(host)) {
@@ -2799,9 +2804,9 @@ class AskGeminiPlugin extends Plugin {
           }
           return false;
         }
-        var gemStop = document.querySelector('.stop-icon');
-        if (gemStop) {
-          var gr = gemStop.getBoundingClientRect();
+        var gemStops = document.querySelectorAll('.stop-icon, button.stop, mat-icon[fonticon="stop"], .blue-circle.stop-icon, response-container[aria-busy="true"], model-response[aria-busy="true"]');
+        for (var gs = 0; gs < gemStops.length; gs++) {
+          var gr = gemStops[gs].getBoundingClientRect();
           if (gr.width > 2 && gr.height > 2) return true;
         }
         var btns = document.querySelectorAll('button[aria-label]');
@@ -2843,6 +2848,7 @@ class AskGeminiPlugin extends Plugin {
           checkTimer = setTimeout(check, 350);
         });
         obs.observe(target, { childList: true, subtree: true, characterData: true });
+        window.__agOcWatcherObs = obs;
       }
       return "installed";
     })()`;
@@ -3687,11 +3693,11 @@ class AskGeminiPlugin extends Plugin {
           const nodes = queryMessageNodes();
           const len = nodes.length;
           const tapeLen = (window.__ocChatTapes[cid] || []).length;
-          if (len === 0) return cid + '|' + titleStr + '|0|' + tapeLen;
+          if (len === 0) return 'v2|' + cid + '|' + titleStr + '|0|' + tapeLen;
           const picks = [0];
           if (len > 1) picks.push(len - 1);
           if (len > 2) picks.push(len - 2);
-          const parts = [cid, titleStr, String(len), String(tapeLen)];
+          const parts = ['v2', cid, titleStr, String(len), String(tapeLen)];
           for (let i = 0; i < picks.length; i++) parts.push(quickNodeSig(nodes[picks[i]]));
           return parts.join('|');
         }
@@ -3837,6 +3843,54 @@ class AskGeminiPlugin extends Plugin {
           let p = 0;
           while (p < tape.length && p < cur.length && tape[p].k === cur[p].k) p++;
           if (p > 0) return tape.slice(0, p).concat(cur.slice(p));
+          /* anchored interior alignment (handles truncated tail + virtualized DOM window) */
+          const tapeIndex = Object.create(null);
+          for (let ti = 0; ti < tape.length; ti++) {
+            const key = tape[ti].k;
+            if (!tapeIndex[key]) tapeIndex[key] = [ti];
+            else tapeIndex[key].push(ti);
+          }
+          const offsetStats = Object.create(null);
+          let best = null;
+          for (let ci = 0; ci < cur.length; ci++) {
+            const key = cur[ci].k;
+            const idxs = tapeIndex[key];
+            if (!idxs) continue;
+            const isUniqueStrong = idxs.length === 1 && cur[ci].markdown.length >= 12;
+            for (let m = 0; m < idxs.length; m++) {
+              const ti = idxs[m];
+              const off = ti - ci;
+              let st = offsetStats[off];
+              if (!st) {
+                st = { off: off, count: 0, firstT: ti, firstC: ci, lastT: ti, lastC: ci, hasStrongSingle: false };
+                offsetStats[off] = st;
+              }
+              st.count++;
+              if (ti < st.firstT) st.firstT = ti;
+              if (ci < st.firstC) st.firstC = ci;
+              if (ti > st.lastT) st.lastT = ti;
+              if (ci > st.lastC) st.lastC = ci;
+              if (isUniqueStrong) st.hasStrongSingle = true;
+            }
+          }
+          for (const offKey in offsetStats) {
+            const st = offsetStats[offKey];
+            if (st.count < 2 && !st.hasStrongSingle) continue;
+            if (!best || st.count > best.count || (st.count === best.count && st.lastT > best.lastT)) {
+              best = st;
+            }
+          }
+          if (best) {
+            const prefix = (best.firstT === 0 && best.firstC > 0)
+              ? cur.slice(0, best.firstC).concat(tape.slice(0, best.lastT + 1))
+              : tape.slice(0, best.lastT + 1);
+            if (best.lastC === cur.length - 1) {
+              return prefix.concat(tape.slice(best.lastT + 1));
+            }
+            if (best.lastC < cur.length - 1 && (tape.length - 1 - best.lastT) <= 6) {
+              return prefix.concat(cur.slice(best.lastC + 1));
+            }
+          }
           return cur.length >= tape.length ? cur.slice() : tape;
         }
 
@@ -5073,6 +5127,10 @@ class AskGeminiPlugin extends Plugin {
     for (let i = stored.length - 1; i >= 0; i--) {
       const idx = current.lastIndexOf(stored[i]);
       if (idx !== -1) {
+        if (idx === current.length - 1) return empty;
+        if (i < stored.length - 1 && (stored.length - 1 - i) <= 4 && idx < current.length - 1) {
+          return { prependIndices: [], appendIndices: [], replaceFrom: i + 1, replaceCurrentStart: idx + 1 };
+        }
         const appendIndices = [];
         for (let j = idx + 1; j < current.length; j++) appendIndices.push(j);
         return { ...empty, appendIndices };
@@ -6033,6 +6091,8 @@ class AskGeminiPlugin extends Plugin {
           stored = stored.concat(current.slice(replaceCurrentStart));
         }
         tailVol.seenEnd = stored.length;
+        tailVol.chars = out.length;
+        tailVol.rounds = this.extractRoundTitlesFromMarkdown(out).length;
         tailVol.updated = iso;
       } else if (appendIndices.length > 0) {
         // 3) 追加新消息：先贴合尾卷末尾未闭合的 assistant 续答，再按原子回合判断是否开新卷
