@@ -1,0 +1,9 @@
+{
+  "id": "section-subheading-fold",
+  "name": "局部子标题折叠 (Section Subheading Fold)",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "保持当前标题展开，一键局部折叠或展开其下的直接子标题、更深子标题或全部子标题，不影响文档其他章节。",
+  "author": "Local Companion",
+  "isDesktopOnly": false
+}
