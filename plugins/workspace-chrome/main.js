@@ -4,6 +4,8 @@ const {
   Plugin,
   PluginSettingTab,
   Modal,
+  Menu,
+  ItemView,
   Notice,
   FuzzySuggestModal,
   TFolder,
@@ -117,6 +119,7 @@ const DEFAULT_SETTINGS = {
     barManager: true,
     sidebarAutohide: true,
     vtFolderColors: true,
+    crossTabHistory: true,
   },
   bars: {
     barVisibility: {
@@ -454,6 +457,16 @@ class WorkspaceChromePlugin extends Plugin {
     this._cleanupSidebarsAutoHide = null;
     this._autohideCtrl = null;
 
+    // Cross-Tab History state
+    this._navBackStack = [];
+    this._navForwardStack = [];
+    this._navCurrent = null;
+    this._navNativeBaselines = new Map();
+    this._navJumping = false;
+    this._navJumpToken = 0;
+    this._navPendingTimer = 0;
+    this._cleanupCrossTabHistory = null;
+
     // VT Folder Colors state
     this.nnFolderColors = {};
     this.badgeSyncTimer = 0;
@@ -495,6 +508,16 @@ class WorkspaceChromePlugin extends Plugin {
       id: "refresh-and-sort-vt-folder-colors",
       name: "立即刷新并按颜色排序全部标签页分组",
       callback: () => this.forceRefreshVtColors(true, true),
+    });
+    this.addCommand({
+      id: "cross-tab-go-back",
+      name: "跨标签返回上一处（兼容 Vertical Tabs 跨分组）",
+      callback: () => this.navGo("back"),
+    });
+    this.addCommand({
+      id: "cross-tab-go-forward",
+      name: "跨标签前进到下一处（兼容 Vertical Tabs 跨分组）",
+      callback: () => this.navGo("forward"),
     });
 
     // 3. Init VT Folder Colors hooks & events
@@ -580,8 +603,13 @@ class WorkspaceChromePlugin extends Plugin {
       this.installSidebarsAutoHideController();
     }
 
+    // 5B. Install cross-tab & cross-group navigation history (fixes Vertical Tabs + open-tab-settings jump back)
+    this.installCrossTabHistory();
+
     // 6. Post-layout initialization
     this.app.workspace.onLayoutReady(() => {
+      this.recordActiveRootLeaf();
+      this.syncAllRootNavButtons();
       if (this.settings.modules.barManager) {
         this.mountCustomBarItems();
         this.stampAllBars();
@@ -632,6 +660,12 @@ class WorkspaceChromePlugin extends Plugin {
       this._cleanupSidebarsAutoHide();
       this._cleanupSidebarsAutoHide = null;
     }
+
+    // Teardown Cross-Tab History hooks & listeners
+    if (this._cleanupCrossTabHistory) {
+      this._cleanupCrossTabHistory();
+      this._cleanupCrossTabHistory = null;
+    }
     document.body.classList.remove(
       "wc-autohide-managed",
       "disable-autohide-left-sidebar",
@@ -660,6 +694,7 @@ class WorkspaceChromePlugin extends Plugin {
         barManager: rawMod.barManager !== false,
         sidebarAutohide: rawMod.sidebarAutohide !== false,
         vtFolderColors: rawMod.vtFolderColors !== false,
+        crossTabHistory: rawMod.crossTabHistory !== false,
       },
       bars: {
         barVisibility: {
@@ -1503,6 +1538,531 @@ class WorkspaceChromePlugin extends Plugin {
   }
 
   /* ========================================================================
+   * ENGINE 4: CROSS-TAB & CROSS-GROUP NAVIGATION HISTORY
+   * ======================================================================== */
+
+  isValidRootLeaf(leaf) {
+    if (!leaf) return false;
+    if (typeof leaf.getRoot === "function" && leaf.getRoot() !== this.app.workspace.rootSplit) return false;
+    if (leaf.containerEl?.closest?.(".hover-editor")) return false;
+    if (leaf.view?.containerEl?.closest?.(".hover-editor")) return false;
+    const vt = typeof leaf.view?.getViewType === "function" ? leaf.view.getViewType() : "";
+    if (!vt || vt === "empty") return false;
+    return true;
+  }
+
+  getActiveRootLeaf() {
+    const active = this.app.workspace.activeLeaf;
+    if (this.isValidRootLeaf(active)) return active;
+    const recent = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit);
+    return this.isValidRootLeaf(recent) ? recent : null;
+  }
+
+  getLeafFilePath(leaf) {
+    if (!leaf) return null;
+    if (leaf.view?.file?.path) return leaf.view.file.path;
+    try {
+      const st = typeof leaf.getViewState === "function" ? leaf.getViewState() : null;
+      if (st && st.state && typeof st.state.file === "string" && st.state.file) {
+        return st.state.file;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  snapshotRootLeaf(leaf) {
+    const viewType = typeof leaf.view?.getViewType === "function" ? leaf.view.getViewType() : "";
+    const filePath = this.getLeafFilePath(leaf);
+    let title = "";
+    try {
+      if (typeof leaf.getDisplayText === "function") title = leaf.getDisplayText() || "";
+    } catch (_) {}
+    if (!title && filePath) {
+      title = filePath.split("/").pop().replace(/\.md$/i, "");
+    }
+    if (!title) title = viewType || "未命名";
+    return {
+      leafId: leaf.id,
+      filePath,
+      viewType,
+      title: String(title).trim(),
+    };
+  }
+
+  findRootLeafById(leafId) {
+    if (!leafId) return null;
+    let found = null;
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      if (found) return;
+      if (leaf.id === leafId && this.isValidRootLeaf(leaf)) found = leaf;
+    });
+    return found;
+  }
+
+  findRootLeafByFilePath(filePath) {
+    if (!filePath) return null;
+    let found = null;
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      if (found) return;
+      if (this.isValidRootLeaf(leaf) && this.getLeafFilePath(leaf) === filePath) found = leaf;
+    });
+    return found;
+  }
+
+  resolveLiveEntry(entry) {
+    if (!entry) return null;
+    const byId = this.findRootLeafById(entry.leafId);
+    if (byId) {
+      const livePath = this.getLeafFilePath(byId);
+      if (!entry.filePath || !livePath || livePath === entry.filePath) {
+        return byId;
+      }
+    }
+    if (entry.filePath) {
+      return this.findRootLeafByFilePath(entry.filePath);
+    }
+    return byId;
+  }
+
+  isSameLeafLocation(leaf, entry) {
+    if (!leaf || !entry) return false;
+    const curPath = this.getLeafFilePath(leaf);
+    return leaf.id === entry.leafId && (curPath || null) === (entry.filePath || null);
+  }
+
+  getNativeBaseline(leaf) {
+    const saved = this._navNativeBaselines.get(leaf.id);
+    if (saved) return saved;
+    return {
+      back: leaf.history?.backHistory?.length || 0,
+      fwd: leaf.history?.forwardHistory?.length || 0,
+    };
+  }
+
+  canNativeBack(leaf) {
+    const len = leaf?.history?.backHistory?.length || 0;
+    return len > 0 && len > this.getNativeBaseline(leaf).back;
+  }
+
+  canNativeForward(leaf) {
+    const len = leaf?.history?.forwardHistory?.length || 0;
+    return len > 0 && len > this.getNativeBaseline(leaf).fwd;
+  }
+
+  getTopLiveStackEntry(dir, curLeaf) {
+    const stack = dir === "back" ? this._navBackStack : this._navForwardStack;
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const entry = stack[i];
+      const live = this.resolveLiveEntry(entry);
+      if (live && !this.isSameLeafLocation(curLeaf, entry)) {
+        return { index: i, entry, leaf: live };
+      }
+    }
+    return null;
+  }
+
+  canCrossTabGoBack(leaf) {
+    if (!this.settings.modules.crossTabHistory) return false;
+    const curLeaf = leaf && this.isValidRootLeaf(leaf) ? leaf : this.getActiveRootLeaf();
+    if (!curLeaf) return false;
+    if (this.canNativeBack(curLeaf)) return false;
+    return Boolean(this.getTopLiveStackEntry("back", curLeaf));
+  }
+
+  canCrossTabGoForward(leaf) {
+    if (!this.settings.modules.crossTabHistory) return false;
+    const curLeaf = leaf && this.isValidRootLeaf(leaf) ? leaf : this.getActiveRootLeaf();
+    if (!curLeaf) return false;
+    if (this.canNativeForward(curLeaf)) return false;
+    return Boolean(this.getTopLiveStackEntry("forward", curLeaf));
+  }
+
+  pushNavEntry(stack, entry) {
+    if (!entry) return;
+    const last = stack[stack.length - 1];
+    if (last && last.leafId === entry.leafId && (last.filePath || null) === (entry.filePath || null)) {
+      last.title = entry.title;
+      return;
+    }
+    stack.push(entry);
+    if (stack.length > 80) stack.splice(0, stack.length - 80);
+  }
+
+  recordActiveRootLeaf() {
+    if (!this.settings.modules.crossTabHistory || this._navJumping) return;
+    const leaf = this.getActiveRootLeaf();
+    if (!this.isValidRootLeaf(leaf)) return;
+    const next = this.snapshotRootLeaf(leaf);
+
+    if (!this._navCurrent) {
+      this._navCurrent = next;
+      this._navNativeBaselines.set(leaf.id, {
+        back: leaf.history?.backHistory?.length || 0,
+        fwd: leaf.history?.forwardHistory?.length || 0,
+      });
+      this.syncAllRootNavButtons();
+      return;
+    }
+
+    if (next.leafId === this._navCurrent.leafId && (next.filePath || null) === (this._navCurrent.filePath || null)) {
+      this._navCurrent.title = next.title;
+      this.syncAllRootNavButtons();
+      return;
+    }
+
+    if (this.resolveLiveEntry(this._navCurrent)) {
+      this.pushNavEntry(this._navBackStack, this._navCurrent);
+    }
+    this._navForwardStack = [];
+    this._navNativeBaselines.set(leaf.id, {
+      back: leaf.history?.backHistory?.length || 0,
+      fwd: leaf.history?.forwardHistory?.length || 0,
+    });
+    this._navCurrent = next;
+    this.syncAllRootNavButtons();
+  }
+
+  syncLeafNavButtons(leaf) {
+    if (!leaf || !this.isValidRootLeaf(leaf)) return;
+    const view = leaf.view;
+    if (!view) return;
+    const backBtn = view.backButtonEl;
+    const fwdBtn = view.forwardButtonEl;
+    if (!backBtn && !fwdBtn) return;
+
+    if (!this.settings.modules.crossTabHistory) {
+      const nativeBack = (leaf.history?.backHistory?.length || 0) > 0;
+      const nativeFwd = (leaf.history?.forwardHistory?.length || 0) > 0;
+      if (backBtn) {
+        backBtn.ariaDisabled = String(!nativeBack);
+        backBtn.setAttribute("aria-label", "返回");
+      }
+      if (fwdBtn) {
+        fwdBtn.ariaDisabled = String(!nativeFwd);
+        fwdBtn.setAttribute("aria-label", "前进");
+      }
+      return;
+    }
+
+    const hasNativeBack = (leaf.history?.backHistory?.length || 0) > 0;
+    const topBack = this.canNativeBack(leaf) ? null : this.getTopLiveStackEntry("back", leaf);
+    const canBack = hasNativeBack || Boolean(topBack);
+    if (backBtn) {
+      backBtn.ariaDisabled = String(!canBack);
+      const label = topBack ? `返回：${topBack.entry.title}` : "返回";
+      if (backBtn.getAttribute("aria-label") !== label) backBtn.setAttribute("aria-label", label);
+    }
+
+    const hasNativeFwd = (leaf.history?.forwardHistory?.length || 0) > 0;
+    const topFwd = this.canNativeForward(leaf) ? null : this.getTopLiveStackEntry("forward", leaf);
+    const canFwd = hasNativeFwd || Boolean(topFwd);
+    if (fwdBtn) {
+      fwdBtn.ariaDisabled = String(!canFwd);
+      const label = topFwd ? `前进：${topFwd.entry.title}` : "前进";
+      if (fwdBtn.getAttribute("aria-label") !== label) fwdBtn.setAttribute("aria-label", label);
+    }
+  }
+
+  syncAllRootNavButtons() {
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      if (this.isValidRootLeaf(leaf)) this.syncLeafNavButtons(leaf);
+    });
+  }
+
+  activateLeafFromHistory(targetLeaf) {
+    if (!targetLeaf) return;
+    const tok = ++this._navJumpToken;
+    this._navJumping = true;
+    this._navCurrent = this.snapshotRootLeaf(targetLeaf);
+    try {
+      this.app.workspace.revealLeaf(targetLeaf);
+      this.app.workspace.setActiveLeaf(targetLeaf, { focus: true });
+    } catch (_) {}
+    this.syncAllRootNavButtons();
+    window.requestAnimationFrame(() => this.syncAllRootNavButtons());
+    window.setTimeout(() => {
+      if (this._navJumpToken === tok) this._navJumping = false;
+      this.syncAllRootNavButtons();
+    }, 120);
+  }
+
+  navGo(dir, sourceLeaf = null) {
+    const curLeaf = sourceLeaf && this.isValidRootLeaf(sourceLeaf) ? sourceLeaf : this.getActiveRootLeaf();
+    if (!curLeaf) return false;
+
+    if (this.settings.modules.crossTabHistory) {
+      if (dir === "back" && this.canNativeBack(curLeaf)) {
+        curLeaf.history.back();
+        window.requestAnimationFrame(() => this.syncLeafNavButtons(curLeaf));
+        window.setTimeout(() => this.syncLeafNavButtons(curLeaf), 60);
+        return true;
+      }
+      if (dir === "forward" && this.canNativeForward(curLeaf)) {
+        curLeaf.history.forward();
+        window.requestAnimationFrame(() => this.syncLeafNavButtons(curLeaf));
+        window.setTimeout(() => this.syncLeafNavButtons(curLeaf), 60);
+        return true;
+      }
+
+      const srcStack = dir === "back" ? this._navBackStack : this._navForwardStack;
+      const dstStack = dir === "back" ? this._navForwardStack : this._navBackStack;
+      while (srcStack.length > 0) {
+        const entry = srcStack.pop();
+        const live = this.resolveLiveEntry(entry);
+        if (!live || this.isSameLeafLocation(curLeaf, entry)) continue;
+        this.pushNavEntry(dstStack, this.snapshotRootLeaf(curLeaf));
+        this.activateLeafFromHistory(live);
+        return true;
+      }
+    }
+
+    if (dir === "back" && (curLeaf.history?.backHistory?.length || 0) > 0) {
+      curLeaf.history.back();
+      window.setTimeout(() => this.syncLeafNavButtons(curLeaf), 60);
+      return true;
+    }
+    if (dir === "forward" && (curLeaf.history?.forwardHistory?.length || 0) > 0) {
+      curLeaf.history.forward();
+      window.setTimeout(() => this.syncLeafNavButtons(curLeaf), 60);
+      return true;
+    }
+    return false;
+  }
+
+  navJumpToStackIndex(dir, targetIndex, curLeaf) {
+    const srcStack = dir === "back" ? this._navBackStack : this._navForwardStack;
+    const dstStack = dir === "back" ? this._navForwardStack : this._navBackStack;
+    if (targetIndex < 0 || targetIndex >= srcStack.length) return;
+    const targetEntry = srcStack[targetIndex];
+    const targetLeaf = this.resolveLiveEntry(targetEntry);
+    if (!targetLeaf) return;
+
+    this.pushNavEntry(dstStack, this.snapshotRootLeaf(curLeaf));
+    for (let i = srcStack.length - 1; i > targetIndex; i--) {
+      const skipped = srcStack[i];
+      if (this.resolveLiveEntry(skipped)) this.pushNavEntry(dstStack, skipped);
+    }
+    srcStack.splice(targetIndex);
+    this.activateLeafFromHistory(targetLeaf);
+  }
+
+  showNavHistoryMenu(dir, anchorEl, curLeaf) {
+    const srcStack = dir === "back" ? this._navBackStack : this._navForwardStack;
+    const items = [];
+    for (let i = srcStack.length - 1; i >= 0 && items.length < 15; i--) {
+      const entry = srcStack[i];
+      if (!this.resolveLiveEntry(entry) || this.isSameLeafLocation(curLeaf, entry)) continue;
+      items.push({ index: i, entry });
+    }
+    if (!items.length) return false;
+
+    const menu = new Menu();
+    for (const it of items) {
+      menu.addItem((mi) => {
+        mi.setTitle(it.entry.title)
+          .setIcon(dir === "back" ? "corner-up-left" : "corner-up-right")
+          .onClick(() => this.navJumpToStackIndex(dir, it.index, curLeaf));
+      });
+    }
+    const r = anchorEl.getBoundingClientRect();
+    menu.showAtPosition({ x: r.left, y: r.bottom, width: r.width, overlap: true });
+    return true;
+  }
+
+  getLeafForHeaderEl(el) {
+    const leafEl = el?.closest?.(".workspace-leaf");
+    if (!leafEl) return this.getActiveRootLeaf();
+    let matched = null;
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      if (matched) return;
+      if (leaf.containerEl === leafEl && this.isValidRootLeaf(leaf)) matched = leaf;
+    });
+    return matched || this.getActiveRootLeaf();
+  }
+
+  clearCrossTabHistory() {
+    this._navBackStack = [];
+    this._navForwardStack = [];
+    const cur = this.getActiveRootLeaf();
+    this._navCurrent = cur ? this.snapshotRootLeaf(cur) : null;
+    this._navNativeBaselines.clear();
+    if (cur) {
+      this._navNativeBaselines.set(cur.id, {
+        back: cur.history?.backHistory?.length || 0,
+        fwd: cur.history?.forwardHistory?.length || 0,
+      });
+    }
+    this.syncAllRootNavButtons();
+  }
+
+  installCrossTabHistory() {
+    const scheduleRecord = (delay = 60) => {
+      if (this._navPendingTimer) window.clearTimeout(this._navPendingTimer);
+      this._navPendingTimer = window.setTimeout(() => {
+        this._navPendingTimer = 0;
+        this.recordActiveRootLeaf();
+      }, delay);
+    };
+
+    // 1. Track tab/file transitions
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.recordActiveRootLeaf();
+        scheduleRecord(60);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("file-open", () => {
+        this.recordActiveRootLeaf();
+        scheduleRecord(60);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        scheduleRecord(40);
+        window.requestAnimationFrame(() => this.syncAllRootNavButtons());
+      })
+    );
+
+    // 2. Patch ItemView.prototype.updateNavButtons so ariaDisabled/title stay accurate
+    const plugin = this;
+    const origUpdateNavButtons = ItemView?.prototype?.updateNavButtons;
+    if (typeof origUpdateNavButtons === "function" && !origUpdateNavButtons.__wcNavWrapped) {
+      const wrapped = function (...args) {
+        const res = origUpdateNavButtons.apply(this, args);
+        try {
+          if (plugin.settings?.modules?.crossTabHistory && this.leaf && plugin.isValidRootLeaf(this.leaf)) {
+            plugin.syncLeafNavButtons(this.leaf);
+          }
+        } catch (_) {}
+        return res;
+      };
+      wrapped.__wcNavWrapped = true;
+      wrapped.__wcOrig = origUpdateNavButtons;
+      ItemView.prototype.updateNavButtons = wrapped;
+    }
+
+    // 3. Wrap app:go-back & app:go-forward commands (Cmd+Opt+Left/Right & Command Palette)
+    const wrappedCmds = [];
+    const wrapCmd = (cmdId, dir) => {
+      const cmd = this.app.commands?.commands?.[cmdId];
+      if (!cmd || typeof cmd.checkCallback !== "function" || cmd.checkCallback.__wcNavWrapped) return;
+      const orig = cmd.checkCallback;
+      const wrapped = function (checking) {
+        try {
+          const curLeaf = plugin.app.workspace.activeLeaf;
+          if (plugin.settings?.modules?.crossTabHistory && curLeaf && plugin.isValidRootLeaf(curLeaf)) {
+            const canCross = dir === "back" ? plugin.canCrossTabGoBack(curLeaf) : plugin.canCrossTabGoForward(curLeaf);
+            if (canCross) {
+              if (!checking) plugin.navGo(dir, curLeaf);
+              return true;
+            }
+          }
+        } catch (_) {}
+        return orig.call(this, checking);
+      };
+      wrapped.__wcNavWrapped = true;
+      cmd.checkCallback = wrapped;
+      wrappedCmds.push({ cmd, orig, wrapped });
+    };
+    wrapCmd("app:go-back", "back");
+    wrapCmd("app:go-forward", "forward");
+
+    // 4. Capture-phase click handler on header back/forward buttons (.vt-back-button / native)
+    const classifyNavBtn = (target) => {
+      if (!(target instanceof Element)) return null;
+      const btn = target.closest(".view-header-nav-buttons button, .view-header-nav-buttons .clickable-icon");
+      if (!btn || !btn.closest(".workspace-split.mod-root")) return null;
+      if (btn.closest(".hover-editor")) return null;
+      const leaf = this.getLeafForHeaderEl(btn);
+      const aria = btn.getAttribute("aria-label") || "";
+      const isBack =
+        btn.classList.contains("vt-back-button") ||
+        (leaf?.view?.backButtonEl && btn === leaf.view.backButtonEl) ||
+        /^(?:返回|navigate back|go back)/i.test(aria);
+      const isFwd =
+        btn.classList.contains("vt-forward-button") ||
+        (leaf?.view?.forwardButtonEl && btn === leaf.view.forwardButtonEl) ||
+        /^(?:前进|navigate forward|go forward)/i.test(aria);
+      if (!isBack && !isFwd) return null;
+      return { btn, leaf, dir: isBack ? "back" : "forward" };
+    };
+
+    const onClickCapture = (ev) => {
+      if (!this.settings.modules.crossTabHistory) return;
+      if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      const info = classifyNavBtn(ev.target);
+      if (!info) return;
+      const canCross = info.dir === "back" ? this.canCrossTabGoBack(info.leaf) : this.canCrossTabGoForward(info.leaf);
+      if (!canCross) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      this.navGo(info.dir, info.leaf);
+    };
+
+    const onContextMenuCapture = (ev) => {
+      if (!this.settings.modules.crossTabHistory) return;
+      const info = classifyNavBtn(ev.target);
+      if (!info) return;
+      const hasNative =
+        info.dir === "back" ? this.canNativeBack(info.leaf) : this.canNativeForward(info.leaf);
+      if (hasNative) return;
+      const shown = this.showNavHistoryMenu(info.dir, info.btn, info.leaf);
+      if (shown) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+      }
+    };
+
+    const onMouseUpCapture = (ev) => {
+      if (!this.settings.modules.crossTabHistory) return;
+      if (ev.button !== 3 && ev.button !== 4) return;
+      if (ev.target instanceof Element && ev.target.closest(".workspace-split.mod-right-split, .workspace-split.mod-left-split, .modal-container, .hover-editor")) {
+        return;
+      }
+      const dir = ev.button === 3 ? "back" : "forward";
+      const curLeaf = this.getActiveRootLeaf();
+      if (!curLeaf) return;
+      const canCross = dir === "back" ? this.canCrossTabGoBack(curLeaf) : this.canCrossTabGoForward(curLeaf);
+      if (!canCross) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      this.navGo(dir, curLeaf);
+    };
+
+    document.addEventListener("click", onClickCapture, { capture: true });
+    document.addEventListener("contextmenu", onContextMenuCapture, { capture: true });
+    document.addEventListener("mouseup", onMouseUpCapture, { capture: true });
+
+    this.recordActiveRootLeaf();
+    this.syncAllRootNavButtons();
+
+    this._cleanupCrossTabHistory = () => {
+      if (this._navPendingTimer) {
+        window.clearTimeout(this._navPendingTimer);
+        this._navPendingTimer = 0;
+      }
+      document.removeEventListener("click", onClickCapture, { capture: true });
+      document.removeEventListener("contextmenu", onContextMenuCapture, { capture: true });
+      document.removeEventListener("mouseup", onMouseUpCapture, { capture: true });
+      if (ItemView?.prototype?.updateNavButtons?.__wcNavWrapped) {
+        ItemView.prototype.updateNavButtons = ItemView.prototype.updateNavButtons.__wcOrig;
+      }
+      for (const item of wrappedCmds) {
+        if (item.cmd.checkCallback === item.wrapped) {
+          item.cmd.checkCallback = item.orig;
+        }
+      }
+      this.app.workspace.iterateRootLeaves((leaf) => {
+        try { leaf.view?.updateNavButtons?.(); } catch (_) {}
+      });
+    };
+  }
+
+  /* ========================================================================
    * ENGINE 3: VERTICAL TABS FOLDER & KEYWORD COLORS
    * ======================================================================== */
 
@@ -1980,6 +2540,7 @@ class WorkspaceChromePlugin extends Plugin {
       { id: "bars", label: "栏位总管 (Bar Manager)", icon: "layout-dashboard" },
       { id: "autohide", label: "边栏自动收起 (Auto-Hide)", icon: "panel-left" },
       { id: "vt-colors", label: "标签文件夹配色 (VT Colors)", icon: "palette" },
+      { id: "nav-history", label: "跨标签返回 (Back)", icon: "arrow-left" },
     ];
     for (const t of tabs) {
       const btn = nav.createEl("button", {
@@ -2036,7 +2597,7 @@ class WorkspaceChromePlugin extends Plugin {
         }
       );
       this.renderAutohideSection(body, rerenderAll);
-    } else {
+    } else if (this.activeTopTab === "vt-colors") {
       this.renderModuleBar(
         body,
         "启用 Vertical Tabs 文件夹/关键词自动配色模块",
@@ -2054,6 +2615,40 @@ class WorkspaceChromePlugin extends Plugin {
       } else {
         body.createDiv({ cls: "wc-disabled-notice", text: "标签文件夹配色模块已关闭，Vertical Tabs 已恢复默认样式。" });
       }
+    } else {
+      this.renderModuleBar(
+        body,
+        "启用跨标签 / 跨分组返回与前进历史栈",
+        "解决 Vertical Tabs 专注模式 + Open Tab Settings（新标签打开/去重跳分组）导致左上角 ← / → 按钮置灰无法跳回的问题",
+        this.settings.modules.crossTabHistory,
+        (val) => {
+          this.settings.modules.crossTabHistory = val;
+          if (val) this.recordActiveRootLeaf();
+          this.syncAllRootNavButtons();
+          this.scheduleSave();
+          rerenderAll();
+        }
+      );
+      const card = body.createDiv({ cls: "vtfc-card" });
+      card.style.marginTop = "10px";
+      card.createDiv({ cls: "vtfc-card-title", text: "当前跨标签历史状态" });
+      const info = card.createDiv({ cls: "vtfc-row-desc" });
+      info.setText(
+        `返回栈：${this._navBackStack.length} 项 · 前进栈：${this._navForwardStack.length} 项。支持左上角 ← / → 按钮（右键可挑历史项）、Cmd+Option+←/→ 及鼠标侧键。`
+      );
+      const actions = card.createDiv({ cls: "vtfc-status-actions" });
+      actions.style.marginTop = "8px";
+      const backBtn = actions.createEl("button", { type: "button", cls: "vtfc-btn", text: "立即返回上一处" });
+      backBtn.disabled = !this.canCrossTabGoBack();
+      backBtn.addEventListener("click", () => {
+        this.navGo("back");
+        rerenderAll();
+      });
+      const clrBtn = actions.createEl("button", { type: "button", cls: "vtfc-btn", text: "清空历史栈" });
+      clrBtn.addEventListener("click", () => {
+        this.clearCrossTabHistory();
+        rerenderAll();
+      });
     }
   }
 
