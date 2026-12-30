@@ -1942,6 +1942,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
     this.installHoverEditorPopoverGuard();
     this.installMobileInkSystemUiOptimizer();
+    this.installAnnotationModalEnhancer();
     const hideStyleTagsExt = buildLivePreviewHideStyleTagsExtension();
     if (hideStyleTagsExt) {
       this.registerEditorExtension(hideStyleTagsExt);
@@ -2155,6 +2156,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.workspaceObserver = null;
     }
     this.removeMobileInkSystemUiOptimizer();
+    this.cleanupAnnotationModalEnhancer();
     this.removeHoverEditorPopoverGuard();
     this.restoreMobileInkHook();
     this.unwrapAllHighlights(document);
@@ -2166,6 +2168,284 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     if (this.toolbarEl) {
       this.toolbarEl.remove();
       this.toolbarEl = null;
+    }
+  }
+
+  getAnnotationModalFontSize() {
+    const raw = Number(this.settings?.annotationModalFontSize);
+    if (!Number.isFinite(raw)) return 14;
+    return Math.max(11, Math.min(24, Math.round(raw)));
+  }
+
+  applyAnnotationModalFontSize(size, docList = null) {
+    const clamped = Math.max(11, Math.min(24, Math.round(Number(size) || 14)));
+    this.settings.annotationModalFontSize = clamped;
+    const docs = docList || (this.annotationModalObservers ? Array.from(this.annotationModalObservers.keys()) : [document]);
+    for (const doc of docs) {
+      if (!doc || !doc.documentElement) continue;
+      doc.documentElement.style.setProperty('--mirb-annot-font-size', `${clamped}px`);
+      doc.querySelectorAll('.mobile-ink-md-source-modal-frame').forEach((frame) => {
+        frame.style.setProperty('--mirb-annot-font-size', `${clamped}px`);
+        const valEl = frame.querySelector('.mirb-annot-font-val');
+        if (valEl) valEl.textContent = `${clamped}px`;
+        if (frame.dataset.mirbUserResized !== '1') {
+          this.autoFitAnnotationModal(frame);
+        }
+      });
+    }
+    void this.saveData(this.settings).catch(() => {});
+  }
+
+  autoFitAnnotationModal(frame) {
+    if (!frame || !frame.isConnected || frame.dataset.mirbUserResized === '1') return;
+    const doc = frame.ownerDocument || document;
+    const win = doc.defaultView || window;
+    const vw = win.innerWidth || 1200;
+    const vh = win.innerHeight || 800;
+
+    const modalEl = frame.querySelector('.mobile-ink-md-source-modal') || frame;
+    const headerEl = frame.querySelector('.mobile-ink-md-source-modal-header');
+    const selectedEl = frame.querySelector('.mobile-ink-md-source-selected');
+    const textarea = frame.querySelector('.mobile-ink-md-source-note-input');
+    const footerEl = frame.querySelector('.mobile-ink-md-source-footer, .mirb-note-actions');
+    if (!textarea) return;
+
+    const noteLen = String(textarea.value || '').length;
+    const quoteLen = String(selectedEl?.textContent || '').length;
+    const totalLen = noteLen + Math.round(quoteLen * 0.5);
+    const desiredW = totalLen > 520 ? 760 : totalLen > 200 ? 660 : 540;
+    const targetW = Math.max(360, Math.min(desiredW, vw - 36));
+
+    frame.style.width = `${targetW}px`;
+    frame.style.height = 'auto';
+    frame.style.maxHeight = `${Math.max(280, vh - 36)}px`;
+
+    // Measure quote box naturally (capped at 26% of viewport)
+    if (selectedEl) {
+      const maxQuoteH = Math.max(76, Math.min(220, Math.floor(vh * 0.26)));
+      selectedEl.style.maxHeight = `${maxQuoteH}px`;
+    }
+
+    // Compute remaining vertical budget for the textarea
+    const modalCs = win.getComputedStyle(modalEl);
+    const padY = (parseFloat(modalCs.paddingTop) || 16) + (parseFloat(modalCs.paddingBottom) || 16);
+    const headerH = headerEl ? headerEl.getBoundingClientRect().height + 10 : 48;
+    const selectedH = selectedEl ? selectedEl.getBoundingClientRect().height + 10 : 0;
+    const footerH = footerEl ? footerEl.getBoundingClientRect().height + 14 : 52;
+    const chromeH = padY + headerH + selectedH + footerH + 14;
+    const maxTextareaH = Math.max(120, Math.floor(vh - 44 - chromeH));
+
+    // Collapse textarea momentarily to get exact unwrapped scrollHeight at targetW
+    const prevScrollTop = textarea.scrollTop;
+    textarea.style.height = '0px';
+    const contentH = Math.ceil(textarea.scrollHeight) + 6;
+    const finalH = Math.max(110, Math.min(contentH, maxTextareaH));
+    textarea.style.height = `${finalH}px`;
+    textarea.style.overflowY = contentH > maxTextareaH ? 'auto' : 'hidden';
+    textarea.scrollTop = prevScrollTop;
+
+    // Keep explicitly positioned modal inside viewport bounds
+    const rect = frame.getBoundingClientRect();
+    if (frame.style.top && rect.bottom > vh - 16) {
+      const curTop = parseFloat(frame.style.top);
+      if (Number.isFinite(curTop)) {
+        const nextTop = Math.max(16, curTop - (rect.bottom - (vh - 16)));
+        frame.style.top = `${Math.round(nextTop)}px`;
+      }
+    }
+    if (frame.style.left && rect.right > vw - 16) {
+      const curLeft = parseFloat(frame.style.left);
+      if (Number.isFinite(curLeft)) {
+        const nextLeft = Math.max(16, curLeft - (rect.right - (vw - 16)));
+        frame.style.left = `${Math.round(nextLeft)}px`;
+      }
+    }
+  }
+
+  enhanceAnnotationModalFrame(frame) {
+    if (!frame || frame.dataset.mirbAnnotEnhanced === '1') return;
+    frame.dataset.mirbAnnotEnhanced = '1';
+    const doc = frame.ownerDocument || document;
+    const win = doc.defaultView || window;
+    const curSize = this.getAnnotationModalFontSize();
+    frame.style.setProperty('--mirb-annot-font-size', `${curSize}px`);
+
+    const header = frame.querySelector('.mobile-ink-md-source-modal-header');
+    if (header && !header.querySelector('.mirb-annot-font-ctrl')) {
+      const ctrl = doc.createElement('div');
+      ctrl.className = 'mirb-annot-font-ctrl';
+      const stopDrag = (ev) => {
+        ev.stopPropagation();
+      };
+      ctrl.addEventListener('pointerdown', stopDrag);
+      ctrl.addEventListener('mousedown', stopDrag);
+
+      const decBtn = doc.createElement('button');
+      decBtn.type = 'button';
+      decBtn.className = 'mirb-annot-font-btn';
+      decBtn.textContent = 'A−';
+      decBtn.title = '缩小批注字体 (Cmd+-)';
+      decBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyAnnotationModalFontSize(this.getAnnotationModalFontSize() - 1);
+      });
+
+      const valBtn = doc.createElement('button');
+      valBtn.type = 'button';
+      valBtn.className = 'mirb-annot-font-val';
+      valBtn.textContent = `${curSize}px`;
+      valBtn.title = '点击重置默认字号 (14px / Cmd+0)';
+      valBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyAnnotationModalFontSize(14);
+      });
+
+      const incBtn = doc.createElement('button');
+      incBtn.type = 'button';
+      incBtn.className = 'mirb-annot-font-btn';
+      incBtn.textContent = 'A+';
+      incBtn.title = '放大批注字体 (Cmd+=)';
+      incBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyAnnotationModalFontSize(this.getAnnotationModalFontSize() + 1);
+      });
+
+      ctrl.appendChild(decBtn);
+      ctrl.appendChild(valBtn);
+      ctrl.appendChild(incBtn);
+      header.appendChild(ctrl);
+    }
+
+    const resizeHandle = frame.querySelector('.mobile-ink-md-source-resize-handle');
+    if (resizeHandle) {
+      resizeHandle.addEventListener('pointerdown', () => {
+        frame.dataset.mirbUserResized = '1';
+      }, { passive: true });
+    }
+
+    const textarea = frame.querySelector('.mobile-ink-md-source-note-input');
+    if (textarea) {
+      textarea.addEventListener('input', () => {
+        if (frame.dataset.mirbUserResized !== '1') {
+          this.autoFitAnnotationModal(frame);
+        }
+      });
+    }
+
+    frame.addEventListener('keydown', (ev) => {
+      const mod = ev.metaKey || ev.ctrlKey;
+      if (!mod || ev.altKey) return;
+      if (ev.key === '=' || ev.key === '+' || ev.code === 'Equal' || ev.code === 'NumpadAdd') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyAnnotationModalFontSize(this.getAnnotationModalFontSize() + 1);
+      } else if (ev.key === '-' || ev.code === 'Minus' || ev.code === 'NumpadSubtract') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyAnnotationModalFontSize(this.getAnnotationModalFontSize() - 1);
+      } else if (ev.key === '0' || ev.code === 'Digit0') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.applyAnnotationModalFontSize(14);
+      }
+    });
+
+    const fit = () => this.autoFitAnnotationModal(frame);
+    fit();
+    win.requestAnimationFrame(fit);
+    win.setTimeout(fit, 50);
+    win.setTimeout(fit, 150);
+  }
+
+  installAnnotationModalEnhancer() {
+    if (!this.annotationModalObservers) this.annotationModalObservers = new Map();
+    const size = this.getAnnotationModalFontSize();
+
+    const attachDoc = (doc) => {
+      if (!doc || !doc.body || this.annotationModalObservers.has(doc)) return;
+      doc.documentElement.style.setProperty('--mirb-annot-font-size', `${size}px`);
+      doc.querySelectorAll('.mobile-ink-md-source-modal-frame').forEach((f) => this.enhanceAnnotationModalFrame(f));
+
+      const obs = new MutationObserver((mutations) => {
+        const frames = new Set();
+        for (const m of mutations) {
+          if (m.type === 'attributes') {
+            if (m.target && m.target.nodeType === 1 && m.target.matches?.('.mobile-ink-md-source-modal-frame')) {
+              frames.add(m.target);
+            }
+            continue;
+          }
+          if (m.target && m.target.nodeType === 1) {
+            const anc = m.target.closest?.('.mobile-ink-md-source-modal-frame');
+            if (anc) frames.add(anc);
+          }
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.matches?.('.mobile-ink-md-source-modal-frame')) {
+              frames.add(node);
+            } else {
+              const anc = node.closest?.('.mobile-ink-md-source-modal-frame');
+              if (anc) frames.add(anc);
+              node.querySelectorAll?.('.mobile-ink-md-source-modal-frame')?.forEach((f) => frames.add(f));
+            }
+          }
+        }
+        for (const f of frames) {
+          if (f.querySelector('.mobile-ink-md-source-modal-header') && f.querySelector('.mobile-ink-md-source-note-input')) {
+            this.enhanceAnnotationModalFrame(f);
+          }
+        }
+      });
+      obs.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      this.annotationModalObservers.set(doc, obs);
+    };
+
+    const attachAllOpenDocs = () => {
+      attachDoc(document);
+      try {
+        this.app.workspace.iterateAllLeaves((leaf) => {
+          const d = leaf?.containerEl?.ownerDocument;
+          if (d) attachDoc(d);
+        });
+      } catch (_) {}
+    };
+
+    attachAllOpenDocs();
+    this.app.workspace.onLayoutReady(() => attachAllOpenDocs());
+    this.registerEvent(
+      this.app.workspace.on('window-open', (_win, domWin) => {
+        if (domWin?.document) attachDoc(domWin.document);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on('window-close', (_win, domWin) => {
+        const doc = domWin?.document;
+        const obs = doc && this.annotationModalObservers?.get(doc);
+        if (obs) {
+          obs.disconnect();
+          this.annotationModalObservers.delete(doc);
+        }
+      })
+    );
+  }
+
+  cleanupAnnotationModalEnhancer() {
+    if (this.annotationModalObservers) {
+      for (const [doc, obs] of this.annotationModalObservers.entries()) {
+        try { obs.disconnect(); } catch (_) {}
+        try {
+          doc?.documentElement?.style?.removeProperty('--mirb-annot-font-size');
+          doc?.querySelectorAll('.mirb-annot-font-ctrl').forEach((el) => el.remove());
+          doc?.querySelectorAll('.mobile-ink-md-source-modal-frame[data-mirb-annot-enhanced]').forEach((el) => {
+            delete el.dataset.mirbAnnotEnhanced;
+            delete el.dataset.mirbUserResized;
+          });
+        } catch (_) {}
+      }
+      this.annotationModalObservers.clear();
     }
   }
 
