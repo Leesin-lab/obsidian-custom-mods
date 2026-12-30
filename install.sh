@@ -99,6 +99,7 @@ apply_if_installed() {
 apply_if_installed "gogoga-table" "patch_gogoga_table_list.py"
 apply_if_installed "gogoga-table" "patch_gogoga_table_extras.py"
 apply_if_installed "gogoga-table" "patch_gogoga_table_perf.py"
+apply_if_installed "gogoga-mindmap" "patch_gogoga_mindmap_list.py"
 apply_if_installed "vertical-tabs" "patch_vertical_tabs_zh.py"
 apply_if_installed "vertical-tabs" "patch_vertical_tabs_ribbon.py"
 apply_if_installed "vertical-tabs" "patch_vertical_tabs_perf.py"

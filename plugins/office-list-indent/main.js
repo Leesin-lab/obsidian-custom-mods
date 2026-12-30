@@ -622,8 +622,8 @@ class OfficeListIndentPlugin extends Plugin {
         if (!isBulletKey && !isNumKey) return;
         if (isModalOrSuggestOpen()) return;
         const target = ev.target;
-        // Let gogoga-table handle its own cell editing shortcuts
-        if (target instanceof Element && target.closest('.ggt-cell, .ggt-input, .ggt-input-cm')) return;
+        // Let gogoga-table and gogoga-mindmap handle their own inline editing shortcuts
+        if (target instanceof Element && target.closest('.ggt-cell, .ggt-input, .ggt-input-cm, .gg-mm-root, .mm-has-editor')) return;
         const view = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (!view || view.getMode?.() !== 'source') return;
         const cm = view.editor?.cm;
