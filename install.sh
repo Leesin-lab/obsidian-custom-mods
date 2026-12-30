@@ -118,6 +118,7 @@ apply_if_installed "float-search" "patch_float_search_ignore_and_images.py"
 apply_if_installed "notebook-navigator" "patch_notebook_navigator_subfolder_drilldown.py"
 apply_if_installed "pdf-plus" "patch_pdf_plus_event_leak.py"
 apply_if_installed "cloze" "patch_cloze_unified_toggle.py"
+apply_if_installed "fakelink" "patch_fakelink_inline_html.py"
 
 echo ""
 echo "全部安装完成！"
