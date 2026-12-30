@@ -27,9 +27,9 @@
   "figure-sidecar",
   "lazy-plugin-loader",
   "pdf-plus",
-  "realclaudian",
   "workspace-chrome",
   "cloze",
   "section-subheading-fold",
-  "gogoga-mindmap"
+  "gogoga-mindmap",
+  "realclaudian"
 ]
