@@ -1,4 +1,4 @@
-const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, setIcon, Menu, requestUrl } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, Notice, MarkdownView, WorkspaceLeaf, setIcon, Menu, requestUrl } = require("obsidian");
 const { execFile } = require("child_process");
 const http = require("http");
 const crypto = require("crypto");
@@ -6800,6 +6800,7 @@ class AskGeminiPlugin extends Plugin {
     if (!allowCreate) return null;
 
     const prevActiveLeaf = this.app.workspace.activeLeaf || null;
+    const prevActiveRootLeaf = this.app.workspace.getMostRecentLeaf?.(this.app.workspace.rootSplit) || null;
     const prevActiveEl = typeof document !== "undefined" ? document.activeElement : null;
     let anchorLeaf = null;
     if (prevActiveLeaf && prevActiveLeaf.getRoot && prevActiveLeaf.getRoot() === this.app.workspace.rootSplit) {
@@ -6823,7 +6824,12 @@ class AskGeminiPlugin extends Plugin {
     try {
       newLeaf = this.app.workspace.createLeafBySplit(anchorLeaf, direction);
     } finally {
-      if (prevActiveLeaf && prevActiveLeaf !== newLeaf && prevActiveLeaf.parent) {
+      if (prevActiveRootLeaf && prevActiveRootLeaf !== newLeaf && prevActiveRootLeaf.parent) {
+        try {
+          this.app.workspace.setActiveLeaf(prevActiveRootLeaf, { focus: false });
+        } catch (e) {}
+      }
+      if (prevActiveLeaf && prevActiveLeaf !== newLeaf && prevActiveLeaf !== prevActiveRootLeaf && prevActiveLeaf.parent) {
         try {
           this.app.workspace.setActiveLeaf(prevActiveLeaf, { focus: false });
         } catch (e) {}
@@ -6857,6 +6863,30 @@ class AskGeminiPlugin extends Plugin {
         group.selectTabIndex(idx);
       }
     } catch (_e) {}
+  }
+
+  createSilentLeafInParent(group, insertIndex) {
+    if (!group) return null;
+    if (typeof WorkspaceLeaf === "function" && typeof group.insertChild === "function") {
+      try {
+        const prevTab = (
+          typeof group.currentTab === "number" &&
+          group.currentTab >= 0 &&
+          Array.isArray(group.children) &&
+          group.currentTab < group.children.length
+        ) ? group.children[group.currentTab] : null;
+        const leaf = new WorkspaceLeaf(this.app);
+        if (Array.isArray(group.children) && group.children.length > 0 && typeof leaf.setDimension === "function") {
+          leaf.setDimension(100 / group.children.length);
+        }
+        group.insertChild(insertIndex, leaf);
+        if (prevTab && prevTab.parent === group) {
+          this.restoreGroupSelectedLeaf(group, prevTab);
+        }
+        return leaf;
+      } catch (_e) {}
+    }
+    return this.app.workspace.createLeafInParent(group, insertIndex);
   }
 
   async openFilesIntoAiNotesGroup(files, { insertAtTop = false, focusGroup = false } = {}) {
@@ -6924,7 +6954,9 @@ class AskGeminiPlugin extends Plugin {
             reusableEmptyLeaf = null;
           } else {
             const insertIndex = insertAtTop ? 0 : (Array.isArray(group.children) ? group.children.length : 0);
-            leaf = this.app.workspace.createLeafInParent(group, insertIndex);
+            leaf = focusGroup
+              ? this.app.workspace.createLeafInParent(group, insertIndex)
+              : this.createSilentLeafInParent(group, insertIndex);
           }
           if (!leaf) continue;
           if (!focusGroup && prevGroupActiveLeaf && prevGroupActiveLeaf !== leaf) {
@@ -6959,9 +6991,15 @@ class AskGeminiPlugin extends Plugin {
           } catch (e) {}
         }
       } else {
-        // 无论当前活动标签是否在 AI Notes 分组内，都恢复分组内原选中的标签与原活动标签，绝不自动跳转
+        // 无论当前焦点在主文档还是右侧 OmniChat 边栏，都同时恢复 AI Notes 分组原标签、主编辑区原文档与原活动焦点，绝不自动跳转
         if (prevGroupActiveLeaf) {
           this.restoreGroupSelectedLeaf(group, prevGroupActiveLeaf);
+        }
+        const curRootLeaf = this.app.workspace.getMostRecentLeaf?.(this.app.workspace.rootSplit) || null;
+        if (prevActiveRootLeaf && prevActiveRootLeaf.parent && curRootLeaf !== prevActiveRootLeaf) {
+          try {
+            this.app.workspace.setActiveLeaf(prevActiveRootLeaf, { focus: false });
+          } catch (e) {}
         }
         const restoreLeaf = (prevActiveLeaf && prevActiveLeaf.parent)
           ? prevActiveLeaf
