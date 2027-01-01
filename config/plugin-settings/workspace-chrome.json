@@ -3,7 +3,8 @@
   "modules": {
     "barManager": true,
     "sidebarAutohide": true,
-    "vtFolderColors": true
+    "vtFolderColors": true,
+    "crossTabHistory": true
   },
   "bars": {
     "barVisibility": {
@@ -51,6 +52,15 @@
     "showDurationMs": 100,
     "hideDurationMs": 100,
     "blurCloseDelayMs": 150
+  },
+  "popoutSidebars": {
+    "enabled": true,
+    "leftWidth": 300,
+    "rightWidth": 380,
+    "leftPinned": false,
+    "rightPinned": false,
+    "leftActiveType": "vertical-tabs",
+    "rightActiveType": "xu-quiet-outline"
   },
   "vtColors": {
     "enabled": true,

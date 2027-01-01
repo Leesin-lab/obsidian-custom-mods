@@ -6,6 +6,7 @@ const {
   Modal,
   Menu,
   ItemView,
+  WorkspaceLeaf,
   Notice,
   FuzzySuggestModal,
   TFolder,
@@ -164,6 +165,15 @@ const DEFAULT_SETTINGS = {
     showDurationMs: 200,
     hideDurationMs: 200,
     blurCloseDelayMs: 300,
+  },
+  popoutSidebars: {
+    enabled: true,
+    leftWidth: 300,
+    rightWidth: 380,
+    leftPinned: false,
+    rightPinned: false,
+    leftActiveType: "",
+    rightActiveType: "",
   },
   vtColors: {
     enabled: true,
@@ -456,6 +466,8 @@ class WorkspaceChromePlugin extends Plugin {
     // Auto-Hide state
     this._cleanupSidebarsAutoHide = null;
     this._autohideCtrl = null;
+    this._popoutSidebarMap = new Map();
+    this._popoutSidebarInstalled = false;
 
     // Cross-Tab History state
     this._navBackStack = [];
@@ -518,6 +530,16 @@ class WorkspaceChromePlugin extends Plugin {
       id: "cross-tab-go-forward",
       name: "跨标签前进到下一处（兼容 Vertical Tabs 跨分组）",
       callback: () => this.navGo("forward"),
+    });
+    this.addCommand({
+      id: "toggle-popout-left-sidebar",
+      name: "切换当前新窗口左侧边栏",
+      callback: () => this.toggleActivePopoutSidebar("left"),
+    });
+    this.addCommand({
+      id: "toggle-popout-right-sidebar",
+      name: "切换当前新窗口右侧边栏",
+      callback: () => this.toggleActivePopoutSidebar("right"),
     });
 
     // 3. Init VT Folder Colors hooks & events
@@ -601,6 +623,7 @@ class WorkspaceChromePlugin extends Plugin {
     // 5. Install desktop sidebar auto-hide controller
     if (!Platform.isMobile) {
       this.installSidebarsAutoHideController();
+      this.installPopoutSidebars();
     }
 
     // 5B. Install cross-tab & cross-group navigation history (fixes Vertical Tabs + open-tab-settings jump back)
@@ -610,6 +633,9 @@ class WorkspaceChromePlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       this.recordActiveRootLeaf();
       this.syncAllRootNavButtons();
+      if (!Platform.isMobile && this.settings.popoutSidebars?.enabled) {
+        this.syncAllPopoutSidebars();
+      }
       if (this.settings.modules.barManager) {
         this.mountCustomBarItems();
         this.stampAllBars();
@@ -660,6 +686,7 @@ class WorkspaceChromePlugin extends Plugin {
       this._cleanupSidebarsAutoHide();
       this._cleanupSidebarsAutoHide = null;
     }
+    this.teardownAllPopoutSidebars();
 
     // Teardown Cross-Tab History hooks & listeners
     if (this._cleanupCrossTabHistory) {
@@ -685,6 +712,7 @@ class WorkspaceChromePlugin extends Plugin {
     const raw = (await this.loadData()) || {};
     const rawBars = raw.bars && typeof raw.bars === "object" ? raw.bars : {};
     const rawAuto = raw.autohide && typeof raw.autohide === "object" ? raw.autohide : {};
+    const rawPop = raw.popoutSidebars && typeof raw.popoutSidebars === "object" ? raw.popoutSidebars : {};
     const rawVt = raw.vtColors && typeof raw.vtColors === "object" ? raw.vtColors : {};
     const rawMod = raw.modules && typeof raw.modules === "object" ? raw.modules : {};
 
@@ -722,6 +750,15 @@ class WorkspaceChromePlugin extends Plugin {
         showDurationMs: clampMs(rawAuto.showDurationMs, 200, 0, 800),
         hideDurationMs: clampMs(rawAuto.hideDurationMs, 200, 0, 800),
         blurCloseDelayMs: clampMs(rawAuto.blurCloseDelayMs, 300, 0, 1500),
+      },
+      popoutSidebars: {
+        enabled: rawPop.enabled !== false,
+        leftWidth: clampMs(rawPop.leftWidth, 300, 220, 700),
+        rightWidth: clampMs(rawPop.rightWidth, 380, 240, 760),
+        leftPinned: Boolean(rawPop.leftPinned),
+        rightPinned: Boolean(rawPop.rightPinned),
+        leftActiveType: String(rawPop.leftActiveType || "").trim(),
+        rightActiveType: String(rawPop.rightActiveType || "").trim(),
       },
       vtColors: {
         ...DEFAULT_SETTINGS.vtColors,
@@ -1125,6 +1162,11 @@ class WorkspaceChromePlugin extends Plugin {
     const hideMs = clampMs(ah.hideDurationMs, 200, 0, 800);
     document.documentElement.style.setProperty("--wc-ah-show-ms", `${showMs}ms`);
     document.documentElement.style.setProperty("--wc-ah-hide-ms", `${hideMs}ms`);
+    if (this._popoutSidebarMap && this._popoutSidebarMap.size > 0) {
+      for (const ctrl of this._popoutSidebarMap.values()) {
+        try { ctrl.syncTimingVars(); } catch (_) {}
+      }
+    }
 
     if (this._autohideCtrl) {
       if (!leftOn) this._autohideCtrl.closeLeft();
@@ -1893,6 +1935,656 @@ class WorkspaceChromePlugin extends Plugin {
       });
     }
     this.syncAllRootNavButtons();
+  }
+
+  // =========================================================================
+  // Module 2B: Popout Window Full-Featured Left & Right Sidebars
+  // =========================================================================
+
+  collectMainSidebarSpecs(side) {
+    const split = side === "left" ? this.app.workspace.leftSplit : this.app.workspace.rightSplit;
+    const barId = side === "left" ? "left-tabs" : "right-tabs";
+    const hiddenSet = new Set(
+      this.settings.modules.barManager && Array.isArray(this.settings.bars?.hidden?.[barId])
+        ? this.settings.bars.hidden[barId]
+        : []
+    );
+    const reg = this.app.viewRegistry?.viewByType || {};
+    const specs = [];
+    const seen = new Set();
+
+    const walk = (node) => {
+      if (!node) return;
+      if (node.view && typeof node.view.getViewType === "function") {
+        const type = String(node.view.getViewType() || "").trim();
+        if (type && !seen.has(type) && typeof reg[type] === "function") {
+          const barKey = `type-${safeAttrKey(type)}`;
+          if (!hiddenSet.has(barKey) && !hiddenSet.has(type)) {
+            seen.add(type);
+            const icon = typeof node.view.getIcon === "function" ? String(node.view.getIcon() || "") : "";
+            const title = typeof node.getDisplayText === "function"
+              ? String(node.getDisplayText() || type)
+              : (typeof node.view.getDisplayText === "function" ? String(node.view.getDisplayText() || type) : type);
+            const isActive = Boolean(node.parent && node.parent.children && node.parent.children[node.parent.currentTab] === node);
+            specs.push({ type, icon: icon || "panel-left", title, isActive });
+          }
+        }
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) walk(child);
+      }
+    };
+    walk(split);
+
+    if (!specs.length) {
+      const fallbacks = side === "left"
+        ? [
+            { type: "vertical-tabs", icon: "vertical-tabs", title: "垂直标签栏" },
+            { type: "notebook-navigator", icon: "notebook-navigator", title: "Notebook Navigator" },
+            { type: "file-explorer", icon: "lucide-folder-closed", title: "文件列表" },
+            { type: "bookmarks", icon: "lucide-bookmark", title: "书签" },
+            { type: "search", icon: "lucide-search", title: "搜索" },
+          ]
+        : [
+            { type: "xu-quiet-outline", icon: "lines-of-text", title: "Quiet outline" },
+            { type: "aibrowser-chat-view", icon: "messages-square", title: "OmniChat" },
+            { type: "mobile-ink-md-source-annotations-view", icon: "message-square-text", title: "原文批注" },
+            { type: "figure-sidecar-view", icon: "images", title: "伴读图板" },
+            { type: "backlink", icon: "links-coming-in", title: "反向链接" },
+            { type: "outgoing-link", icon: "links-going-out", title: "出链" },
+            { type: "tag", icon: "tags", title: "标签" },
+          ];
+      for (const fb of fallbacks) {
+        if (typeof reg[fb.type] === "function") specs.push({ ...fb, isActive: specs.length === 0 });
+      }
+    }
+    return specs;
+  }
+
+  installPopoutSidebars() {
+    if (this._popoutSidebarInstalled) return;
+    this._popoutSidebarInstalled = true;
+
+    this.registerEvent(
+      this.app.workspace.on("window-open", (winObj, win) => {
+        if (!this.settings.popoutSidebars?.enabled) return;
+        const targetWin = win || winObj?.win;
+        if (!targetWin || targetWin === window) return;
+        targetWin.setTimeout(() => {
+          if (this.settings.popoutSidebars?.enabled) {
+            this.mountPopoutSidebarsForWindow(winObj, targetWin);
+          }
+        }, 120);
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("window-close", (winObj, win) => {
+        const targetWin = win || winObj?.win;
+        if (targetWin) this.unmountPopoutSidebarsForWindow(targetWin);
+      })
+    );
+  }
+
+  syncAllPopoutSidebars() {
+    if (!this.settings.popoutSidebars?.enabled) {
+      this.teardownAllPopoutSidebars();
+      return;
+    }
+    const floating = this.app.workspace.floatingSplit?.children || [];
+    const activeWins = new Set();
+    for (const winObj of floating) {
+      const w = winObj?.win;
+      if (!w || w === window || w.closed) continue;
+      activeWins.add(w);
+      if (!this._popoutSidebarMap.has(w)) {
+        this.mountPopoutSidebarsForWindow(winObj, w);
+      } else {
+        try { this._popoutSidebarMap.get(w).syncTimingVars(); } catch (_) {}
+      }
+    }
+    for (const w of Array.from(this._popoutSidebarMap.keys())) {
+      if (!activeWins.has(w) || w.closed) {
+        this.unmountPopoutSidebarsForWindow(w);
+      }
+    }
+  }
+
+  teardownAllPopoutSidebars() {
+    for (const w of Array.from(this._popoutSidebarMap.keys())) {
+      this.unmountPopoutSidebarsForWindow(w);
+    }
+  }
+
+  unmountPopoutSidebarsForWindow(win) {
+    const ctrl = this._popoutSidebarMap.get(win);
+    if (!ctrl) return;
+    this._popoutSidebarMap.delete(win);
+    try { ctrl.destroy(); } catch (_) {}
+  }
+
+  toggleActivePopoutSidebar(side) {
+    const activeWin = typeof activeWindow !== "undefined" ? activeWindow : window;
+    const ctrl = this._popoutSidebarMap.get(activeWin);
+    if (!ctrl) {
+      new Notice("当前窗口不是新窗口（Popout），请在新窗口中使用此命令", 2200);
+      return;
+    }
+    ctrl.toggleSide(side);
+  }
+
+  getPopoutSidebarLeaf(win, viewType) {
+    const ctrl = this._popoutSidebarMap.get(win);
+    if (!ctrl) return null;
+    for (const st of [ctrl.left, ctrl.right]) {
+      const entry = st.panes.get(viewType);
+      if (entry && entry.leaf) return entry.leaf;
+    }
+    return null;
+  }
+
+  mountPopoutSidebarsForWindow(winObj, win) {
+    if (!win || win === window || win.closed) return;
+    if (this._popoutSidebarMap.has(win)) return;
+    const doc = win.document;
+    if (!doc || !doc.body) return;
+    const wsWinEl = doc.body.querySelector(".workspace-window");
+    if (!wsWinEl) return;
+
+    const plugin = this;
+    const cleanups = [];
+    const addListener = (target, type, fn, opts) => {
+      if (!target || typeof target.addEventListener !== "function") return;
+      target.addEventListener(type, fn, opts);
+      cleanups.push(() => {
+        try { target.removeEventListener(type, fn, opts); } catch (_) {}
+      });
+    };
+
+    const getTopOffset = () => {
+      const tb = doc.querySelector(".titlebar");
+      const h = tb ? Math.round(tb.getBoundingClientRect().height) : 0;
+      return h > 16 ? h : 38;
+    };
+
+    const syncTimingVars = () => {
+      const showMs = clampMs(plugin.settings.autohide.showDurationMs, 200, 0, 800);
+      const hideMs = clampMs(plugin.settings.autohide.hideDurationMs, 200, 0, 800);
+      doc.documentElement.style.setProperty("--wc-popout-show-ms", `${showMs}ms`);
+      doc.documentElement.style.setProperty("--wc-popout-hide-ms", `${hideMs}ms`);
+      doc.documentElement.style.setProperty("--wc-popout-top", `${getTopOffset()}px`);
+    };
+    syncTimingVars();
+
+    const makeSideState = (side) => {
+      const widthKey = side === "left" ? "leftWidth" : "rightWidth";
+      const pinKey = side === "left" ? "leftPinned" : "rightPinned";
+      const activeKey = side === "left" ? "leftActiveType" : "rightActiveType";
+      const specs = plugin.collectMainSidebarSpecs(side);
+      const savedActive = plugin.settings.popoutSidebars[activeKey];
+      const defaultSpec = specs.find((s) => s.type === savedActive) || specs.find((s) => s.isActive) || specs[0] || null;
+      return {
+        side,
+        widthKey,
+        pinKey,
+        activeKey,
+        specs,
+        width: clampMs(plugin.settings.popoutSidebars[widthKey], side === "left" ? 300 : 380, 220, 760),
+        pinned: Boolean(plugin.settings.popoutSidebars[pinKey]),
+        isOpen: Boolean(plugin.settings.popoutSidebars[pinKey]),
+        activeType: defaultSpec ? defaultSpec.type : "",
+        openTimer: 0,
+        closeTimer: 0,
+        contextLockUntil: 0,
+        panes: new Map(),
+        tabBtns: new Map(),
+        el: null,
+        bodyEl: null,
+        pinBtn: null,
+        tbBtn: null,
+        edgeEl: null,
+      };
+    };
+
+    const left = makeSideState("left");
+    const right = makeSideState("right");
+    let isDragging = false;
+    let isResizing = false;
+    let lastPointerX = (win.innerWidth || 1200) / 2;
+
+    const applyDockPadding = () => {
+      const padL = left.pinned && left.isOpen ? left.width : 0;
+      const padR = right.pinned && right.isOpen ? right.width : 0;
+      wsWinEl.style.paddingLeft = padL > 0 ? `${padL}px` : "";
+      wsWinEl.style.paddingRight = padR > 0 ? `${padR}px` : "";
+      wsWinEl.style.boxSizing = "border-box";
+      try { plugin.app.workspace.onLayoutChange?.(); } catch (_) {}
+    };
+
+    const isElVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const cs = win.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    };
+
+    const hasOverlay = () => {
+      for (const sel of ["body > .menu, .menu", ".modal-container", ".suggestion-container:not(.srs-hidden-suggest)"]) {
+        for (const el of doc.querySelectorAll(sel)) {
+          if (isElVisible(el)) return true;
+        }
+      }
+      return false;
+    };
+
+    const isInputFocusedIn = (el) => {
+      if (!el) return false;
+      const ae = doc.activeElement;
+      if (!ae || !el.contains(ae)) return false;
+      const tag = ae.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "WEBVIEW" || ae.getAttribute?.("contenteditable") === "true";
+    };
+
+    const isSideLocked = (st) => {
+      if (st.pinned) return true;
+      if (isResizing || isDragging) return true;
+      if (Date.now() < st.contextLockUntil) return true;
+      if (hasOverlay()) return true;
+      if (st.el && (st.el.querySelector(".has-active-menu") || isInputFocusedIn(st.el))) return true;
+      return false;
+    };
+
+    const cancelOpen = (st) => {
+      if (st.openTimer) {
+        win.clearTimeout(st.openTimer);
+        st.openTimer = 0;
+      }
+    };
+    const cancelClose = (st) => {
+      if (st.closeTimer) {
+        win.clearTimeout(st.closeTimer);
+        st.closeTimer = 0;
+      }
+    };
+
+    const activateTab = async (st, type) => {
+      if (!type || !st.bodyEl) return;
+      st.activeType = type;
+      plugin.settings.popoutSidebars[st.activeKey] = type;
+      plugin.scheduleSave();
+
+      for (const [t, btn] of st.tabBtns.entries()) {
+        btn.classList.toggle("is-active", t === type);
+      }
+
+      let entry = st.panes.get(type);
+      if (!entry) {
+        const paneEl = doc.createElement("div");
+        paneEl.className = "wc-popout-sb-pane";
+        paneEl.dataset.viewType = type;
+        st.bodyEl.appendChild(paneEl);
+        let leaf = null;
+        try {
+          leaf = new WorkspaceLeaf(plugin.app);
+          paneEl.appendChild(leaf.containerEl);
+          await leaf.setViewState({ type, active: false });
+        } catch (err) {
+          console.warn("[workspace-chrome] popout sidebar mount failed:", type, err);
+          paneEl.textContent = `无法加载视图：${type}`;
+        }
+        entry = { paneEl, leaf };
+        st.panes.set(type, entry);
+      }
+
+      for (const [t, p] of st.panes.entries()) {
+        p.paneEl.classList.toggle("is-active", t === type);
+      }
+      if (entry.leaf) {
+        win.requestAnimationFrame(() => {
+          try { entry.leaf.onResize?.(); } catch (_) {}
+          try { entry.leaf.view?.onResize?.(); } catch (_) {}
+        });
+      }
+    };
+
+    const openSide = (st) => {
+      cancelOpen(st);
+      cancelClose(st);
+      syncTimingVars();
+      const other = st.side === "left" ? right : left;
+      if (!st.pinned && other.isOpen && !other.pinned && !isSideLocked(other)) {
+        closeSide(other, true);
+      }
+      st.isOpen = true;
+      if (st.el) st.el.classList.add("is-open");
+      if (st.tbBtn) st.tbBtn.classList.add("is-active");
+      applyDockPadding();
+      if (st.activeType) {
+        void activateTab(st, st.activeType);
+      } else if (st.specs.length > 0) {
+        void activateTab(st, st.specs[0].type);
+      }
+    };
+
+    const closeSide = (st, force = false) => {
+      cancelClose(st);
+      if (!force && isSideLocked(st)) return;
+      if (st.el && st.side === "right") {
+        const ae = doc.activeElement;
+        if (ae && ae.tagName === "WEBVIEW" && st.el.contains(ae)) {
+          try { ae.blur(); } catch (_) {}
+        }
+      }
+      st.isOpen = false;
+      if (st.el) st.el.classList.remove("is-open");
+      if (st.tbBtn) st.tbBtn.classList.remove("is-active");
+      applyDockPadding();
+    };
+
+    const setPinned = (st, pinned) => {
+      st.pinned = Boolean(pinned);
+      plugin.settings.popoutSidebars[st.pinKey] = st.pinned;
+      plugin.scheduleSave();
+      if (st.el) st.el.classList.toggle("is-pinned", st.pinned);
+      if (st.pinBtn) {
+        st.pinBtn.classList.toggle("is-active", st.pinned);
+        st.pinBtn.setAttribute("aria-label", st.pinned ? "取消固定（恢复自动滑出）" : "固定侧边栏（常驻停靠）");
+      }
+      if (st.pinned && !st.isOpen) {
+        openSide(st);
+      } else {
+        applyDockPadding();
+      }
+    };
+
+    const toggleSide = (side) => {
+      const st = side === "left" ? left : right;
+      if (st.isOpen) {
+        if (st.pinned) setPinned(st, false);
+        closeSide(st, true);
+      } else {
+        openSide(st);
+      }
+    };
+
+    const buildSidebarDom = (st) => {
+      const panel = doc.createElement("div");
+      panel.className = `wc-popout-sidebar mod-${st.side}`;
+      panel.style.width = `${st.width}px`;
+      if (st.pinned) panel.classList.add("is-pinned");
+
+      const header = doc.createElement("div");
+      header.className = "wc-popout-sb-header";
+
+      const tabsWrap = doc.createElement("div");
+      tabsWrap.className = "wc-popout-sb-tabs";
+      for (const spec of st.specs) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "wc-popout-sb-tab clickable-icon";
+        btn.setAttribute("aria-label", spec.title);
+        btn.setAttribute("title", spec.title);
+        try { setIcon(btn, spec.icon); } catch (_) { btn.textContent = spec.title.slice(0, 2); }
+        if (spec.type === st.activeType) btn.classList.add("is-active");
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          void activateTab(st, spec.type);
+        });
+        st.tabBtns.set(spec.type, btn);
+        tabsWrap.appendChild(btn);
+      }
+      header.appendChild(tabsWrap);
+
+      const actionsWrap = doc.createElement("div");
+      actionsWrap.className = "wc-popout-sb-actions";
+
+      const pinBtn = doc.createElement("button");
+      pinBtn.type = "button";
+      pinBtn.className = "wc-popout-sb-act clickable-icon";
+      pinBtn.setAttribute("aria-label", st.pinned ? "取消固定（恢复自动滑出）" : "固定侧边栏（常驻停靠）");
+      pinBtn.setAttribute("title", st.pinned ? "取消固定（恢复自动滑出）" : "固定侧边栏（常驻停靠）");
+      if (st.pinned) pinBtn.classList.add("is-active");
+      try { setIcon(pinBtn, "pin"); } catch (_) { pinBtn.textContent = "📌"; }
+      pinBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setPinned(st, !st.pinned);
+      });
+      actionsWrap.appendChild(pinBtn);
+
+      const closeBtn = doc.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "wc-popout-sb-act clickable-icon";
+      closeBtn.setAttribute("aria-label", "收起侧边栏");
+      closeBtn.setAttribute("title", "收起侧边栏");
+      try { setIcon(closeBtn, "x"); } catch (_) { closeBtn.textContent = "×"; }
+      closeBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (st.pinned) setPinned(st, false);
+        closeSide(st, true);
+      });
+      actionsWrap.appendChild(closeBtn);
+      header.appendChild(actionsWrap);
+
+      const body = doc.createElement("div");
+      body.className = "wc-popout-sb-body";
+
+      const resizeHandle = doc.createElement("div");
+      resizeHandle.className = `wc-popout-sb-resize mod-${st.side}`;
+      resizeHandle.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        isResizing = true;
+        resizeHandle.classList.add("is-resizing");
+        const startX = ev.clientX;
+        const startW = st.width;
+        const onMove = (mv) => {
+          const delta = st.side === "left" ? (mv.clientX - startX) : (startX - mv.clientX);
+          const nextW = clampMs(startW + delta, startW, 220, 760);
+          st.width = nextW;
+          panel.style.width = `${nextW}px`;
+          if (st.pinned) applyDockPadding();
+        };
+        const onUp = () => {
+          isResizing = false;
+          resizeHandle.classList.remove("is-resizing");
+          win.removeEventListener("pointermove", onMove, true);
+          win.removeEventListener("pointerup", onUp, true);
+          win.removeEventListener("pointercancel", onUp, true);
+          plugin.settings.popoutSidebars[st.widthKey] = st.width;
+          plugin.scheduleSave();
+          for (const p of st.panes.values()) {
+            try { p.leaf?.onResize?.(); } catch (_) {}
+          }
+        };
+        win.addEventListener("pointermove", onMove, true);
+        win.addEventListener("pointerup", onUp, true);
+        win.addEventListener("pointercancel", onUp, true);
+      });
+
+      panel.appendChild(header);
+      panel.appendChild(body);
+      panel.appendChild(resizeHandle);
+      doc.body.appendChild(panel);
+
+      // Edge hover strip
+      const edge = doc.createElement("div");
+      edge.className = `wc-popout-edge mod-${st.side}`;
+      doc.body.appendChild(edge);
+
+      // Titlebar toggle button
+      const tbContainer = doc.querySelector(
+        st.side === "left" ? ".titlebar-button-container.mod-left" : ".titlebar-button-container.mod-right"
+      );
+      let tbBtn = null;
+      if (tbContainer) {
+        tbBtn = doc.createElement("div");
+        tbBtn.className = `wc-popout-tb-btn clickable-icon mod-${st.side}`;
+        tbBtn.setAttribute("aria-label", st.side === "left" ? "切换左侧边栏" : "切换右侧边栏");
+        tbBtn.setAttribute("title", st.side === "left" ? "切换左侧边栏" : "切换右侧边栏");
+        try { setIcon(tbBtn, st.side === "left" ? "panel-left" : "panel-right"); } catch (_) {}
+        tbBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          toggleSide(st.side);
+        });
+        if (st.side === "left") tbContainer.appendChild(tbBtn);
+        else tbContainer.insertBefore(tbBtn, tbContainer.firstChild);
+      }
+
+      st.el = panel;
+      st.bodyEl = body;
+      st.pinBtn = pinBtn;
+      st.tbBtn = tbBtn;
+      st.edgeEl = edge;
+    };
+
+    buildSidebarDom(left);
+    buildSidebarDom(right);
+
+    const getOpenDelayMs = () => clampMs(plugin.settings.autohide.openDelayMs, 140, 0, 1000);
+    const getCloseDelayMs = () => clampMs(plugin.settings.autohide.closeDelayMs, 380, 0, 2000);
+    const getBlurCloseDelayMs = () => clampMs(plugin.settings.autohide.blurCloseDelayMs, 300, 0, 1500);
+
+    const scheduleOpen = (st) => {
+      if (st.isOpen || st.openTimer) return;
+      const delay = getOpenDelayMs();
+      if (delay <= 0) {
+        openSide(st);
+        return;
+      }
+      st.openTimer = win.setTimeout(() => {
+        st.openTimer = 0;
+        openSide(st);
+      }, delay);
+    };
+
+    const scheduleClose = (st, delay = getCloseDelayMs()) => {
+      if (!st.isOpen || st.closeTimer || isSideLocked(st)) return;
+      const checkAndClose = () => {
+        st.closeTimer = 0;
+        if (isSideLocked(st)) return;
+        const vw = win.innerWidth || 1200;
+        const inside = st.side === "left"
+          ? lastPointerX <= st.width + 20
+          : lastPointerX >= vw - st.width - 20;
+        if (inside) return;
+        closeSide(st);
+      };
+      if (delay <= 0) checkAndClose();
+      else st.closeTimer = win.setTimeout(checkAndClose, delay);
+    };
+
+    addListener(doc, "pointermove", (ev) => {
+      if (isResizing) return;
+      const x = ev.clientX;
+      const vw = win.innerWidth || 1200;
+      lastPointerX = x;
+      const buttonsPressed = (ev.buttons || 0) !== 0;
+
+      // Left drawer hover logic
+      if (!left.pinned) {
+        if (left.isOpen) {
+          if (x > left.width + 20 && !isSideLocked(left)) scheduleClose(left);
+          else cancelClose(left);
+        } else {
+          if (x <= 10 && (!buttonsPressed || isDragging)) scheduleOpen(left);
+          else cancelOpen(left);
+        }
+      }
+
+      // Right drawer hover logic
+      if (!right.pinned) {
+        if (right.isOpen) {
+          if (x < vw - right.width - 20 && !isSideLocked(right)) scheduleClose(right);
+          else cancelClose(right);
+        } else {
+          if (x >= vw - 10 && (!buttonsPressed || isDragging)) scheduleOpen(right);
+          else cancelOpen(right);
+        }
+      }
+    }, true);
+
+    addListener(doc, "contextmenu", (ev) => {
+      const t = ev.target;
+      if (!t || t.nodeType !== 1) return;
+      if (left.el && left.el.contains(t)) {
+        left.contextLockUntil = Date.now() + 350;
+        cancelClose(left);
+      }
+      if (right.el && right.el.contains(t)) {
+        right.contextLockUntil = Date.now() + 350;
+        cancelClose(right);
+      }
+    }, true);
+
+    addListener(doc, "dragstart", () => {
+      isDragging = true;
+      cancelClose(left);
+      cancelClose(right);
+    }, true);
+    addListener(doc, "dragend", () => {
+      isDragging = false;
+    }, true);
+    addListener(doc, "mouseleave", () => {
+      cancelOpen(left);
+      cancelOpen(right);
+      if (left.isOpen && !isSideLocked(left)) scheduleClose(left);
+      if (right.isOpen && !isSideLocked(right)) scheduleClose(right);
+    });
+    addListener(win, "blur", () => {
+      cancelOpen(left);
+      cancelOpen(right);
+      const ae = doc.activeElement;
+      const inRightWv = Boolean(right.el && ae && ae.tagName === "WEBVIEW" && right.el.contains(ae));
+      if (left.isOpen && !isSideLocked(left)) scheduleClose(left, getBlurCloseDelayMs());
+      if (right.isOpen && !inRightWv && !isSideLocked(right)) scheduleClose(right, getBlurCloseDelayMs());
+    });
+    addListener(win, "resize", () => {
+      syncTimingVars();
+    });
+
+    if (left.pinned) openSide(left);
+    if (right.pinned) openSide(right);
+
+    const destroy = () => {
+      cancelOpen(left);
+      cancelClose(left);
+      cancelOpen(right);
+      cancelClose(right);
+      for (const fn of cleanups) {
+        try { fn(); } catch (_) {}
+      }
+      for (const st of [left, right]) {
+        for (const entry of st.panes.values()) {
+          try { entry.leaf?.detach?.(); } catch (_) {}
+          try { entry.leaf?.containerEl?.remove?.(); } catch (_) {}
+        }
+        st.panes.clear();
+        try { st.el?.remove?.(); } catch (_) {}
+        try { st.edgeEl?.remove?.(); } catch (_) {}
+        try { st.tbBtn?.remove?.(); } catch (_) {}
+      }
+      try {
+        wsWinEl.style.paddingLeft = "";
+        wsWinEl.style.paddingRight = "";
+      } catch (_) {}
+    };
+
+    this._popoutSidebarMap.set(win, {
+      win,
+      doc,
+      winObj,
+      left,
+      right,
+      openSide,
+      closeSide,
+      toggleSide,
+      setPinned,
+      activateTab,
+      syncTimingVars,
+      destroy,
+    });
   }
 
   installCrossTabHistory() {
@@ -2713,6 +3405,25 @@ class WorkspaceChromePlugin extends Plugin {
       "脱离文档流不占垂直高度，鼠标移至左下角边缘时上滑浮现",
       "leftBottomBar"
     );
+
+    const popRow = card.createDiv({ cls: "vtfc-row" });
+    const popInfo = popRow.createDiv({ cls: "vtfc-row-info" });
+    popInfo.createDiv({ cls: "vtfc-row-label", text: "新窗口（Popout）启用满血左右侧边栏" });
+    popInfo.createDiv({
+      cls: "vtfc-row-desc",
+      text: "在新窗口中同步镜像主窗口的左右侧边栏全部视图（垂直标签栏 / 文件列表 / 大纲 / OmniChat / 批注 / 伴读图板等），支持边缘悬停自动滑出、顶栏按钮开关、拖拽调宽与固定停靠",
+    });
+    const popCtrl = popRow.createDiv({ cls: "vtfc-row-ctrl" });
+    const popWrap = popCtrl.createEl("label", { cls: "vtfc-switch" });
+    const popCb = popWrap.createEl("input", { type: "checkbox" });
+    popCb.checked = Boolean(this.settings.popoutSidebars?.enabled);
+    popWrap.createSpan({ cls: "vtfc-switch-slider" });
+    popCb.addEventListener("change", () => {
+      this.settings.popoutSidebars.enabled = popCb.checked;
+      this.syncAllPopoutSidebars();
+      this.scheduleSave();
+      rerender();
+    });
 
     const timingCard = parent.createDiv({ cls: "vtfc-card" });
     timingCard.style.marginTop = "10px";
