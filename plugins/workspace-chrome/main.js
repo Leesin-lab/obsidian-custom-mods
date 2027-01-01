@@ -2186,9 +2186,13 @@ class WorkspaceChromePlugin extends Plugin {
 
     const left = makeSideState("left");
     const right = makeSideState("right");
+    const CLOSE_BUFFER_PX = 10;
     let isDragging = false;
     let isResizing = false;
     let lastPointerX = (win.innerWidth || 1200) / 2;
+    let pointerOutsideWin = false;
+    let lastMenuVisible = false;
+    let menuJustClosedUntil = 0;
 
     const applyDockPadding = () => {
       const padL = left.pinned && left.isOpen ? left.width : 0;
@@ -2221,13 +2225,14 @@ class WorkspaceChromePlugin extends Plugin {
       const ae = doc.activeElement;
       if (!ae || !el.contains(ae)) return false;
       const tag = ae.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "WEBVIEW" || ae.getAttribute?.("contenteditable") === "true";
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ae.getAttribute?.("contenteditable") === "true";
     };
 
     const isSideLocked = (st) => {
       if (st.pinned) return true;
       if (isResizing || isDragging) return true;
       if (Date.now() < st.contextLockUntil) return true;
+      if (Date.now() < menuJustClosedUntil) return true;
       if (hasOverlay()) return true;
       if (st.el && (st.el.querySelector(".has-active-menu") || isInputFocusedIn(st.el))) return true;
       return false;
@@ -2320,7 +2325,7 @@ class WorkspaceChromePlugin extends Plugin {
     const closeSide = (st, force = false) => {
       cancelClose(st);
       if (!force && isSideLocked(st)) return;
-      if (st.el && st.side === "right") {
+      if (st.el) {
         const ae = doc.activeElement;
         if (ae && ae.tagName === "WEBVIEW" && st.el.contains(ae)) {
           try { ae.blur(); } catch (_) {}
@@ -2509,33 +2514,83 @@ class WorkspaceChromePlugin extends Plugin {
       }, delay);
     };
 
-    const scheduleClose = (st, delay = getCloseDelayMs()) => {
-      if (!st.isOpen || st.closeTimer || isSideLocked(st)) return;
+    const isPointerInsideSide = (st) => {
+      const vw = win.innerWidth || 1200;
+      return st.side === "left"
+        ? lastPointerX <= st.width + CLOSE_BUFFER_PX
+        : lastPointerX >= vw - st.width - CLOSE_BUFFER_PX;
+    };
+
+    const scheduleClose = (st, delay = getCloseDelayMs(), ignorePointerPos = false) => {
+      if (!st.isOpen || isSideLocked(st)) return;
+      if (st.closeTimer) {
+        if (ignorePointerPos && !st.closeIgnorePointer) {
+          cancelClose(st);
+        } else {
+          return;
+        }
+      }
+      st.closeIgnorePointer = Boolean(ignorePointerPos);
       const checkAndClose = () => {
+        const bypassPos = st.closeIgnorePointer;
         st.closeTimer = 0;
+        st.closeIgnorePointer = false;
         if (isSideLocked(st)) return;
-        const vw = win.innerWidth || 1200;
-        const inside = st.side === "left"
-          ? lastPointerX <= st.width + 20
-          : lastPointerX >= vw - st.width - 20;
-        if (inside) return;
+        if (!bypassPos && !pointerOutsideWin && isPointerInsideSide(st)) return;
         closeSide(st);
       };
       if (delay <= 0) checkAndClose();
       else st.closeTimer = win.setTimeout(checkAndClose, delay);
     };
 
+    const reevaluateSides = () => {
+      for (const st of [left, right]) {
+        if (!st.isOpen || st.pinned) continue;
+        if (isSideLocked(st)) {
+          cancelClose(st);
+          continue;
+        }
+        if (pointerOutsideWin || !isPointerInsideSide(st)) {
+          scheduleClose(st, getCloseDelayMs(), pointerOutsideWin);
+        }
+      }
+    };
+
+    const onDragEnd = () => {
+      isDragging = false;
+      win.setTimeout(reevaluateSides, 80);
+    };
+
+    const overlayObserver = new win.MutationObserver(() => {
+      const nowVisible = hasOverlay();
+      if (nowVisible) {
+        lastMenuVisible = true;
+        if (left.isOpen) cancelClose(left);
+        if (right.isOpen) cancelClose(right);
+      } else if (lastMenuVisible) {
+        lastMenuVisible = false;
+        menuJustClosedUntil = Date.now() + 180;
+        win.setTimeout(reevaluateSides, 200);
+      }
+    });
+    overlayObserver.observe(doc.body, { childList: true });
+    cleanups.push(() => {
+      try { overlayObserver.disconnect(); } catch (_) {}
+    });
+
     addListener(doc, "pointermove", (ev) => {
       if (isResizing) return;
       const x = ev.clientX;
       const vw = win.innerWidth || 1200;
+      pointerOutsideWin = false;
       lastPointerX = x;
       const buttonsPressed = (ev.buttons || 0) !== 0;
+      if (isDragging && !buttonsPressed) isDragging = false;
 
       // Left drawer hover logic
       if (!left.pinned) {
         if (left.isOpen) {
-          if (x > left.width + 20 && !isSideLocked(left)) scheduleClose(left);
+          if (x > left.width + CLOSE_BUFFER_PX && !isSideLocked(left)) scheduleClose(left);
           else cancelClose(left);
         } else {
           if (x <= 10 && (!buttonsPressed || isDragging)) scheduleOpen(left);
@@ -2546,14 +2601,41 @@ class WorkspaceChromePlugin extends Plugin {
       // Right drawer hover logic
       if (!right.pinned) {
         if (right.isOpen) {
-          if (x < vw - right.width - 20 && !isSideLocked(right)) scheduleClose(right);
+          if (x < vw - right.width - CLOSE_BUFFER_PX && !isSideLocked(right)) scheduleClose(right);
           else cancelClose(right);
         } else {
           if (x >= vw - 10 && (!buttonsPressed || isDragging)) scheduleOpen(right);
           else cancelOpen(right);
         }
       }
-    }, true);
+    }, { passive: true, capture: true });
+
+    addListener(doc, "pointerdown", (ev) => {
+      pointerOutsideWin = false;
+      if (typeof ev.clientX === "number") lastPointerX = ev.clientX;
+      const t = ev.target;
+      if (!t || t.nodeType !== 1) return;
+      if (t.closest?.(".wc-popout-tb-btn, .menu, .modal-container, .suggestion-container, .mirb-gem-popover, .mirb-fc-popover, .mobile-ink-md-source-selection-toolbar")) {
+        return;
+      }
+      for (const st of [left, right]) {
+        if (!st.isOpen || st.pinned) continue;
+        if (st.el && st.el.contains(t)) continue;
+        if (isSideLocked(st)) {
+          const ae = doc.activeElement;
+          if (!ae || !st.el?.contains(ae)) continue;
+        }
+        win.setTimeout(() => {
+          if (st.isOpen && !st.pinned && !isPointerInsideSide(st)) {
+            scheduleClose(st, Math.min(getCloseDelayMs(), 60), false);
+          }
+        }, 0);
+      }
+    }, { passive: true, capture: true });
+
+    addListener(doc, "focusout", () => {
+      win.setTimeout(reevaluateSides, 20);
+    }, { passive: true, capture: true });
 
     addListener(doc, "contextmenu", (ev) => {
       const t = ev.target;
@@ -2566,30 +2648,54 @@ class WorkspaceChromePlugin extends Plugin {
         right.contextLockUntil = Date.now() + 350;
         cancelClose(right);
       }
-    }, true);
+    }, { passive: true, capture: true });
 
     addListener(doc, "dragstart", () => {
       isDragging = true;
       cancelClose(left);
       cancelClose(right);
-    }, true);
-    addListener(doc, "dragend", () => {
-      isDragging = false;
-    }, true);
-    addListener(doc, "mouseleave", () => {
+    }, { passive: true, capture: true });
+    addListener(doc, "dragend", onDragEnd, { passive: true, capture: true });
+    addListener(doc, "drop", onDragEnd, { passive: true, capture: true });
+    addListener(doc.documentElement, "mouseleave", (ev) => {
+      const vw = win.innerWidth || 1200;
+      const vh = win.innerHeight || 800;
+      const ex = typeof ev.clientX === "number" ? ev.clientX : -1;
+      const ey = typeof ev.clientY === "number" ? ev.clientY : -1;
+      const nearWindowEdge = ex <= 2 || ex >= vw - 2 || ey <= 2 || ey >= vh - 2;
+      const rightRect = right.isOpen && right.el ? right.el.getBoundingClientRect() : null;
+      const enteredRightWebview =
+        !nearWindowEdge &&
+        rightRect &&
+        ex >= rightRect.left &&
+        ex <= rightRect.right &&
+        ey >= rightRect.top &&
+        ey <= rightRect.bottom &&
+        Boolean(right.el.querySelector("webview"));
+      if (enteredRightWebview) return;
+
+      pointerOutsideWin = true;
       cancelOpen(left);
       cancelOpen(right);
-      if (left.isOpen && !isSideLocked(left)) scheduleClose(left);
-      if (right.isOpen && !isSideLocked(right)) scheduleClose(right);
-    });
+      if (left.isOpen && !isSideLocked(left)) scheduleClose(left, getCloseDelayMs(), true);
+      if (right.isOpen && !isSideLocked(right)) scheduleClose(right, getCloseDelayMs(), true);
+    }, { passive: true });
     addListener(win, "blur", () => {
+      isDragging = false;
       cancelOpen(left);
       cancelOpen(right);
       const ae = doc.activeElement;
-      const inRightWv = Boolean(right.el && ae && ae.tagName === "WEBVIEW" && right.el.contains(ae));
-      if (left.isOpen && !isSideLocked(left)) scheduleClose(left, getBlurCloseDelayMs());
-      if (right.isOpen && !inRightWv && !isSideLocked(right)) scheduleClose(right, getBlurCloseDelayMs());
-    });
+      const inRightWv = Boolean(
+        right.el &&
+        ae &&
+        ae.tagName === "WEBVIEW" &&
+        right.el.contains(ae) &&
+        !pointerOutsideWin &&
+        isPointerInsideSide(right)
+      );
+      if (left.isOpen && !isSideLocked(left)) scheduleClose(left, getBlurCloseDelayMs(), true);
+      if (right.isOpen && !inRightWv && !isSideLocked(right)) scheduleClose(right, getBlurCloseDelayMs(), true);
+    }, { passive: true });
     addListener(win, "resize", () => {
       syncTimingVars();
     });

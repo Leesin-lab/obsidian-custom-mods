@@ -56,7 +56,7 @@
   "popoutSidebars": {
     "enabled": true,
     "leftWidth": 300,
-    "rightWidth": 380,
+    "rightWidth": 442,
     "leftPinned": false,
     "rightPinned": false,
     "leftActiveType": "vertical-tabs",
