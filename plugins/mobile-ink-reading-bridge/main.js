@@ -1598,6 +1598,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.tableRefreshTimer = null;
     this.selectionTimer = null;
     this.workspaceObserver = null;
+    this.workspaceObservers = new Map();
+    this.globalListenerCleanups = new Map();
+    this.multiDocWindowEventsBound = false;
     this.wrappedRefreshRef = null;
     this.origRefreshFn = null;
     this.hoveredAnnotationId = null;
@@ -2155,19 +2158,29 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.workspaceObserver.disconnect();
       this.workspaceObserver = null;
     }
+    this.cleanupAllWorkspaceObservers();
+    this.cleanupAllGlobalListeners();
     this.removeMobileInkSystemUiOptimizer();
     this.cleanupAnnotationModalEnhancer();
     this.removeHoverEditorPopoverGuard();
     this.restoreMobileInkHook();
-    this.unwrapAllHighlights(document);
-    document.querySelectorAll('.mirb-ggt-sep, .mirb-ggt-btn').forEach((el) => el.remove());
-    document.querySelectorAll('.ggt-format-bar[data-mirb-enhanced]').forEach((bar) => {
-      delete bar.dataset.mirbEnhanced;
-    });
+    for (const d of this.getAllOpenDocs()) {
+      this.unwrapAllHighlights(d);
+      try {
+        d.querySelectorAll('.mirb-ggt-sep, .mirb-ggt-btn').forEach((el) => el.remove());
+        d.querySelectorAll('.ggt-format-bar[data-mirb-enhanced]').forEach((bar) => {
+          delete bar.dataset.mirbEnhanced;
+        });
+      } catch (_) {}
+    }
     this.cleanupLiveAnnotationFusion();
     if (this.toolbarEl) {
       this.toolbarEl.remove();
       this.toolbarEl = null;
+    }
+    if (this.nativeSelPillEl) {
+      this.nativeSelPillEl.remove();
+      this.nativeSelPillEl = null;
     }
   }
 
@@ -2506,76 +2519,188 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }, delay);
   }
 
-  installWorkspaceObserver() {
-    const root = document.body;
-    if (!root) return;
-    this.workspaceObserver = new MutationObserver((mutations) => {
-      if (this.isMutatingDom) return;
-      let shouldRefreshTables = false;
-      let shouldSyncPdf = false;
-      for (const m of mutations) {
-        for (const node of m.addedNodes) {
-          if (!(node instanceof HTMLElement)) continue;
-          if (
-            node.classList.contains('mobile-ink-root') ||
-            node.classList.contains('mobile-ink-pdf-page-background') ||
-            node.classList.contains('mobile-ink-toolbar-dock') ||
-            node.classList.contains('mobile-ink-capture-menu') ||
-            node.classList.contains('mobile-ink-pdf-text-menu') ||
-            node.classList.contains('pdf-viewer-container') ||
-            node.classList.contains('pdf-toolbar') ||
-            node.matches?.('.workspace-leaf-content[data-type="pdf"]') ||
-            node.querySelector?.('.mobile-ink-root, .mobile-ink-pdf-page-background, .mobile-ink-toolbar-dock, .mobile-ink-capture-menu, .mobile-ink-pdf-text-menu, .pdf-viewer-container, .pdf-toolbar')
-          ) {
-            shouldSyncPdf = true;
-          }
-          if (node.classList.contains('ggt-format-bar')) {
-            this.enhanceGogogaFormatBar(node);
-            continue;
-          }
-          const nestedBar = node.querySelector?.('.ggt-format-bar');
-          if (nestedBar) {
-            this.enhanceGogogaFormatBar(nestedBar);
-          }
-          if (node.classList.contains('mobile-ink-md-source-selection-toolbar')) {
-            this.enhanceLiveAnnotationToolbar(node);
-            continue;
-          }
-          const nestedLiveBar = node.querySelector?.('.mobile-ink-md-source-selection-toolbar');
-          if (nestedLiveBar) {
-            this.enhanceLiveAnnotationToolbar(nestedLiveBar);
-          }
-          if (node.closest('.mirb-selection-toolbar, .mobile-ink-md-source-selection-toolbar, .mobile-ink-md-source-table-tooltip')) continue;
-          if (node.dataset?.mirbHighlight === '1') continue;
-          if (
-            node.classList.contains('ggt-lp') ||
-            node.classList.contains('ggt-reading') ||
-            node.classList.contains('ggt-content') ||
-            node.classList.contains('markdown-preview-section') ||
-            node.querySelector?.('.ggt-lp, .ggt-reading, .ggt-content')
-          ) {
-            shouldRefreshTables = true;
-          }
+  getAllOpenDocs() {
+    const docs = [document];
+    try {
+      const floating = this.app?.workspace?.floatingSplit?.children || [];
+      for (const fw of floating) {
+        const d = fw?.doc || fw?.win?.document;
+        if (d && !docs.includes(d)) docs.push(d);
+      }
+      this.app?.workspace?.iterateAllLeaves?.((leaf) => {
+        const d = leaf?.containerEl?.ownerDocument;
+        if (d && !docs.includes(d)) docs.push(d);
+      });
+    } catch (_) {}
+    return docs;
+  }
+
+  getActiveDoc() {
+    return (typeof activeDocument !== 'undefined' && activeDocument) ? activeDocument : document;
+  }
+
+  getActiveWin() {
+    const d = this.getActiveDoc();
+    return (d && d.defaultView) || (typeof activeWindow !== 'undefined' && activeWindow) || window;
+  }
+
+  resolveMarkdownViewForDoc(doc) {
+    const targetDoc = doc || this.getActiveDoc();
+    const active = this.app?.workspace?.getActiveViewOfType?.(obsidian.MarkdownView) || null;
+    if (active && (!active.containerEl?.ownerDocument || active.containerEl.ownerDocument === targetDoc)) {
+      return active;
+    }
+    try {
+      for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
+        const v = leaf?.view;
+        if (v instanceof obsidian.MarkdownView && v.containerEl?.ownerDocument === targetDoc) {
+          if (v.containerEl.offsetParent !== null) return v;
         }
       }
-      if (shouldRefreshTables) {
-        this.scheduleTableRefresh(120);
-      }
-      if (shouldSyncPdf) {
-        this.scheduleSyncPdfViews(90);
-      }
-    });
-    this.workspaceObserver.observe(root, { childList: true, subtree: true });
+    } catch (_) {}
+    return active;
+  }
+
+  installWorkspaceObserver() {
+    if (!this.workspaceObservers) this.workspaceObservers = new Map();
+    const attach = (doc) => {
+      if (!doc || !doc.body || this.workspaceObservers.has(doc)) return;
+      const win = doc.defaultView || window;
+      const MO = win.MutationObserver || MutationObserver;
+      if (!MO) return;
+      const obs = new MO((mutations) => {
+        if (this.isMutatingDom) return;
+        let shouldRefreshTables = false;
+        let shouldSyncPdf = false;
+        for (const m of mutations) {
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (
+              node.classList.contains('mobile-ink-root') ||
+              node.classList.contains('mobile-ink-pdf-page-background') ||
+              node.classList.contains('mobile-ink-toolbar-dock') ||
+              node.classList.contains('mobile-ink-capture-menu') ||
+              node.classList.contains('mobile-ink-pdf-text-menu') ||
+              node.classList.contains('pdf-viewer-container') ||
+              node.classList.contains('pdf-toolbar') ||
+              node.matches?.('.workspace-leaf-content[data-type="pdf"]') ||
+              node.querySelector?.('.mobile-ink-root, .mobile-ink-pdf-page-background, .mobile-ink-toolbar-dock, .mobile-ink-capture-menu, .mobile-ink-pdf-text-menu, .pdf-viewer-container, .pdf-toolbar')
+            ) {
+              shouldSyncPdf = true;
+            }
+            if (node.classList.contains('ggt-format-bar')) {
+              this.enhanceGogogaFormatBar(node);
+              continue;
+            }
+            const nestedBar = node.querySelector?.('.ggt-format-bar');
+            if (nestedBar) {
+              this.enhanceGogogaFormatBar(nestedBar);
+            }
+            if (node.classList.contains('mobile-ink-md-source-selection-toolbar')) {
+              this.enhanceLiveAnnotationToolbar(node);
+              continue;
+            }
+            const nestedLiveBar = node.querySelector?.('.mobile-ink-md-source-selection-toolbar');
+            if (nestedLiveBar) {
+              this.enhanceLiveAnnotationToolbar(nestedLiveBar);
+            }
+            if (node.closest?.('.mirb-selection-toolbar, .mobile-ink-md-source-selection-toolbar, .mobile-ink-md-source-table-tooltip')) continue;
+            if (node.dataset?.mirbHighlight === '1') continue;
+            if (
+              node.classList.contains('ggt-lp') ||
+              node.classList.contains('ggt-reading') ||
+              node.classList.contains('ggt-content') ||
+              node.classList.contains('markdown-preview-section') ||
+              node.querySelector?.('.ggt-lp, .ggt-reading, .ggt-content')
+            ) {
+              shouldRefreshTables = true;
+            }
+          }
+        }
+        if (shouldRefreshTables) {
+          this.scheduleTableRefresh(120);
+        }
+        if (shouldSyncPdf) {
+          this.scheduleSyncPdfViews(90);
+        }
+      });
+      obs.observe(doc.body, { childList: true, subtree: true });
+      this.workspaceObservers.set(doc, obs);
+      if (doc === document) this.workspaceObserver = obs;
+    };
+
+    for (const d of this.getAllOpenDocs()) attach(d);
+    if (!this.multiDocWindowEventsBound) {
+      this.multiDocWindowEventsBound = true;
+      this.registerEvent(
+        this.app.workspace.on('window-open', (_win, domWin) => {
+          const doc = domWin?.document;
+          if (!doc) return;
+          attach(doc);
+          this.attachGlobalListenersForDoc(doc);
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on('window-close', (_win, domWin) => {
+          const doc = domWin?.document;
+          if (!doc) return;
+          const obs = this.workspaceObservers?.get(doc);
+          if (obs) {
+            try { obs.disconnect(); } catch (_) {}
+            this.workspaceObservers.delete(doc);
+          }
+          const cleanFn = this.globalListenerCleanups?.get(doc);
+          if (cleanFn) {
+            try { cleanFn(); } catch (_) {}
+            this.globalListenerCleanups.delete(doc);
+          }
+          if (this.toolbarEl && this.toolbarEl.ownerDocument === doc) {
+            this.toolbarEl.remove();
+            this.toolbarEl = null;
+          }
+          if (this.fusedPopoverEl && this.fusedPopoverEl.ownerDocument === doc) {
+            this.fusedPopoverEl.remove();
+            this.fusedPopoverEl = null;
+          }
+          if (this.fusedGemPopoverEl && this.fusedGemPopoverEl.ownerDocument === doc) {
+            this.fusedGemPopoverEl.remove();
+            this.fusedGemPopoverEl = null;
+          }
+          if (this.nativeSelPillEl && this.nativeSelPillEl.ownerDocument === doc) {
+            this.nativeSelPillEl.remove();
+            this.nativeSelPillEl = null;
+          }
+        })
+      );
+    }
+  }
+
+  cleanupAllWorkspaceObservers() {
+    if (!this.workspaceObservers) return;
+    for (const obs of this.workspaceObservers.values()) {
+      try { obs.disconnect(); } catch (_) {}
+    }
+    this.workspaceObservers.clear();
+  }
+
+  cleanupAllGlobalListeners() {
+    if (!this.globalListenerCleanups) return;
+    for (const fn of this.globalListenerCleanups.values()) {
+      try { fn(); } catch (_) {}
+    }
+    this.globalListenerCleanups.clear();
   }
 
   findMarkdownViewForElement(el) {
-    if (el instanceof Node) {
+    if (el && typeof el.nodeType === 'number') {
       for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
         const view = leaf.view;
         if (view instanceof obsidian.MarkdownView && view.containerEl?.contains(el)) {
           return view;
         }
       }
+      const ownerDoc = el.ownerDocument;
+      if (ownerDoc) return this.resolveMarkdownViewForDoc(ownerDoc);
     }
     return this.app.workspace.getActiveViewOfType(obsidian.MarkdownView) || null;
   }
@@ -2817,7 +2942,8 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       if (!annotations || annotations.length === 0) return;
 
       const textNodes = [];
-      const walker = document.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT, {
+      const ownerDoc = containerEl.ownerDocument || document;
+      const walker = ownerDoc.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
           if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
           const parent = node.parentElement;
@@ -2938,7 +3064,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
             curNode.splitText(e);
           }
           const targetNode = s > 0 ? curNode.splitText(s) : curNode;
-          const span = this.createHighlightSpan(seg.ann, mi);
+          const span = this.createHighlightSpan(seg.ann, mi, ownerDoc);
           targetNode.parentNode.insertBefore(span, targetNode);
           span.appendChild(targetNode);
         }
@@ -2948,8 +3074,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
   }
 
-  createHighlightSpan(ann, mi) {
-    const span = document.createElement('span');
+  createHighlightSpan(ann, mi, targetDoc = document) {
+    const ownerDoc = targetDoc || document;
+    const span = ownerDoc.createElement('span');
     const cls = typeof mi.getMdSourceAnnotationClassName === 'function'
       ? mi.getMdSourceAnnotationClassName(ann, 'mirb-highlight')
       : [
@@ -2977,13 +3104,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     return span;
   }
 
-  createToolbar() {
-    const bar = document.createElement('div');
+  createToolbar(targetDoc = document) {
+    const ownerDoc = targetDoc || document;
+    const bar = ownerDoc.createElement('div');
     bar.className = 'mirb-selection-toolbar';
 
     const preventSteal = (ev) => {
       ev.stopPropagation();
-      if (ev.target instanceof HTMLInputElement && ev.target.type === 'color') return;
+      if (ev.target && ev.target.tagName === 'INPUT' && ev.target.type === 'color') return;
       ev.preventDefault();
     };
     bar.addEventListener('pointerdown', preventSteal);
@@ -3052,7 +3180,51 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.colorInput = colorInput;
     this.syncToolbarColorState();
 
-    document.body.appendChild(bar);
+    // Fused font color button (A ▾) so Popout Window toolbars also support inline font coloring
+    const fcDiv = bar.createDiv({ cls: 'mobile-ink-md-source-selection-divider mirb-fused-item' });
+    fcDiv.dataset.mirbFcDivider = '1';
+    const fcWrap = bar.createDiv({ cls: 'mirb-fused-fc-wrap mirb-fused-item' });
+    fcWrap.addEventListener('pointerdown', preventSteal);
+    fcWrap.addEventListener('mousedown', preventSteal);
+    fcWrap.addEventListener('mouseenter', () => {
+      if (this.fusedHideTimer !== null) {
+        window.clearTimeout(this.fusedHideTimer);
+        this.fusedHideTimer = null;
+      }
+      this.openFusedFontColorPopover(fcWrap);
+    });
+    fcWrap.addEventListener('mouseleave', () => {
+      this.scheduleCloseFusedPopover(180);
+    });
+    const fcBtn = fcWrap.createEl('button', {
+      cls: 'mobile-ink-md-source-selection-button mirb-fused-fc-btn',
+      attr: { type: 'button', 'aria-label': '改变字体颜色', title: '改变字体颜色（点击直接应用当前色）' },
+    });
+    const fcLetter = fcBtn.createSpan({ cls: 'mirb-fc-letter', text: 'A' });
+    fcLetter.setAttribute('aria-hidden', 'true');
+    const fcBar = fcBtn.createSpan({ cls: 'mirb-fc-bar' });
+    fcBar.style.background = this.getEditingToolbarFontColor();
+    fcBtn.addEventListener('pointerdown', preventSteal);
+    fcBtn.addEventListener('mousedown', preventSteal);
+    fcBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.applyEditingToolbarFontColor(this.getEditingToolbarFontColor(), this.pendingSelection?.view || null);
+    });
+    const fcCaret = fcWrap.createEl('button', {
+      cls: 'mirb-fused-fc-caret',
+      attr: { type: 'button', 'aria-label': '选择字体颜色', title: '展开字体色板' },
+      text: '▾',
+    });
+    fcCaret.addEventListener('pointerdown', preventSteal);
+    fcCaret.addEventListener('mousedown', preventSteal);
+    fcCaret.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.toggleFusedFontColorPopover(fcWrap);
+    });
+
+    ownerDoc.body.appendChild(bar);
     this.toolbarEl = bar;
   }
 
@@ -3071,9 +3243,11 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     if (this.colorInput && /^#[0-9a-f]{6}$/i.test(this.activeColor)) {
       this.colorInput.value = this.activeColor;
     }
-    document.querySelectorAll('.ggt-format-bar .mirb-ggt-color-dot').forEach((dot) => {
-      dot.style.setProperty('--mirb-accent-color', this.activeColor);
-    });
+    for (const d of this.getAllOpenDocs()) {
+      d.querySelectorAll('.ggt-format-bar .mirb-ggt-color-dot').forEach((dot) => {
+        dot.style.setProperty('--mirb-accent-color', this.activeColor);
+      });
+    }
   }
 
   enhanceGogogaFormatBar(bar) {
@@ -3180,16 +3354,18 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   syncFusedFontColorBars(color = this.getEditingToolbarFontColor()) {
-    document.querySelectorAll('.mirb-fc-bar').forEach((el) => {
-      el.style.background = color;
-    });
-    document.querySelectorAll('#change-font-color-icon').forEach((el) => {
-      el.setAttribute('fill', color);
-      el.style.fill = color;
-    });
+    for (const d of this.getAllOpenDocs()) {
+      d.querySelectorAll('.mirb-fc-bar').forEach((el) => {
+        el.style.background = color;
+      });
+      d.querySelectorAll('#change-font-color-icon').forEach((el) => {
+        el.setAttribute('fill', color);
+        el.style.fill = color;
+      });
+    }
   }
 
-  applyEditingToolbarFontColor(color) {
+  applyEditingToolbarFontColor(color, preferredView = null) {
     const targetColor = (typeof color === 'string' && color.trim()) ? color.trim() : this.getEditingToolbarFontColor();
     const et = this.getEditingToolbarPlugin();
     if (et?.settings) {
@@ -3198,12 +3374,18 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.syncFusedFontColorBars(targetColor);
     this.closeFusedFontColorPopover();
 
-    const executed = this.app?.commands?.executeCommandById?.('editing-toolbar:change-font-color');
-    if (!executed) {
-      const view = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
-      const editor = view?.editor;
-      const sel = editor?.getSelection?.();
-      if (editor && sel) {
+    const view = preferredView || this.pendingSelection?.view || this.resolveMarkdownViewForDoc(this.getActiveDoc());
+    const editor = view?.editor;
+    if (view && view.containerEl?.ownerDocument && view.containerEl.ownerDocument !== document && editor && editor.getSelection?.()) {
+      const sel = editor.getSelection();
+      const replaced = sel.split('\n').map((line) => (
+        line.trim() ? `<font color="${targetColor}">${line}</font>` : line
+      )).join('\n');
+      editor.replaceSelection(replaced);
+    } else {
+      const executed = this.app?.commands?.executeCommandById?.('editing-toolbar:change-font-color');
+      if (!executed && editor && editor.getSelection?.()) {
+        const sel = editor.getSelection();
         const replaced = sel.split('\n').map((line) => (
           line.trim() ? `<font color="${targetColor}">${line}</font>` : line
         )).join('\n');
@@ -3215,9 +3397,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
   }
 
-  clearEditingToolbarFontColor() {
+  clearEditingToolbarFontColor(preferredView = null) {
     this.closeFusedFontColorPopover();
-    const view = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+    const view = preferredView || this.pendingSelection?.view || this.resolveMarkdownViewForDoc(this.getActiveDoc());
     const editor = view?.editor;
     if (!editor) return;
     const sel = editor.getSelection();
@@ -3272,11 +3454,12 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   clampLiveToolbarToViewport(bar) {
-    if (!(bar instanceof HTMLElement) || !bar.isConnected) return;
+    if (!bar || bar.nodeType !== 1 || !bar.isConnected) return;
     if (bar.style.display === 'none' || bar.offsetParent === null) return;
+    const win = bar.ownerDocument?.defaultView || window;
     const rect = bar.getBoundingClientRect();
     if (!rect || rect.width === 0) return;
-    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxLeft = Math.max(8, win.innerWidth - rect.width - 8);
     if (rect.left > maxLeft) {
       bar.style.left = `${Math.round(maxLeft)}px`;
     } else if (rect.left < 8) {
@@ -3285,9 +3468,11 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   syncAllLiveAnnotationToolbars() {
-    document.querySelectorAll('.mobile-ink-md-source-selection-toolbar').forEach((bar) => {
-      this.enhanceLiveAnnotationToolbar(bar);
-    });
+    for (const d of this.getAllOpenDocs()) {
+      d.querySelectorAll('.mobile-ink-md-source-selection-toolbar').forEach((bar) => {
+        this.enhanceLiveAnnotationToolbar(bar);
+      });
+    }
   }
 
   captureAskGeminiSelection(askPlugin, pendingSel = null) {
@@ -3590,15 +3775,20 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
   }
 
-  ensureFusedPopoverEl() {
-    if (this.fusedPopoverEl && this.fusedPopoverEl.isConnected) {
+  ensureFusedPopoverEl(targetDoc = document) {
+    const ownerDoc = targetDoc || document;
+    if (this.fusedPopoverEl && this.fusedPopoverEl.isConnected && this.fusedPopoverEl.ownerDocument === ownerDoc) {
       return this.fusedPopoverEl;
     }
-    const pop = document.createElement('div');
+    if (this.fusedPopoverEl) {
+      try { this.fusedPopoverEl.remove(); } catch (_) {}
+      this.fusedPopoverEl = null;
+    }
+    const pop = ownerDoc.createElement('div');
     pop.className = 'mirb-fc-popover';
     const preventSteal = (ev) => {
       ev.stopPropagation();
-      if (ev.target instanceof HTMLInputElement && ev.target.type === 'color') return;
+      if (ev.target && ev.target.tagName === 'INPUT' && ev.target.type === 'color') return;
       ev.preventDefault();
     };
     pop.addEventListener('pointerdown', preventSteal);
@@ -3612,19 +3802,21 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     pop.addEventListener('mouseleave', () => {
       this.scheduleCloseFusedPopover(180);
     });
-    document.body.appendChild(pop);
+    ownerDoc.body.appendChild(pop);
     this.fusedPopoverEl = pop;
     return pop;
   }
 
   openFusedFontColorPopover(anchorEl) {
-    if (!(anchorEl instanceof HTMLElement) || !anchorEl.isConnected) return;
+    if (!anchorEl || anchorEl.nodeType !== 1 || !anchorEl.isConnected) return;
+    const ownerDoc = anchorEl.ownerDocument || document;
+    const ownerWin = ownerDoc.defaultView || window;
     this.closeFusedGeminiPopover();
     if (this.fusedHideTimer !== null) {
       window.clearTimeout(this.fusedHideTimer);
       this.fusedHideTimer = null;
     }
-    const pop = this.ensureFusedPopoverEl();
+    const pop = this.ensureFusedPopoverEl(ownerDoc);
     this.fusedPopoverAnchor = anchorEl;
     pop.empty();
 
@@ -3644,7 +3836,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        this.applyEditingToolbarFontColor(color);
+        this.applyEditingToolbarFontColor(color, this.pendingSelection?.view || this.resolveMarkdownViewForDoc(ownerDoc));
       });
     }
 
@@ -3660,7 +3852,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     });
     picker.value = /^#[0-9a-f]{6}$/i.test(activeLower) ? activeLower : '#c95d63';
     picker.addEventListener('change', () => {
-      this.applyEditingToolbarFontColor(picker.value);
+      this.applyEditingToolbarFontColor(picker.value, this.pendingSelection?.view || this.resolveMarkdownViewForDoc(ownerDoc));
     });
 
     const clearBtn = tools.createEl('button', {
@@ -3673,7 +3865,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     clearBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      this.clearEditingToolbarFontColor();
+      this.clearEditingToolbarFontColor(this.pendingSelection?.view || this.resolveMarkdownViewForDoc(ownerDoc));
     });
 
     pop.addClass('is-visible');
@@ -3685,10 +3877,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const ph = pRect.height || 80;
 
     let left = aRect.left + aRect.width / 2 - pw / 2;
-    left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
+    left = Math.max(8, Math.min(ownerWin.innerWidth - pw - 8, left));
 
     let top = aRect.bottom + 8;
-    if (top + ph > window.innerHeight - 8) {
+    if (top + ph > ownerWin.innerHeight - 8) {
       top = Math.max(8, aRect.top - ph - 8);
     }
 
@@ -3724,11 +3916,16 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.fusedPopoverAnchor = null;
   }
 
-  ensureFusedGemPopoverEl() {
-    if (this.fusedGemPopoverEl && this.fusedGemPopoverEl.isConnected) {
+  ensureFusedGemPopoverEl(targetDoc = document) {
+    const ownerDoc = targetDoc || document;
+    if (this.fusedGemPopoverEl && this.fusedGemPopoverEl.isConnected && this.fusedGemPopoverEl.ownerDocument === ownerDoc) {
       return this.fusedGemPopoverEl;
     }
-    const pop = document.createElement('div');
+    if (this.fusedGemPopoverEl) {
+      try { this.fusedGemPopoverEl.remove(); } catch (_) {}
+      this.fusedGemPopoverEl = null;
+    }
+    const pop = ownerDoc.createElement('div');
     pop.className = 'mirb-gem-popover';
     const preventSteal = (ev) => {
       ev.preventDefault();
@@ -3745,7 +3942,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     pop.addEventListener('mouseleave', () => {
       this.scheduleCloseFusedGeminiPopover(320);
     });
-    document.body.appendChild(pop);
+    ownerDoc.body.appendChild(pop);
     this.fusedGemPopoverEl = pop;
     return pop;
   }
@@ -3754,14 +3951,15 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     // 测量自然尺寸，避免沿用上次限制高度
     pop.style.maxHeight = '';
     pop.style.overflowY = '';
+    const ownerWin = anchorEl?.ownerDocument?.defaultView || window;
     const aRect = anchorEl.getBoundingClientRect();
-    const toolbarEl = anchorEl.closest?.('.mobile-ink-md-source-selection-toolbar, .ggt-format-bar');
+    const toolbarEl = anchorEl.closest?.('.mobile-ink-md-source-selection-toolbar, .mirb-selection-toolbar, .ggt-format-bar');
     const refRect = toolbarEl ? toolbarEl.getBoundingClientRect() : aRect;
     const pRect = pop.getBoundingClientRect();
-    const pw = Math.min(pRect.width || fallbackW, Math.max(180, window.innerWidth - 24));
+    const vw = ownerWin.innerWidth;
+    const vh = ownerWin.innerHeight;
+    const pw = Math.min(pRect.width || fallbackW, Math.max(180, vw - 24));
     const ph = pRect.height || fallbackH;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
     const MARGIN = 12;
     const GAP = 20;
 
@@ -3912,7 +4110,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   async openFusedGeminiPopover(anchorEl, pendingSel = null) {
-    if (!(anchorEl instanceof HTMLElement) || !anchorEl.isConnected) return;
+    if (!anchorEl || anchorEl.nodeType !== 1 || !anchorEl.isConnected) return;
     const askPlugin = this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID];
     if (!askPlugin) return;
     this.closeFusedFontColorPopover();
@@ -3921,7 +4119,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.fusedGemHideTimer = null;
     }
 
-    const pop = this.ensureFusedGemPopoverEl();
+    const pop = this.ensureFusedGemPopoverEl(anchorEl.ownerDocument || document);
     this.fusedGemPopoverAnchor = anchorEl;
     const omniTabs = typeof askPlugin.getOmniChatTabsList === 'function' ? askPlugin.getOmniChatTabsList() : [];
     this.renderFusedGeminiPopoverContent(pop, askPlugin, omniTabs, pendingSel);
@@ -3988,16 +4186,35 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   }
 
   installGlobalListeners() {
+    for (const d of this.getAllOpenDocs()) {
+      this.attachGlobalListenersForDoc(d);
+    }
+  }
+
+  attachGlobalListenersForDoc(doc) {
+    if (!doc) return;
+    if (!this.globalListenerCleanups) this.globalListenerCleanups = new Map();
+    if (this.globalListenerCleanups.has(doc)) return;
+    const win = doc.defaultView || window;
+    const cleanups = [];
+    const on = (type, fn, opts) => {
+      doc.addEventListener(type, fn, opts);
+      cleanups.push(() => {
+        try { doc.removeEventListener(type, fn, opts); } catch (_) {}
+      });
+    };
+
     const scheduleSelectionEval = (ev) => {
-      if (ev?.target instanceof Node && (this.toolbarEl?.contains(ev.target) || ev.target.closest?.('.ggt-format-bar'))) return;
-      this.scheduleSelectionCheck(ev?.target ?? null, 35);
+      const t = ev?.target;
+      if (t && typeof t.nodeType === 'number' && (this.toolbarEl?.contains(t) || t.closest?.('.ggt-format-bar, .mirb-fc-popover, .mirb-gem-popover'))) return;
+      this.scheduleSelectionCheck(t ?? null, 35);
     };
 
     for (const type of ['mouseup', 'pointerup', 'touchend']) {
-      this.registerDomEvent(document, type, scheduleSelectionEval, { capture: true });
+      on(type, scheduleSelectionEval, { capture: true });
     }
 
-    this.registerDomEvent(document, 'keyup', (ev) => {
+    on('keyup', (ev) => {
       if (ev.key === 'Escape') {
         this.hideToolbar();
         this.dismissLiveToolbar(true);
@@ -4013,43 +4230,45 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     }, { capture: true });
 
-    this.registerDomEvent(document, 'selectionchange', () => {
+    on('selectionchange', () => {
       if (this.liveToolbarGuardForced && !this.hasActiveLiveEditorSelection()) {
         this.dismissLiveToolbar(true);
       }
-      this.scheduleSelectionCheck(null, 140);
+      this.scheduleSelectionCheck(doc.activeElement || doc.body, 140);
     });
 
-    this.registerDomEvent(document, 'pointerdown', (ev) => {
-      if (ev.target instanceof Element && !ev.target.closest('.mirb-fused-fc-wrap, .mirb-fc-popover')) {
+    on('pointerdown', (ev) => {
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (t && !t.closest('.mirb-fused-fc-wrap, .mirb-fc-popover')) {
         this.closeFusedFontColorPopover();
       }
-      if (ev.target instanceof Element && !ev.target.closest('.mirb-fused-gem-wrap, .mirb-gem-popover')) {
+      if (t && !t.closest('.mirb-fused-gem-wrap, .mirb-gem-popover')) {
         this.closeFusedGeminiPopover();
       }
-      if (ev.target instanceof Element && !ev.target.closest('.mobile-ink-md-source-selection-toolbar, .mirb-fc-popover, .mirb-gem-popover')) {
+      if (t && !t.closest('.mobile-ink-md-source-selection-toolbar, .mirb-fc-popover, .mirb-gem-popover')) {
         this.dismissLiveToolbar(true);
       }
-      if (ev.target instanceof Element && (this.toolbarEl?.contains(ev.target) || ev.target.closest('.mirb-ggt-btn, .ggt-format-bar, .mirb-fc-popover, .mirb-gem-popover'))) {
+      if (t && (this.toolbarEl?.contains(t) || t.closest('.mirb-ggt-btn, .ggt-format-bar, .mirb-fc-popover, .mirb-gem-popover'))) {
         return;
       }
       this.hideToolbar();
     }, { capture: true });
 
-    this.registerDomEvent(document, 'scroll', (ev) => {
+    on('scroll', (ev) => {
+      const t = ev.target;
       if (this.toolbarEl?.classList.contains('is-visible')) {
         const viewEl = this.pendingSelection?.view?.containerEl;
-        if (ev.target === document || (ev.target instanceof Node && viewEl?.contains(ev.target))) {
-          if (this.hasExceededScrollThreshold(this.mirbScrollOrigins, ev.target, 30)) {
+        if (t === doc || (t && typeof t.nodeType === 'number' && viewEl?.contains(t))) {
+          if (this.hasExceededScrollThreshold(this.mirbScrollOrigins, t, 30)) {
             this.hideToolbar();
           }
         }
       }
       if (this.observedLiveToolbar && this.observedLiveToolbar.style.display !== 'none') {
-        const activeView = this.app.workspace.getActiveViewOfType(obsidian.MarkdownView);
+        const activeView = this.resolveMarkdownViewForDoc(doc);
         const activeEl = activeView?.containerEl;
-        if (ev.target === document || (ev.target instanceof Node && activeEl?.contains(ev.target))) {
-          if (this.hasExceededScrollThreshold(this.liveScrollOrigins, ev.target, 30)) {
+        if (t === doc || (t && typeof t.nodeType === 'number' && activeEl?.contains(t))) {
+          if (this.hasExceededScrollThreshold(this.liveScrollOrigins, t, 30)) {
             this.dismissLiveToolbar(true);
           }
         }
@@ -4057,18 +4276,20 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }, { capture: true, passive: true });
 
     // Refresh table highlights right after leaving gogoga-table cell edit mode
-    this.registerDomEvent(document, 'focusout', (ev) => {
-      if (ev.target instanceof Element && ev.target.closest('.ggt-cell, .ggt-lp')) {
+    on('focusout', (ev) => {
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (t && t.closest('.ggt-cell, .ggt-lp')) {
         this.scheduleTableRefresh(90);
       }
     }, { capture: true });
 
     // Capture-phase click on rendered highlights to open Mobile Ink modal (bypasses gogoga-table stopPropagation)
-    this.registerDomEvent(document, 'click', (ev) => {
-      if (!(ev.target instanceof Element)) return;
-      const span = ev.target.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
+    on('click', (ev) => {
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (!t) return;
+      const span = t.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
       if (!span) return;
-      const sel = window.getSelection();
+      const sel = win.getSelection ? win.getSelection() : doc.getSelection?.();
       if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
 
       const annId = span.dataset.mobileInkMdSourceAnnotationId;
@@ -4083,9 +4304,10 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }, { capture: true });
 
     // Hover tooltip delegation
-    this.registerDomEvent(document, 'pointerover', (ev) => {
-      if (!(ev.target instanceof Element)) return;
-      const span = ev.target.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
+    on('pointerover', (ev) => {
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (!t) return;
+      const span = t.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
       if (!span) return;
       const annId = span.dataset.mobileInkMdSourceAnnotationId;
       if (!annId || this.hoveredAnnotationId === annId) return;
@@ -4097,12 +4319,13 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       mi.showMdSourceTableAnnotationTooltip(ann, span);
     }, { capture: true });
 
-    this.registerDomEvent(document, 'pointerout', (ev) => {
-      if (!(ev.target instanceof Element)) return;
-      const span = ev.target.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
+    on('pointerout', (ev) => {
+      const t = ev.target && ev.target.nodeType === 1 ? ev.target : null;
+      if (!t) return;
+      const span = t.closest('.mirb-highlight[data-mobile-ink-md-source-annotation-id]');
       if (!span) return;
       const related = ev.relatedTarget;
-      if (related instanceof Element && (span.contains(related) || related.closest('.mobile-ink-md-source-table-tooltip'))) {
+      if (related && related.nodeType === 1 && (span.contains(related) || related.closest('.mobile-ink-md-source-table-tooltip'))) {
         return;
       }
       this.hoveredAnnotationId = null;
@@ -4111,6 +4334,12 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         mi.hideMdSourceTableAnnotationTooltip();
       }
     }, { capture: true });
+
+    this.globalListenerCleanups.set(doc, () => {
+      for (const fn of cleanups) {
+        try { fn(); } catch (_) {}
+      }
+    });
   }
 
   scheduleSelectionCheck(eventTarget, delay = 40) {
@@ -4147,8 +4376,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     this.pendingSelection = captured;
 
     // Way A: when editing inside gogoga-table and its .ggt-format-bar is visible, embed into it instead of showing a second toolbar
+    const targetDoc = captured.ownerDoc || captured.view?.containerEl?.ownerDocument || this.getActiveDoc();
     if (captured.isInsideGogogaLp && (captured.mode === 'ggt-textarea' || captured.mode === 'ggt-cm')) {
-      const ggtBar = document.querySelector('.ggt-format-bar');
+      const ggtBar = targetDoc.querySelector('.ggt-format-bar');
       if (ggtBar && ggtBar.offsetParent !== null) {
         this.enhanceGogogaFormatBar(ggtBar);
         if (this.toolbarEl) {
@@ -4158,13 +4388,17 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     }
 
-    this.showToolbarAtRect(captured.rect, !!captured.isInsideGogogaLp);
+    this.showToolbarAtRect(captured.rect, !!captured.isInsideGogogaLp, targetDoc);
   }
 
   captureCurrentSelection(eventTarget) {
+    const targetDoc = (eventTarget && eventTarget.ownerDocument) ? eventTarget.ownerDocument : this.getActiveDoc();
+    const targetWin = targetDoc.defaultView || window;
+    const isPopout = targetDoc !== document;
+
     // 1. Textarea inside gogoga-table editing cell
-    const activeEl = document.activeElement;
-    if (activeEl instanceof HTMLTextAreaElement && activeEl.classList.contains('ggt-input')) {
+    const activeEl = targetDoc.activeElement;
+    if (activeEl && activeEl.tagName === 'TEXTAREA' && activeEl.classList.contains('ggt-input')) {
       const taView = this.findMarkdownViewForElement(activeEl);
       if (taView && taView.file) {
         const start = activeEl.selectionStart;
@@ -4179,6 +4413,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
               if (rect) {
                 return {
                   mode: 'ggt-textarea',
+                  ownerDoc: targetDoc,
                   view: taView,
                   file: taView.file,
                   cellEl,
@@ -4198,14 +4433,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       }
     }
 
-    const sel = window.getSelection();
+    const sel = targetWin.getSelection ? targetWin.getSelection() : targetDoc.getSelection?.();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
     const range = sel.getRangeAt(0);
     const rawSelText = sel.toString();
     if (!rawSelText.trim()) return null;
 
-    const anchorEl = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)
-      || (eventTarget instanceof Element ? eventTarget : null);
+    const anchorEl = (range.startContainer && range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer?.parentElement)
+      || (eventTarget && eventTarget.nodeType === 1 ? eventTarget : null);
     if (!anchorEl) return null;
     if (anchorEl.closest('.mirb-selection-toolbar, .mobile-ink-md-source-selection-toolbar, .ggt-format-bar, .modal-container, .mobile-ink-root')) {
       return null;
@@ -4226,6 +4461,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         const ctx = getTextContextAroundRange(cmEl, range, 50);
         return {
           mode: 'ggt-cm',
+          ownerDoc: targetDoc,
           view: targetView,
           file: targetView.file,
           cellEl,
@@ -4257,6 +4493,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
           const ctx = getTextContextAroundRange(contentEl, useRange, 50);
           return {
             mode: 'ggt-cell',
+            ownerDoc: targetDoc,
             view: targetView,
             file: targetView.file,
             cellEl,
@@ -4303,6 +4540,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
         const ctx = getTextContextAroundRange(calloutContent, range, 50);
         return {
           mode: 'reading',
+          ownerDoc: targetDoc,
           view: targetView,
           file: targetView.file,
           lineStart,
@@ -4314,6 +4552,31 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
           isInsideGogogaLp: false,
           isInsideCallout: true,
         };
+      }
+    }
+
+    // 2.8 Live Preview CodeMirror selection inside Popout Windows (mobile-ink-annotation-pro renders its bar only on main document)
+    if (isPopout && anchorEl.closest('.cm-editor')) {
+      const modeLp = typeof targetView.getMode === 'function' ? targetView.getMode() : '';
+      if (modeLp === 'source' && targetView.editor && typeof targetView.editor.getCursor === 'function') {
+        const from = targetView.editor.getCursor('from');
+        const to = targetView.editor.getCursor('to');
+        const edSel = typeof targetView.editor.getSelection === 'function' ? targetView.editor.getSelection() : rawSelText;
+        if (from && to && edSel && edSel.trim() && (from.line !== to.line || from.ch !== to.ch)) {
+          return {
+            mode: 'lp-editor',
+            ownerDoc: targetDoc,
+            view: targetView,
+            file: targetView.file,
+            lineStart: from.line,
+            startChar: from.ch,
+            lineEnd: to.line,
+            endChar: to.ch,
+            selectedText: edSel,
+            rect,
+            isInsideGogogaLp: false,
+          };
+        }
       }
     }
 
@@ -4343,6 +4606,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const ctx = getTextContextAroundRange(contextRoot, range, 50);
     return {
       mode: 'reading',
+      ownerDoc: targetDoc,
       view: targetView,
       file: targetView.file,
       lineStart,
@@ -4365,7 +4629,8 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
   getTextareaSelectionRect(ta, start, end) {
     const doc = ta.ownerDocument;
-    const cs = window.getComputedStyle(ta);
+    const win = doc.defaultView || window;
+    const cs = win.getComputedStyle(ta);
     const div = doc.createElement('div');
     const copyProps = [
       'boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
@@ -4409,31 +4674,45 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     return out;
   }
 
-  showToolbarAtRect(rect, isInsideGogogaLp) {
-    if (!this.toolbarEl) {
-      this.createToolbar();
+  showToolbarAtRect(rect, isInsideGogogaLp, targetDoc = document) {
+    const ownerDoc = targetDoc || document;
+    const ownerWin = ownerDoc.defaultView || window;
+    if (ownerDoc !== document) {
+      // Hide stray main-window Mobile Ink toolbar spawned for a Popout Window selection
+      document.querySelectorAll('.mobile-ink-md-source-selection-toolbar').forEach((el) => {
+        if (el.style.display !== 'none') el.style.display = 'none';
+      });
+    }
+    if (!this.toolbarEl || this.toolbarEl.ownerDocument !== ownerDoc) {
+      if (this.toolbarEl) {
+        try { this.toolbarEl.remove(); } catch (_) {}
+        this.toolbarEl = null;
+      }
+      this.createToolbar(ownerDoc);
     }
     if (!this.toolbarEl) return;
     if (!this.toolbarEl.isConnected) {
-      document.body.appendChild(this.toolbarEl);
+      ownerDoc.body.appendChild(this.toolbarEl);
     }
     this.attachFusedGeminiControl(this.toolbarEl, true);
     this.syncToolbarColorState();
+    this.syncFusedFontColorBars();
     this.toolbarEl.addClass('is-visible');
     this.toolbarEl.style.visibility = 'hidden';
 
     const barRect = this.toolbarEl.getBoundingClientRect();
-    const bw = barRect.width || 280;
+    const bw = barRect.width || 320;
     const bh = barRect.height || 44;
 
     const centerX = (rect.left + rect.right) / 2;
-    const left = Math.max(8, Math.min(window.innerWidth - bw - 8, centerX - bw / 2));
+    const left = Math.max(8, Math.min(ownerWin.innerWidth - bw - 8, centerX - bw / 2));
 
+    const minTop = ownerDoc !== document ? 42 : 12;
     let top = rect.top - bh - 10;
-    let placeBelow = top < 12;
+    let placeBelow = top < minTop;
 
     if (!placeBelow && isInsideGogogaLp) {
-      const ggtBar = document.querySelector('.ggt-format-bar');
+      const ggtBar = ownerDoc.querySelector('.ggt-format-bar');
       if (ggtBar) {
         const gb = ggtBar.getBoundingClientRect();
         if (gb.width > 0 && gb.height > 0 && top < gb.bottom + 4 && top + bh > gb.top - 4) {
@@ -4443,7 +4722,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     }
 
     if (placeBelow) {
-      top = Math.min(window.innerHeight - bh - 8, rect.bottom + 10);
+      top = Math.min(ownerWin.innerHeight - bh - 8, rect.bottom + 10);
     }
 
     this.toolbarEl.style.left = `${Math.round(left)}px`;
@@ -4494,7 +4773,20 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const fileText = await this.getViewMarkdownText(captured.view, file);
 
     let mapped = null;
-    if (captured.mode === 'ggt-textarea' || captured.mode === 'ggt-cm' || captured.mode === 'ggt-cell') {
+    if (captured.mode === 'lp-editor') {
+      const lineStarts = computeLineStarts(fileText);
+      const startOff = (lineStarts[captured.lineStart] ?? 0) + (captured.startChar ?? 0);
+      const endOff = (lineStarts[captured.lineEnd] ?? 0) + (captured.endChar ?? 0);
+      mapped = {
+        startLine: captured.lineStart,
+        startChar: captured.startChar,
+        endLine: captured.lineEnd,
+        endChar: captured.endChar,
+        selectedText: captured.selectedText,
+        contextBefore: fileText.slice(Math.max(0, startOff - 140), startOff),
+        contextAfter: fileText.slice(Math.max(0, endOff), Math.min(fileText.length, endOff + 140)),
+      };
+    } else if (captured.mode === 'ggt-textarea' || captured.mode === 'ggt-cm' || captured.mode === 'ggt-cell') {
       mapped = this.resolveGogogaSelection(captured, fileText);
     } else if (captured.mode === 'reading') {
       mapped = this.resolveReadingSelection(captured, fileText);
@@ -4519,7 +4811,8 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       note: note || '',
     });
 
-    const winSel = window.getSelection();
+    const targetWin = (captured.ownerDoc && captured.ownerDoc.defaultView) || window;
+    const winSel = targetWin.getSelection ? targetWin.getSelection() : null;
     if (winSel && !winSel.isCollapsed) {
       winSel.removeAllRanges();
     }
@@ -5499,9 +5792,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     stage?.querySelectorAll('.mirb-pdf-ask-fab').forEach((el) => el.remove());
   }
 
-  ensureNativePdfSelectionPill() {
-    if (this.nativeSelPillEl && this.nativeSelPillEl.isConnected) return this.nativeSelPillEl;
-    const pill = document.createElement('div');
+  ensureNativePdfSelectionPill(targetDoc = document) {
+    const ownerDoc = targetDoc || document;
+    if (this.nativeSelPillEl && this.nativeSelPillEl.isConnected && this.nativeSelPillEl.ownerDocument === ownerDoc) return this.nativeSelPillEl;
+    if (this.nativeSelPillEl) {
+      try { this.nativeSelPillEl.remove(); } catch (_) {}
+      this.nativeSelPillEl = null;
+    }
+    const pill = ownerDoc.createElement('div');
     pill.className = 'mirb-native-sel-ask-pill';
     const prevent = (ev) => {
       ev.stopPropagation();
@@ -5579,7 +5877,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
 
     pill.appendChild(askBtn);
     pill.appendChild(caretBtn);
-    document.body.appendChild(pill);
+    ownerDoc.body.appendChild(pill);
     this.nativeSelPillEl = pill;
     return pill;
   }
@@ -5587,7 +5885,9 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
   showNativePdfSelectionPill(rootEl) {
     if (!this.app?.plugins?.plugins?.[ASK_GEMINI_PLUGIN_ID]) return;
     if (this.activePdfAsk) return;
-    const sel = window.getSelection();
+    const ownerDoc = rootEl?.ownerDocument || document;
+    const ownerWin = ownerDoc.defaultView || window;
+    const sel = ownerWin.getSelection ? ownerWin.getSelection() : ownerDoc.getSelection?.();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       this.hideNativePdfSelectionPill();
       return;
@@ -5597,7 +5897,7 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
       this.hideNativePdfSelectionPill();
       return;
     }
-    const anchorEl = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+    const anchorEl = sel.anchorNode && sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
     if (!anchorEl || !rootEl.contains(anchorEl) || !anchorEl.closest('.textLayer')) {
       this.hideNativePdfSelectionPill();
       return;
@@ -5615,14 +5915,14 @@ class MobileInkReadingBridgePlugin extends obsidian.Plugin {
     const wrapped = `来自《${basename}》${pageNum ? ' 第 ' + pageNum + ' 页' : ''}：\n${text}`;
     this.nativeSelContext = { text, wrapped, pageNum, basename };
 
-    const pill = this.ensureNativePdfSelectionPill();
+    const pill = this.ensureNativePdfSelectionPill(ownerDoc);
     pill.classList.add('is-visible');
     pill.style.visibility = 'hidden';
     const pw = pill.offsetWidth || 136;
     const ph = pill.offsetHeight || 32;
-    let left = Math.min(window.innerWidth - pw - 10, Math.max(10, rect.right - pw));
+    let left = Math.min(ownerWin.innerWidth - pw - 10, Math.max(10, rect.right - pw));
     let top = rect.top - ph - 8;
-    if (top < 46) top = Math.min(window.innerHeight - ph - 10, rect.bottom + 8);
+    if (top < 46) top = Math.min(ownerWin.innerHeight - ph - 10, rect.bottom + 8);
     pill.style.left = `${Math.round(left)}px`;
     pill.style.top = `${Math.round(top)}px`;
     pill.style.visibility = 'visible';

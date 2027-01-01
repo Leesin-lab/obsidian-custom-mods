@@ -2232,6 +2232,7 @@ if (typeof window !== "undefined" && typeof require === "function") {
       this.imageNotesByPath = new Map();
       this.imageNotesByBasename = new Map();
       this._linkObserver = null;
+      this._linkObservers = new Map();
       this._linkScanRaf = 0;
       this._pendingLinkRoots = new Set();
       this._imgIdxDebounce = null;
@@ -2405,6 +2406,12 @@ if (typeof window !== "undefined" && typeof require === "function") {
       if (this._linkObserver) {
         this._linkObserver.disconnect();
         this._linkObserver = null;
+      }
+      if (this._linkObservers) {
+        for (const obs of this._linkObservers.values()) {
+          try { obs.disconnect(); } catch (_) {}
+        }
+        this._linkObservers.clear();
       }
       if (this._gutterObserver) {
         this._gutterObserver.disconnect();
@@ -2647,45 +2654,97 @@ if (typeof window !== "undefined" && typeof require === "function") {
       }
     }
 
+    getAllOpenDocs() {
+      const docs = [document];
+      try {
+        const floating = this.app?.workspace?.floatingSplit?.children || [];
+        for (const fw of floating) {
+          const d = fw?.doc || fw?.win?.document;
+          if (d && !docs.includes(d)) docs.push(d);
+        }
+        this.app?.workspace?.iterateAllLeaves?.((leaf) => {
+          const d = leaf?.containerEl?.ownerDocument;
+          if (d && !docs.includes(d)) docs.push(d);
+        });
+      } catch (_) {}
+      return docs;
+    }
+
     rescanAllDocumentLinks() {
-      this.scanLinksInRoot(document.body);
+      for (const d of this.getAllOpenDocs()) {
+        if (d.body) this.scanLinksInRoot(d.body);
+      }
     }
 
     clearAllLinkImageMarks() {
-      document.querySelectorAll("a.fsc-has-img").forEach((el) => {
-        el.classList.remove("fsc-has-img");
-        el.removeAttribute("data-fsc-img-count");
-        el.removeAttribute("data-fsc-img-multi");
-      });
+      for (const d of this.getAllOpenDocs()) {
+        d.querySelectorAll("a.fsc-has-img").forEach((el) => {
+          el.classList.remove("fsc-has-img");
+          el.removeAttribute("data-fsc-img-count");
+          el.removeAttribute("data-fsc-img-multi");
+        });
+      }
     }
 
     startLinkObserver() {
-      if (this._linkObserver || typeof MutationObserver === "undefined") return;
-      this._linkObserver = new MutationObserver((mutations) => {
-        if (!this.settings.markFakelinkWithImages) return;
-        for (const m of mutations) {
-          for (const node of m.addedNodes) {
-            if (node.nodeType !== 1) continue;
-            if (
-              node.matches?.("a.virtual-link-a, a.internal-link") ||
-              node.querySelector?.("a.virtual-link-a, a.internal-link")
-            ) {
-              this._pendingLinkRoots.add(node);
+      if (!this._linkObservers) this._linkObservers = new Map();
+      const attachDoc = (doc) => {
+        if (!doc || !doc.body || this._linkObservers.has(doc)) return;
+        const win = doc.defaultView || window;
+        const MO = win.MutationObserver || (typeof MutationObserver !== "undefined" ? MutationObserver : null);
+        if (!MO) return;
+        const obs = new MO((mutations) => {
+          if (!this.settings.markFakelinkWithImages) return;
+          for (const m of mutations) {
+            for (const node of m.addedNodes) {
+              if (!node || node.nodeType !== 1) continue;
+              if (
+                node.matches?.("a.virtual-link-a, a.internal-link") ||
+                node.querySelector?.("a.virtual-link-a, a.internal-link")
+              ) {
+                this._pendingLinkRoots.add(node);
+              }
             }
           }
-        }
-        if (this._pendingLinkRoots.size > 0 && !this._linkScanRaf) {
-          this._linkScanRaf = window.requestAnimationFrame(() => {
-            this._linkScanRaf = 0;
-            const roots = Array.from(this._pendingLinkRoots);
-            this._pendingLinkRoots.clear();
-            for (const r of roots) {
-              if (r.isConnected) this.scanLinksInRoot(r);
+          if (this._pendingLinkRoots.size > 0 && !this._linkScanRaf) {
+            this._linkScanRaf = window.requestAnimationFrame(() => {
+              this._linkScanRaf = 0;
+              const roots = Array.from(this._pendingLinkRoots);
+              this._pendingLinkRoots.clear();
+              for (const r of roots) {
+                if (r.isConnected) this.scanLinksInRoot(r);
+              }
+            });
+          }
+        });
+        obs.observe(doc.body, { childList: true, subtree: true });
+        this._linkObservers.set(doc, obs);
+        if (doc === document) this._linkObserver = obs;
+      };
+      for (const d of this.getAllOpenDocs()) attachDoc(d);
+      if (!this._linkWindowEventsBound) {
+        this._linkWindowEventsBound = true;
+        this.registerEvent(
+          this.app.workspace.on("window-open", (_win, domWin) => {
+            const doc = domWin?.document;
+            if (!doc) return;
+            attachDoc(doc);
+            window.setTimeout(() => {
+              if (doc.body && this.settings.markFakelinkWithImages) this.scanLinksInRoot(doc.body);
+            }, 250);
+          })
+        );
+        this.registerEvent(
+          this.app.workspace.on("window-close", (_win, domWin) => {
+            const doc = domWin?.document;
+            const obs = doc && this._linkObservers?.get(doc);
+            if (obs) {
+              try { obs.disconnect(); } catch (_) {}
+              this._linkObservers.delete(doc);
             }
-          });
-        }
-      });
-      this._linkObserver.observe(document.body, { childList: true, subtree: true });
+          })
+        );
+      }
     }
 
     observeGutterForView(markdownView) {

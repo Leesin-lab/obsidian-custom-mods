@@ -768,10 +768,16 @@ class AskGeminiPlugin extends Plugin {
   }
 
   getSelectedTextAndCursorLine() {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const curDoc = (typeof activeDocument !== "undefined" && activeDocument) ? activeDocument : document;
+    const curWin = (curDoc && curDoc.defaultView) || (typeof activeWindow !== "undefined" && activeWindow) || window;
+    let view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (view && view.containerEl?.ownerDocument && view.containerEl.ownerDocument !== curDoc) {
+      const match = this.app.workspace.getLeavesOfType("markdown").find((l) => l.view?.containerEl?.ownerDocument === curDoc && l.view.containerEl.offsetParent !== null);
+      if (match?.view) view = match.view;
+    }
 
     // 1. Active <textarea> / text <input> (covers gogoga-table .ggt-input editing cells)
-    const activeEl = document.activeElement;
+    const activeEl = curDoc.activeElement;
     if (activeEl && (activeEl.tagName === "TEXTAREA" || (activeEl.tagName === "INPUT" && /^(text|search|url|email)$/i.test(activeEl.type || "text")))) {
       const start = activeEl.selectionStart;
       const end = activeEl.selectionEnd;
@@ -816,13 +822,13 @@ class AskGeminiPlugin extends Plugin {
     }
 
     // 3. Browser DOM selection (Reading View, gogoga-table rendered .ggt-content / .ggt-input-cm, etc.)
-    const sel = window.getSelection ? window.getSelection() : null;
+    const sel = curWin.getSelection ? curWin.getSelection() : null;
     const domSel = sel ? sel.toString() : "";
     if (domSel && domSel.trim()) {
       const trimmed = domSel.trim();
       const anchorNode = sel?.anchorNode || null;
       const anchorEl = anchorNode ? (anchorNode.nodeType === 3 ? anchorNode.parentElement : anchorNode) : null;
-      const ggtCell = anchorEl instanceof Element ? anchorEl.closest(".ggt-cell") : null;
+      const ggtCell = anchorEl && anchorEl.nodeType === 1 ? anchorEl.closest(".ggt-cell") : null;
       if (ggtCell) {
         const r = Number(ggtCell.dataset?.r ?? 0);
         const c = Number(ggtCell.dataset?.c ?? 0);
@@ -849,7 +855,7 @@ class AskGeminiPlugin extends Plugin {
     }
 
     // 4. Fallback: gogoga-table selected cell(s) (.ggt-cell.is-selected / .is-in-range) inside active view
-    const root = view?.containerEl || document;
+    const root = view?.containerEl || curDoc;
     const selCells = Array.from(root.querySelectorAll(".ggt-cell.is-selected, .ggt-cell.is-in-range"));
     if (selCells.length > 0) {
       const cellItems = [];
