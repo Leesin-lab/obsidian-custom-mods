@@ -2061,6 +2061,10 @@ class WorkspaceChromePlugin extends Plugin {
     if (!ctrl) return;
     this._popoutSidebarMap.delete(win);
     try { ctrl.destroy(); } catch (_) {}
+    try {
+      const ag = this.app?.plugins?.plugins?.["ask-gemini"];
+      if (ag && typeof ag.syncOmniSuggestDocks === "function") ag.syncOmniSuggestDocks();
+    } catch (_) {}
   }
 
   toggleActivePopoutSidebar(side) {
@@ -2081,6 +2085,40 @@ class WorkspaceChromePlugin extends Plugin {
       if (entry && entry.leaf) return entry.leaf;
     }
     return null;
+  }
+
+  getAllPopoutSidebarLeaves(viewType = null) {
+    const out = [];
+    if (!this._popoutSidebarMap) return out;
+    for (const [win, ctrl] of this._popoutSidebarMap.entries()) {
+      if (!win || win.closed) continue;
+      for (const st of [ctrl.left, ctrl.right]) {
+        if (!st || !st.panes) continue;
+        if (viewType) {
+          const entry = st.panes.get(viewType);
+          if (entry && entry.leaf) out.push(entry.leaf);
+        } else {
+          for (const entry of st.panes.values()) {
+            if (entry && entry.leaf) out.push(entry.leaf);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  openRightSidebarForWindow(win, viewType = null) {
+    const ctrl = this._popoutSidebarMap?.get(win);
+    if (!ctrl) return null;
+    if (viewType) {
+      ctrl.right.activeType = viewType;
+    }
+    ctrl.openSide(ctrl.right);
+    if (viewType) {
+      void ctrl.activateTab(ctrl.right, viewType);
+    }
+    const entry = viewType ? ctrl.right.panes.get(viewType) : null;
+    return entry ? entry.leaf : null;
   }
 
   mountPopoutSidebarsForWindow(winObj, win) {
@@ -2244,6 +2282,18 @@ class WorkspaceChromePlugin extends Plugin {
         win.requestAnimationFrame(() => {
           try { entry.leaf.onResize?.(); } catch (_) {}
           try { entry.leaf.view?.onResize?.(); } catch (_) {}
+          if (type === "aibrowser-chat-view" || type === "aibrowser-chat-split-view") {
+            const syncAg = () => {
+              try {
+                const ag = plugin.app?.plugins?.plugins?.["ask-gemini"];
+                if (ag && typeof ag.syncOmniSuggestDocks === "function") ag.syncOmniSuggestDocks();
+              } catch (_) {}
+            };
+            syncAg();
+            win.setTimeout(syncAg, 120);
+            win.setTimeout(syncAg, 420);
+          }
+          try { plugin.app.workspace.trigger("layout-change"); } catch (_) {}
         });
       }
     };

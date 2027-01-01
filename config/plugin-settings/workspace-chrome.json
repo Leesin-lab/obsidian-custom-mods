@@ -60,7 +60,7 @@
     "leftPinned": false,
     "rightPinned": false,
     "leftActiveType": "vertical-tabs",
-    "rightActiveType": "xu-quiet-outline"
+    "rightActiveType": "aibrowser-chat-view"
   },
   "vtColors": {
     "enabled": true,

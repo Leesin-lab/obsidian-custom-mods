@@ -420,8 +420,18 @@ class AskGeminiPlugin extends Plugin {
       }
       this.omniSuggestCards.clear();
     }
-    document.querySelectorAll(".ag-omni-suggest-card, .ag-oc-header-toggle, .ag-oc-tabbar").forEach((el) => el.remove());
-    document.querySelectorAll(".ai-chat-view .vc-header.is-oc-open").forEach((el) => el.classList.remove("is-oc-open"));
+    if (this.omniSuggestDocCleanups) {
+      for (const fn of this.omniSuggestDocCleanups.values()) {
+        try { fn(); } catch (_) {}
+      }
+      this.omniSuggestDocCleanups.clear();
+    }
+    for (const d of this.getAllOpenDocs()) {
+      try {
+        d.querySelectorAll(".ag-omni-suggest-card, .ag-oc-header-toggle, .ag-oc-tabbar").forEach((el) => el.remove());
+        d.querySelectorAll(".ai-chat-view .vc-header.is-oc-open").forEach((el) => el.classList.remove("is-oc-open"));
+      } catch (_) {}
+    }
   }
 
   populateMenuWithTargets(sub, captured = null) {
@@ -1038,13 +1048,49 @@ class AskGeminiPlugin extends Plugin {
     })();`;
   }
 
+  getAllOpenDocs() {
+    const docs = [document];
+    try {
+      const floating = this.app?.workspace?.floatingSplit?.children || [];
+      for (const fw of floating) {
+        const d = fw?.doc || fw?.win?.document;
+        if (d && !docs.includes(d)) docs.push(d);
+      }
+      this.app?.workspace?.iterateAllLeaves?.((leaf) => {
+        const d = leaf?.containerEl?.ownerDocument;
+        if (d && !docs.includes(d)) docs.push(d);
+      });
+    } catch (_) {}
+    return docs;
+  }
+
+  getActiveDoc() {
+    return (typeof activeDocument !== "undefined" && activeDocument) ? activeDocument : document;
+  }
+
   getOmniChatLeaves() {
     const primary = this.app.workspace.getLeavesOfType("aibrowser-chat-view") || [];
     const split = this.app.workspace.getLeavesOfType("aibrowser-chat-split-view") || [];
-    return [...primary, ...split];
+    const out = [...primary, ...split];
+    const seen = new Set(out);
+    try {
+      const wc = this.app?.plugins?.plugins?.["workspace-chrome"];
+      if (wc && typeof wc.getAllPopoutSidebarLeaves === "function") {
+        for (const t of ["aibrowser-chat-view", "aibrowser-chat-split-view"]) {
+          for (const lf of wc.getAllPopoutSidebarLeaves(t)) {
+            if (lf && !seen.has(lf)) {
+              seen.add(lf);
+              out.push(lf);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
   }
 
   setupOmniChatSuggestDock() {
+    if (!this.omniSuggestDocCleanups) this.omniSuggestDocCleanups = new Map();
     const schedule = (delay = 140) => {
       if (this.omniSuggestTimer !== null) window.clearTimeout(this.omniSuggestTimer);
       this.omniSuggestTimer = window.setTimeout(() => {
@@ -1053,16 +1099,41 @@ class AskGeminiPlugin extends Plugin {
       }, delay);
     };
 
-    this.registerDomEvent(document, "selectionchange", () => schedule(140));
-    this.registerDomEvent(document, "mouseup", () => schedule(80), { capture: true });
-    this.registerDomEvent(document, "keyup", (ev) => {
-      if (ev.key === "Escape") {
-        if (this.lastOmniSelection) this.dismissedOmniKey = this.lastOmniSelection.key;
-        this.hideAllOmniSuggestCards();
-        return;
+    const bindDoc = (doc) => {
+      if (!doc || this.omniSuggestDocCleanups.has(doc)) return;
+      const onSel = () => schedule(140);
+      const onMouseUp = () => schedule(80);
+      const onKeyUp = (ev) => {
+        if (ev.key === "Escape") {
+          if (this.lastOmniSelection) this.dismissedOmniKey = this.lastOmniSelection.key;
+          this.hideAllOmniSuggestCards();
+          return;
+        }
+        schedule(120);
+      };
+      doc.addEventListener("selectionchange", onSel);
+      doc.addEventListener("mouseup", onMouseUp, true);
+      doc.addEventListener("keyup", onKeyUp, true);
+      this.omniSuggestDocCleanups.set(doc, () => {
+        try { doc.removeEventListener("selectionchange", onSel); } catch (_) {}
+        try { doc.removeEventListener("mouseup", onMouseUp, true); } catch (_) {}
+        try { doc.removeEventListener("keyup", onKeyUp, true); } catch (_) {}
+      });
+    };
+
+    for (const d of this.getAllOpenDocs()) bindDoc(d);
+    this.registerEvent(this.app.workspace.on("window-open", (_win, domWin) => {
+      if (domWin?.document) bindDoc(domWin.document);
+    }));
+    this.registerEvent(this.app.workspace.on("window-close", (_win, domWin) => {
+      const doc = domWin?.document;
+      const clean = doc && this.omniSuggestDocCleanups?.get(doc);
+      if (clean) {
+        try { clean(); } catch (_) {}
+        this.omniSuggestDocCleanups.delete(doc);
       }
-      schedule(120);
-    }, { capture: true });
+      this.syncOmniSuggestDocks();
+    }));
 
     this.registerEvent(this.app.workspace.on("layout-change", () => {
       this.syncOmniSuggestDocks();
@@ -1082,12 +1153,14 @@ class AskGeminiPlugin extends Plugin {
 
     for (const leaf of leaves) {
       const host = leaf?.view?.containerEl?.querySelector?.(".ai-chat-app") || leaf?.view?.contentEl;
-      if (!(host instanceof HTMLElement) || !host.isConnected) continue;
+      if (!host || host.nodeType !== 1 || !host.isConnected) continue;
+      const ownerDoc = host.ownerDocument || document;
+      const ownerWin = ownerDoc.defaultView || window;
       activeHosts.add(host);
       this.ensureOmniTabBar(leaf, host);
       if (this.omniSuggestCards.has(host)) continue;
 
-      const card = document.createElement("div");
+      const card = ownerDoc.createElement("div");
       card.className = "ag-omni-suggest-card";
       const stopSteal = (ev) => {
         ev.stopPropagation();
@@ -1096,14 +1169,14 @@ class AskGeminiPlugin extends Plugin {
       card.addEventListener("pointerdown", stopSteal);
       card.addEventListener("mousedown", stopSteal);
 
-      const header = document.createElement("div");
+      const header = ownerDoc.createElement("div");
       header.className = "ag-omni-suggest-header";
-      const iconWrap = document.createElement("span");
+      const iconWrap = ownerDoc.createElement("span");
       iconWrap.className = "ag-omni-suggest-icon";
       setIcon(iconWrap, "sparkles");
-      const metaEl = document.createElement("span");
+      const metaEl = ownerDoc.createElement("span");
       metaEl.className = "ag-omni-suggest-meta";
-      const closeBtn = document.createElement("button");
+      const closeBtn = ownerDoc.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "ag-omni-suggest-close";
       closeBtn.setAttribute("aria-label", "关闭建议");
@@ -1119,7 +1192,7 @@ class AskGeminiPlugin extends Plugin {
       header.appendChild(metaEl);
       header.appendChild(closeBtn);
 
-      const previewEl = document.createElement("div");
+      const previewEl = ownerDoc.createElement("div");
       previewEl.className = "ag-omni-suggest-preview";
       previewEl.title = "点击直接填入 Gemini 输入框";
       previewEl.addEventListener("click", (ev) => {
@@ -1128,10 +1201,10 @@ class AskGeminiPlugin extends Plugin {
         void this.triggerOmniAction(leaf, false, this.settings.defaultSuffix);
       });
 
-      const actions = document.createElement("div");
+      const actions = ownerDoc.createElement("div");
       actions.className = "ag-omni-suggest-actions";
       const addBtn = (label, isPrimary, autoSubmit, suffix) => {
-        const btn = document.createElement("button");
+        const btn = ownerDoc.createElement("button");
         btn.type = "button";
         btn.className = isPrimary ? "ag-omni-suggest-btn is-primary" : "ag-omni-suggest-btn";
         btn.textContent = label;
@@ -1155,7 +1228,7 @@ class AskGeminiPlugin extends Plugin {
 
       let headerToggle = host.querySelector(".ag-oc-header-toggle");
       if (!headerToggle) {
-        headerToggle = document.createElement("button");
+        headerToggle = ownerDoc.createElement("button");
         headerToggle.type = "button";
         headerToggle.className = "ag-oc-header-toggle";
         headerToggle.setAttribute("aria-label", "展开或收起 OmniChat 工具栏");
@@ -1176,8 +1249,9 @@ class AskGeminiPlugin extends Plugin {
       }
 
       let resizeObserver = null;
-      if (typeof ResizeObserver === "function") {
-        resizeObserver = new ResizeObserver(() => {
+      const RO = ownerWin.ResizeObserver || (typeof ResizeObserver === "function" ? ResizeObserver : null);
+      if (RO) {
+        resizeObserver = new RO(() => {
           void this.updateOmniSuggestPositions();
         });
         resizeObserver.observe(host);
@@ -1322,10 +1396,11 @@ class AskGeminiPlugin extends Plugin {
       this.omniTabControllers.delete(host);
     }
 
-    const barEl = document.createElement("div");
+    const ownerDoc = host.ownerDocument || document;
+    const barEl = ownerDoc.createElement("div");
     barEl.className = "ag-oc-tabbar";
 
-    const tabsScroll = document.createElement("div");
+    const tabsScroll = ownerDoc.createElement("div");
     tabsScroll.className = "ag-oc-tabs-scroll";
     tabsScroll.addEventListener("wheel", (ev) => {
       if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
@@ -1334,24 +1409,24 @@ class AskGeminiPlugin extends Plugin {
       }
     }, { passive: false });
 
-    const addBtn = document.createElement("button");
+    const addBtn = ownerDoc.createElement("button");
     addBtn.type = "button";
     addBtn.className = "ag-oc-tab-add";
     addBtn.title = "新建 Gemini 对话标签页";
     addBtn.setAttribute("aria-label", "新建标签页");
     addBtn.textContent = "+";
 
-    const actionsEl = document.createElement("div");
+    const actionsEl = ownerDoc.createElement("div");
     actionsEl.className = "ag-oc-tabbar-actions";
 
-    const ctxBtn = document.createElement("button");
+    const ctxBtn = ownerDoc.createElement("button");
     ctxBtn.type = "button";
     ctxBtn.className = "ag-oc-tab-action-btn ag-oc-fullmd-btn";
     ctxBtn.textContent = "+MD";
     ctxBtn.setAttribute("aria-label", "将整篇当前笔记加入上下文");
     ctxBtn.title = "点击将整篇当前笔记加入输入框（右键更多选项：保留 YAML / .md 附件 / 新建 ChatGPT）";
     ctxBtn.addEventListener("mouseenter", () => {
-      const f = this.getCurrentMarkdownFile();
+      const f = this.getCurrentMarkdownFile(ownerDoc);
       ctxBtn.title = f
         ? `点击将整篇《${f.basename}》加入输入框（右键更多选项：保留 YAML / .md 附件 / 新建 ChatGPT）`
         : "未检测到当前打开的 Markdown 笔记（请先点开一篇笔记）";
@@ -1427,7 +1502,7 @@ class AskGeminiPlugin extends Plugin {
       menu.showAtMouseEvent(ev);
     });
 
-    const typoBtn = document.createElement("button");
+    const typoBtn = ownerDoc.createElement("button");
     typoBtn.type = "button";
     typoBtn.className = "ag-oc-tab-action-btn";
     typoBtn.title = "字体与显示调节";
@@ -1443,11 +1518,11 @@ class AskGeminiPlugin extends Plugin {
       typoBtn.classList.toggle("is-active", !!(panel && panel.style.display !== "none"));
     });
 
-    const headerBtn = document.createElement("button");
+    const headerBtn = ownerDoc.createElement("button");
     headerBtn.type = "button";
     headerBtn.className = "ag-oc-tab-action-btn";
-    headerBtn.title = "展开 / 收起 OmniChat 服务栏";
-    headerBtn.setAttribute("aria-label", "展开或收起 OmniChat 服务栏");
+    headerBtn.title = "展开 / 收起 AI 切换与服务栏";
+    headerBtn.setAttribute("aria-label", "展开或收起 AI 切换与服务栏");
     headerBtn.textContent = "▾";
     headerBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
@@ -1575,7 +1650,8 @@ class AskGeminiPlugin extends Plugin {
   }
 
   createOmniTabWebview(ctrl, tab) {
-    const wv = document.createElement("webview");
+    const ownerDoc = (ctrl && ctrl.hostEl && ctrl.hostEl.ownerDocument) || document;
+    const wv = ownerDoc.createElement("webview");
     wv.className = "ai-chat-browser-webview";
     wv.setAttribute("partition", "persist:aibrowser-chat");
     wv.setAttribute("allowpopups", "");
@@ -1814,22 +1890,23 @@ class AskGeminiPlugin extends Plugin {
 
   renderOmniTabBar(ctrl) {
     if (!ctrl || !ctrl.tabsScroll) return;
+    const ownerDoc = ctrl.tabsScroll.ownerDocument || document;
     ctrl.tabsScroll.querySelectorAll(".ag-oc-tab").forEach((el) => el.remove());
     for (const tab of ctrl.tabs) {
-      const tabEl = document.createElement("div");
+      const tabEl = ownerDoc.createElement("div");
       tabEl.className = "ag-oc-tab";
       if (tab.id === ctrl.activeId) tabEl.classList.add("is-active");
       if (tab.streaming) tabEl.classList.add("is-streaming");
       tabEl.title = tab.title || "新对话";
 
-      const dotEl = document.createElement("span");
+      const dotEl = ownerDoc.createElement("span");
       dotEl.className = "ag-oc-tab-dot";
 
-      const titleEl = document.createElement("span");
+      const titleEl = ownerDoc.createElement("span");
       titleEl.className = "ag-oc-tab-title";
       titleEl.textContent = tab.title || "新对话";
 
-      const closeBtn = document.createElement("button");
+      const closeBtn = ownerDoc.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "ag-oc-tab-close";
       closeBtn.setAttribute("aria-label", "关闭标签页");
@@ -1921,8 +1998,17 @@ class AskGeminiPlugin extends Plugin {
     }
   }
 
-  getPrimaryOmniTabController() {
+  getPrimaryOmniTabController(preferredDoc = null) {
+    const targetDoc = preferredDoc || this.getActiveDoc();
     const leaves = this.getOmniChatLeaves();
+    if (targetDoc && targetDoc !== document) {
+      for (const leaf of leaves) {
+        const host = leaf?.view?.containerEl?.querySelector?.(".ai-chat-app") || leaf?.view?.contentEl;
+        if (host && host.ownerDocument === targetDoc && this.omniTabControllers.has(host)) {
+          return this.omniTabControllers.get(host);
+        }
+      }
+    }
     for (const leaf of leaves) {
       const host = leaf?.view?.containerEl?.querySelector?.(".ai-chat-app") || leaf?.view?.contentEl;
       if (host && this.omniTabControllers.has(host)) {
@@ -2026,10 +2112,20 @@ class AskGeminiPlugin extends Plugin {
         if (pop && pop.style.display !== "none" && !pop.classList.contains("is-minimized")) return true;
         continue;
       }
+      const popSb = host.closest(".wc-popout-sidebar");
+      if (popSb) {
+        if (!popSb.classList.contains("is-open")) continue;
+        const pane = host.closest(".wc-popout-sb-pane");
+        if (pane && !pane.classList.contains("is-active")) continue;
+        const rect = host.getBoundingClientRect();
+        if (rect.width > 10 && rect.height > 10) return true;
+        continue;
+      }
       const rightSplit = host.closest(".workspace-split.mod-right-split, .workspace-split.mod-secondary-split");
       if (rightSplit) {
         if (rightSplit.classList.contains("is-sidedock-collapsed")) continue;
-        const autoHidden = !document.body.classList.contains("is-mobile") && !document.body.classList.contains("disable-autohide-right-sidebar");
+        const ownerDoc = host.ownerDocument || document;
+        const autoHidden = !ownerDoc.body.classList.contains("is-mobile") && !ownerDoc.body.classList.contains("disable-autohide-right-sidebar");
         if (autoHidden && !rightSplit.classList.contains("is-autohide-open") && !rightSplit.matches(":hover") && !rightSplit.matches(":focus-within")) continue;
       }
       const rect = host.getBoundingClientRect();
@@ -2039,8 +2135,9 @@ class AskGeminiPlugin extends Plugin {
   }
 
   refreshOmniSuggest() {
-    const activeEl = document.activeElement;
-    const isInsideOmni = activeEl instanceof Element && !!activeEl.closest(".ai-chat-view, .ag-omni-suggest-card");
+    const curDoc = this.getActiveDoc();
+    const activeEl = curDoc.activeElement;
+    const isInsideOmni = !!(activeEl && activeEl.nodeType === 1 && activeEl.closest(".ai-chat-view, .ag-omni-suggest-card"));
     const isHoveringCard = this.omniSuggestCards
       ? Array.from(this.omniSuggestCards.values()).some((e) => e.card.matches(":hover"))
       : false;
@@ -2050,7 +2147,7 @@ class AskGeminiPlugin extends Plugin {
     const displayText = (selObj && selObj.formattedText ? String(selObj.formattedText) : text).trim();
 
     if (text.length >= 2) {
-      const file = this.app.workspace.getActiveFile();
+      const file = this.getCurrentMarkdownFile(curDoc) || this.app.workspace.getActiveFile();
       const fileName = file ? file.basename : "当前笔记";
       const breadcrumb = (file ? this.getHeadingBreadcrumb(file, selObj.line) : "") || selObj.domBreadcrumb || "";
       const locTag = this.formatLineRangeTag(selObj.line, selObj.endLine, !!selObj.isTable);
@@ -2087,6 +2184,11 @@ class AskGeminiPlugin extends Plugin {
       const fullTitle = (breadcrumb ? `${fileName} > ${breadcrumb}` : fileName) + (locTag ? `（${locTag}）` : "");
 
       for (const entry of this.omniSuggestCards.values()) {
+        const entryDoc = entry.card?.ownerDocument;
+        if (entryDoc && curDoc && entryDoc !== curDoc) {
+          entry.card.classList.remove("is-visible");
+          continue;
+        }
         entry.metaEl.textContent = metaText;
         entry.metaEl.title = fullTitle;
         entry.previewEl.textContent = `「${compactPreview}」`;
@@ -2097,7 +2199,7 @@ class AskGeminiPlugin extends Plugin {
     }
 
     if (isHoveringCard || isInsideOmni) return;
-    if (!(activeEl instanceof Element && activeEl.closest(".mirb-gem-popover, .mirb-fused-gem-wrap, .mobile-ink-md-source-selection-toolbar, .menu"))) {
+    if (!(activeEl && activeEl.nodeType === 1 && activeEl.closest(".mirb-gem-popover, .mirb-fused-gem-wrap, .mobile-ink-md-source-selection-toolbar, .mirb-selection-toolbar, .menu"))) {
       this.lastOmniSelection = null;
     }
     this.hideAllOmniSuggestCards();
@@ -2177,8 +2279,24 @@ class AskGeminiPlugin extends Plugin {
       return true;
     };
 
+    const isPopoutSidebarLeaf = (leaf) => {
+      if (!leaf || getHoverEl(leaf)) return false;
+      const el = leaf?.view?.containerEl || leaf?.containerEl;
+      return Boolean(el && el.closest?.(".wc-popout-sidebar"));
+    };
+
     const revealSidebarLeaf = (leaf) => {
       if (!leaf) return;
+      if (isPopoutSidebarLeaf(leaf)) {
+        const el = leaf?.view?.containerEl || leaf?.containerEl;
+        const popWin = el?.ownerDocument?.defaultView || null;
+        const wcPlugin = this.app?.plugins?.plugins?.["workspace-chrome"];
+        if (popWin && wcPlugin && typeof wcPlugin.openRightSidebarForWindow === "function") {
+          try { wcPlugin.openRightSidebarForWindow(popWin, "aibrowser-chat-view"); } catch (_) {}
+        }
+        try { omniPlugin?._ocSyncHeaderButtons?.(); } catch (_) {}
+        return;
+      }
       if (rightSplit?.collapsed && isSidebarLeaf(leaf)) {
         try { rightSplit.expand(); } catch (_) {}
       }
@@ -2214,6 +2332,32 @@ class AskGeminiPlugin extends Plugin {
     }
 
     const leaves = this.getOmniChatLeaves();
+
+    // P0.5: If currently inside a Popout Window with workspace-chrome sidebars, route to that window's OmniChat
+    const curDoc = this.getActiveDoc();
+    if (curDoc && curDoc !== document) {
+      const popWin = curDoc.defaultView || null;
+      const wcPlugin = this.app?.plugins?.plugins?.["workspace-chrome"];
+      if (popWin && wcPlugin && typeof wcPlugin.openRightSidebarForWindow === "function") {
+        let popLeaf = leaves.find((l) => isPopoutSidebarLeaf(l) && (l?.view?.containerEl || l?.containerEl)?.ownerDocument === curDoc) || null;
+        if (!popLeaf) {
+          popLeaf = wcPlugin.openRightSidebarForWindow(popWin, "aibrowser-chat-view");
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline && (!popLeaf || !getActiveWebviewForLeaf(popLeaf))) {
+            await new Promise((r) => setTimeout(r, 120));
+            popLeaf = this.getOmniChatLeaves().find((l) => isPopoutSidebarLeaf(l) && (l?.view?.containerEl || l?.containerEl)?.ownerDocument === curDoc) || popLeaf;
+          }
+        } else {
+          revealSidebarLeaf(popLeaf);
+        }
+        if (popLeaf) {
+          this.syncOmniSuggestDocks();
+          const wv = getActiveWebviewForLeaf(popLeaf);
+          if (wv) await this.waitForWebviewInputReady(wv, 10000);
+          return popLeaf;
+        }
+      }
+    }
 
     // P1: If user manually opened a Hover Editor OmniChat and it is visibly open, use it
     const visibleHoverLeaf = leaves.find((l) => isHoverVisible(l)) || null;
@@ -2585,7 +2729,22 @@ class AskGeminiPlugin extends Plugin {
     }
   }
 
-  getCurrentMarkdownFile() {
+  getCurrentMarkdownFile(preferredDoc = null) {
+    if (preferredDoc && preferredDoc !== document) {
+      const popMdLeaves = this.app.workspace.getLeavesOfType("markdown") || [];
+      for (const lf of popMdLeaves) {
+        const v = lf?.view;
+        if (v?.file && v.file.extension === "md" && v.containerEl?.ownerDocument === preferredDoc && v.containerEl.offsetParent !== null) {
+          return v.file;
+        }
+      }
+      for (const lf of popMdLeaves) {
+        const v = lf?.view;
+        if (v?.file && v.file.extension === "md" && v.containerEl?.ownerDocument === preferredDoc) {
+          return v.file;
+        }
+      }
+    }
     const active = this.app.workspace.getActiveFile();
     if (active && active.extension === "md") {
       this.lastActiveMdFile = active;
@@ -2687,13 +2846,14 @@ class AskGeminiPlugin extends Plugin {
     openNewChatGPT = false,
     autoSubmit = false
   } = {}) {
-    const file = this.getCurrentMarkdownFile();
+    const targetLeaf = leaf || this.getOmniChatLeaves()[0];
+    const targetDoc = targetLeaf?.view?.containerEl?.ownerDocument || this.getActiveDoc();
+    const file = this.getCurrentMarkdownFile(targetDoc);
     if (!file) {
       new Notice("未找到当前打开的 Markdown 笔记");
       return;
     }
 
-    const targetLeaf = leaf || this.getOmniChatLeaves()[0];
     const view = targetLeaf?.view;
     if (!view) {
       new Notice("请先打开 OmniChat 面板");
