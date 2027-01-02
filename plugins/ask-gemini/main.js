@@ -3263,7 +3263,7 @@ class AskGeminiPlugin extends Plugin {
           if (!el || el.nodeType !== 1) return false;
           const tag = el.tagName;
           if (tag === 'BUTTON') {
-            if (el.querySelector && el.querySelector('img[src^="http"]')) return false;
+            if (el.querySelector && el.querySelector('img[src^="http"], img[src^="blob:"], img[src^="data:image/"]')) return false;
             return true;
           }
           if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'MAT-ICON' || tag === 'SVG' || tag === 'SOURCE-FOOTNOTE' || tag === 'SOURCES-CAROUSEL' || tag === 'RESPONSE-FOOTER' || tag === 'MESSAGE-ACTIONS' || tag === 'CODE-BLOCK-DECORATION' || tag === 'TOOL-DRAWER' || tag === 'THINKING-ICON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
@@ -3586,6 +3586,46 @@ class AskGeminiPlugin extends Plugin {
           return "\n\n```oc-card\n" + JSON.stringify(cardData, null, 2) + "\n```\n\n";
         }
 
+        if (!window.__ocImgTokenBySrc) window.__ocImgTokenBySrc = Object.create(null);
+        if (!window.__ocImgMetaByToken) window.__ocImgMetaByToken = Object.create(null);
+
+        function hashShort(str) {
+          let h1 = 0x811c9dc5;
+          for (let i = 0; i < str.length; i++) {
+            h1 ^= str.charCodeAt(i);
+            h1 = Math.imul(h1, 0x01000193);
+          }
+          return (h1 >>> 0).toString(16).padStart(8, '0');
+        }
+
+        function emitOmniImg(imgEl) {
+          if (!imgEl || imgEl.nodeType !== 1) return '';
+          const src = String(imgEl.getAttribute('src') || imgEl.currentSrc || '').trim();
+          const alt = String(imgEl.getAttribute('alt') || '').replace(/^\s*,\s*/, '').trim();
+          if (!src) return alt;
+          if (/^https?:/i.test(src)) return '\n\n![' + alt + '](' + src + ')\n\n';
+          if (/^(?:blob:|data:image\/)/i.test(src)) {
+            let rectW = 0, rectH = 0;
+            try {
+              const r = imgEl.getBoundingClientRect();
+              rectW = r ? r.width : 0;
+              rectH = r ? r.height : 0;
+            } catch (_e) {}
+            const natW = imgEl.naturalWidth || 0;
+            const natH = imgEl.naturalHeight || 0;
+            const isLarge = natW >= 120 || rectW >= 120 || natH >= 80 || rectH >= 80;
+            if (!isLarge) return '';
+            let token = window.__ocImgTokenBySrc[src];
+            if (!token) {
+              token = 'img_' + hashShort(src + '|' + src.length);
+              window.__ocImgTokenBySrc[src] = token;
+            }
+            window.__ocImgMetaByToken[token] = { token: token, src: src, alt: alt || 'AI 生成图片' };
+            return '\n\n![' + (alt || 'AI 生成图片') + '](oc-img://' + token + ')\n\n';
+          }
+          return alt;
+        }
+
         function convert(node) {
           if (!node) return '';
           if (node.nodeType === 3) {
@@ -3627,9 +3667,7 @@ class AskGeminiPlugin extends Plugin {
             const imgs = node.querySelectorAll('img');
             let outImg = '';
             for (let im = 0; im < imgs.length; im++) {
-              const isrc = imgs[im].getAttribute('src') || '';
-              const ialt = imgs[im].getAttribute('alt') || '';
-              if (/^https?:/i.test(isrc)) outImg += '\n\n![' + ialt + '](' + isrc + ')\n\n';
+              outImg += emitOmniImg(imgs[im]);
             }
             return outImg;
           }
@@ -3685,10 +3723,7 @@ class AskGeminiPlugin extends Plugin {
             return '[' + atext + '](' + href + ')';
           }
           if (tag === 'IMG') {
-            const src = node.getAttribute('src') || '';
-            const alt = node.getAttribute('alt') || '';
-            if (/^https?:/i.test(src)) return '![' + alt + '](' + src + ')';
-            return alt;
+            return emitOmniImg(node);
           }
           if (tag === 'STRONG' || tag === 'B') {
             return children(node);
@@ -3723,7 +3758,16 @@ class AskGeminiPlugin extends Plugin {
 
         function quickNodeSig(n) {
           const t = n ? (n.textContent || '') : '';
-          return t.length + ':' + t.slice(0, 32) + ':' + t.slice(-32);
+          let imgSig = '';
+          if (n && n.querySelectorAll) {
+            const imgs = n.querySelectorAll('img[src]');
+            if (imgs.length) {
+              const f = String(imgs[0].getAttribute('src') || '');
+              const l = String(imgs[imgs.length - 1].getAttribute('src') || '');
+              imgSig = '|img:' + imgs.length + ':' + f.slice(-16) + ':' + l.slice(-16);
+            }
+          }
+          return t.length + ':' + t.slice(0, 32) + ':' + t.slice(-32) + imgSig;
         }
 
         function isChatGPTChromeNode(el) {
@@ -4113,22 +4157,192 @@ class AskGeminiPlugin extends Plugin {
             }
           };
         }
+        const imgRefs = [];
+        const seenTokens = Object.create(null);
+        const tokenRe = /oc-img:\/\/([A-Za-z0-9_-]+)/g;
+        for (let mi = 0; mi < messages.length; mi++) {
+          const txt = messages[mi].markdown || '';
+          let tm;
+          while ((tm = tokenRe.exec(txt)) !== null) {
+            const tk = tm[1];
+            if (!seenTokens[tk] && window.__ocImgMetaByToken && window.__ocImgMetaByToken[tk]) {
+              seenTokens[tk] = true;
+              imgRefs.push(window.__ocImgMetaByToken[tk]);
+            }
+          }
+        }
         window.__ocLastExtractedSig[chatId] = computeQuickPageSig(chatId, title);
+        const retData = {
+          service: service,
+          chatId: chatId,
+          title: title,
+          url: location.href,
+          messages: messages
+        };
+        if (imgRefs.length) retData.imgRefs = imgRefs;
         return {
           ok: true,
-          data: {
-            service: service,
-            chatId: chatId,
-            title: title,
-            url: location.href,
-            messages: messages
-          }
+          data: retData
         };
       } catch (err) {
         return { ok: false, skip: "error", error: String(err), debug: { href: location.href } };
       }
     }
     return `(${omniExtractConversationInPage.toString()})(${forceFull ? "true" : "false"});`;
+  }
+
+  async resolveOmniDataImages(wv, data, service) {
+    const imgRefs = Array.isArray(data?.imgRefs) ? data.imgRefs : [];
+    if (!imgRefs.length) return { allResolved: true, savedCount: 0 };
+    if (!this._omniSavedBlobSrcMap) this._omniSavedBlobSrcMap = new Map();
+    if (!this._omniBlobFailCounts) this._omniBlobFailCounts = new Map();
+
+    const vaultBase = this.app?.vault?.adapter?.basePath;
+    if (!vaultBase) {
+      delete data.imgRefs;
+      return { allResolved: false, savedCount: 0 };
+    }
+    const svcFolder = service === "chatgpt" ? "AI Notes/ChatGPT" : "AI Notes/Gemini";
+    const assetsRelDir = `${svcFolder}/assets`;
+    const assetsAbsDir = path.join(vaultBase, assetsRelDir);
+
+    const tokenToRel = new Map();
+    const toFetch = [];
+    for (const ref of imgRefs) {
+      if (!ref || !ref.token || !ref.src) continue;
+      const cachedRel = this._omniSavedBlobSrcMap.get(ref.src);
+      if (cachedRel && fs.existsSync(path.join(vaultBase, cachedRel))) {
+        tokenToRel.set(ref.token, cachedRel);
+      } else {
+        toFetch.push(ref);
+      }
+    }
+
+    const mimeToExt = (mime) => {
+      const m = String(mime || "").toLowerCase();
+      if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
+      if (m.includes("webp")) return "webp";
+      if (m.includes("gif")) return "gif";
+      return "png";
+    };
+
+    const writeDataUrl = (dataUrl) => {
+      const m = String(dataUrl || "").match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+      if (!m) return null;
+      const ext = mimeToExt(m[1]);
+      const buf = Buffer.from(m[2], "base64");
+      if (!buf.length) return null;
+      const hash16 = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 16);
+      const fname = `ai-${hash16}.${ext}`;
+      const absPath = path.join(assetsAbsDir, fname);
+      const relPath = `${assetsRelDir}/${fname}`;
+      fs.mkdirSync(assetsAbsDir, { recursive: true });
+      if (!fs.existsSync(absPath)) {
+        fs.writeFileSync(absPath, buf);
+      }
+      return relPath;
+    };
+
+    const blobSrcs = [];
+    for (const ref of toFetch) {
+      if (/^data:image\//i.test(ref.src)) {
+        try {
+          const relPath = writeDataUrl(ref.src);
+          if (relPath) {
+            this._omniSavedBlobSrcMap.set(ref.src, relPath);
+            tokenToRel.set(ref.token, relPath);
+          }
+        } catch (err) {
+          console.warn("[ask-gemini] save data:image failed:", err);
+        }
+      } else if (/^blob:/i.test(ref.src)) {
+        if ((this._omniBlobFailCounts.get(ref.src) || 0) < 2) {
+          blobSrcs.push(ref);
+        }
+      }
+    }
+
+    if (blobSrcs.length && wv && typeof wv.executeJavaScript === "function") {
+      const srcsJson = JSON.stringify(blobSrcs.map((r) => r.src));
+      const fetchJS = `(async function(){
+        const srcs = ${srcsJson};
+        const out = {};
+        const blobToDataUrl = (blob) => new Promise((res, rej) => {
+          const fr = new FileReader();
+          fr.onload = () => res(String(fr.result || ''));
+          fr.onerror = () => rej(fr.error || new Error('FileReader error'));
+          fr.readAsDataURL(blob);
+        });
+        for (const src of srcs) {
+          try {
+            const resp = await fetch(src);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              if (blob && blob.size > 0) {
+                out[src] = await blobToDataUrl(blob);
+                continue;
+              }
+            }
+          } catch (_e) {}
+          try {
+            const img = Array.from(document.querySelectorAll('img')).find((el) => (el.getAttribute('src') || el.currentSrc) === src);
+            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+              const c = document.createElement('canvas');
+              c.width = img.naturalWidth;
+              c.height = img.naturalHeight;
+              const ctx = c.getContext('2d');
+              ctx.drawImage(img, 0, 0);
+              out[src] = c.toDataURL('image/png');
+            }
+          } catch (_e2) {}
+        }
+        return out;
+      })()`;
+      let fetched = {};
+      try {
+        fetched = (await wv.executeJavaScript(fetchJS)) || {};
+      } catch (err) {
+        console.warn("[ask-gemini] fetch blob images failed:", err);
+      }
+      for (const ref of blobSrcs) {
+        const durl = fetched[ref.src];
+        if (durl) {
+          try {
+            const relPath = writeDataUrl(durl);
+            if (relPath) {
+              this._omniSavedBlobSrcMap.set(ref.src, relPath);
+              this._omniBlobFailCounts.delete(ref.src);
+              tokenToRel.set(ref.token, relPath);
+              continue;
+            }
+          } catch (err) {
+            console.warn("[ask-gemini] write fetched blob image failed:", err);
+          }
+        }
+        this._omniBlobFailCounts.set(ref.src, (this._omniBlobFailCounts.get(ref.src) || 0) + 1);
+      }
+    }
+
+    let allResolved = true;
+    const savedCount = tokenToRel.size;
+    for (const ref of imgRefs) {
+      if (!tokenToRel.has(ref.token)) {
+        const fails = this._omniBlobFailCounts.get(ref.src) || 0;
+        if (fails < 2) allResolved = false;
+      }
+    }
+
+    if (Array.isArray(data.messages)) {
+      for (const m of data.messages) {
+        if (!m || typeof m.markdown !== "string" || !m.markdown.includes("oc-img://")) continue;
+        m.markdown = m.markdown.replace(/!\[([^\]]*)\]\(oc-img:\/\/([A-Za-z0-9_-]+)\)/g, (_, alt, tk) => {
+          const rel = tokenToRel.get(tk);
+          return rel ? `![[${rel}]]` : (alt ? alt : "");
+        }).replace(/\n{3,}/g, "\n\n");
+      }
+    }
+    delete data.imgRefs;
+    return { allResolved, savedCount };
   }
 
   postToGeminiMdSaver(endpointUrl, payload) {
@@ -6609,6 +6823,11 @@ class AskGeminiPlugin extends Plugin {
             continue;
           }
 
+          let imgResolveRes = { allResolved: true, savedCount: 0 };
+          if (Array.isArray(data.imgRefs) && data.imgRefs.length > 0) {
+            imgResolveRes = await this.resolveOmniDataImages(wv, data, svc);
+          }
+
           handledAny = true;
           let out = null;
           let usedExternal = false;
@@ -6663,7 +6882,13 @@ class AskGeminiPlugin extends Plugin {
               }
             }
             this.clearAiNoteStreamingForWebview(wv);
-            this.omniSavedFingerprints.set(fpKey, fp);
+            if (!imgResolveRes || imgResolveRes.allResolved) {
+              this.omniSavedFingerprints.set(fpKey, fp);
+            } else if (wv && typeof wv.executeJavaScript === "function") {
+              try {
+                await wv.executeJavaScript(`if (window.__ocLastExtractedSig) delete window.__ocLastExtractedSig[${JSON.stringify(data.chatId)}];`);
+              } catch (_) {}
+            }
             if (out.created || (out.appended || 0) > 0 || out.renamed) {
               const fname = out.path ? path.basename(out.path) : data.title;
               const action = out.created
