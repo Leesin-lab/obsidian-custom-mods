@@ -12,7 +12,8 @@
     "pdf-immersive-and-compact-outline",
     "onenote-list-bullets",
     "vertical-tabs-navigator-dock",
-    "note-reading-unified"
+    "note-reading-unified",
+    "android-source-han-serif"
   ],
   "cssTheme": "Minimal",
   "textFontFamily": "Source Han Serif SC",

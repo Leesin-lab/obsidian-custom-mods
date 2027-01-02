@@ -1,0 +1,22 @@
+/* Android 本地加载思源宋体（字体存放于 /sdcard/OB/fonts/，不占用云端同步体积）
+ * Mac 端会优先命中系统 local() 字体，零开销。
+ */
+
+@font-face {
+  font-family: "Source Han Serif SC";
+  src: local("Source Han Serif SC"),
+       local("Source Han Serif SC Regular"),
+       url("http://localhost/_capacitor_file_/storage/emulated/0/OB/fonts/SourceHanSerifSC-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Han Serif SC";
+  src: local("Source Han Serif SC Bold"),
+       url("http://localhost/_capacitor_file_/storage/emulated/0/OB/fonts/SourceHanSerifSC-Bold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
