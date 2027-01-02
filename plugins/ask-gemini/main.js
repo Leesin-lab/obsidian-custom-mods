@@ -4226,7 +4226,20 @@ class AskGeminiPlugin extends Plugin {
       return "png";
     };
 
-    const writeDataUrl = (dataUrl) => {
+    const ensureVaultFolder = async (folderRel) => {
+      const parts = String(folderRel || "").split("/").filter(Boolean);
+      let cur = "";
+      for (const part of parts) {
+        cur = cur ? `${cur}/${part}` : part;
+        if (!this.app.vault.getAbstractFileByPath(cur)) {
+          try {
+            await this.app.vault.createFolder(cur);
+          } catch (_) {}
+        }
+      }
+    };
+
+    const writeDataUrl = async (dataUrl) => {
       const m = String(dataUrl || "").match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
       if (!m) return null;
       const ext = mimeToExt(m[1]);
@@ -4236,9 +4249,24 @@ class AskGeminiPlugin extends Plugin {
       const fname = `ai-${hash16}.${ext}`;
       const absPath = path.join(assetsAbsDir, fname);
       const relPath = `${assetsRelDir}/${fname}`;
-      fs.mkdirSync(assetsAbsDir, { recursive: true });
-      if (!fs.existsSync(absPath)) {
-        fs.writeFileSync(absPath, buf);
+      await ensureVaultFolder(assetsRelDir);
+      const existing = this.app.vault.getAbstractFileByPath(relPath);
+      if (!existing && !fs.existsSync(absPath)) {
+        const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        if (typeof this.app.vault.createBinary === "function") {
+          await this.app.vault.createBinary(relPath, ab);
+        } else {
+          fs.mkdirSync(assetsAbsDir, { recursive: true });
+          fs.writeFileSync(absPath, buf);
+        }
+      } else if (!existing && this.app.vault.adapter && typeof this.app.vault.adapter.exists === "function") {
+        // File exists on disk but not indexed yet; force adapter write so Vault registers it.
+        const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        try {
+          if (typeof this.app.vault.createBinary === "function") {
+            await this.app.vault.createBinary(relPath, ab);
+          }
+        } catch (_) {}
       }
       return relPath;
     };
@@ -4247,7 +4275,7 @@ class AskGeminiPlugin extends Plugin {
     for (const ref of toFetch) {
       if (/^data:image\//i.test(ref.src)) {
         try {
-          const relPath = writeDataUrl(ref.src);
+          const relPath = await writeDataUrl(ref.src);
           if (relPath) {
             this._omniSavedBlobSrcMap.set(ref.src, relPath);
             tokenToRel.set(ref.token, relPath);
@@ -4308,7 +4336,7 @@ class AskGeminiPlugin extends Plugin {
         const durl = fetched[ref.src];
         if (durl) {
           try {
-            const relPath = writeDataUrl(durl);
+            const relPath = await writeDataUrl(durl);
             if (relPath) {
               this._omniSavedBlobSrcMap.set(ref.src, relPath);
               this._omniBlobFailCounts.delete(ref.src);
